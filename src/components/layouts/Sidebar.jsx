@@ -4,7 +4,8 @@ import { NavLink } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
 import {
   LayoutDashboard, Users, Briefcase, BarChart3, Settings,
-  ChevronDown, ChevronRight, LogOut, UserCircle, CheckSquare, Package, Pencil, Building, Shield
+  ChevronDown, ChevronRight, LogOut, UserCircle, CheckSquare, Package, Pencil, Building, Shield,
+  HelpCircle, LifeBuoy
 } from 'lucide-react';
 import { signOut } from 'firebase/auth';
 import { auth } from '@/firebase-config';
@@ -14,9 +15,6 @@ import toast from 'react-hot-toast';
 import { atualizarPerfilUsuario } from '@/services/usuarioService';
 import NotificacoesLeads from '@/components/NotificacoesLeads';
 
-
-
-
 export default function Sidebar({ onClose }) {
   const { user, dadosUsuario, dadosEmpresa } = useAuth();
   const [contatosAberto, setContatosAberto] = useState(false);
@@ -25,7 +23,6 @@ export default function Sidebar({ onClose }) {
   const [nomePerfil, setNomePerfil] = useState('');
   const [salvandoPerfil, setSalvandoPerfil] = useState(false);
 
-  // NOVO: Verifica se o usuário é admin para mostrar menus restritos
   const isAdmin = dadosUsuario?.role === 'admin';
 
   function abrirModalPerfil() {
@@ -192,7 +189,6 @@ export default function Sidebar({ onClose }) {
             </p>
           </div>
 
-          {/* ITENS RESTRITOS A ADMIN - NOVO */}
           {isAdmin && (
             <>
               <NavLink to="/app/equipe" className={linkClass} onClick={onClose}>
@@ -208,10 +204,16 @@ export default function Sidebar({ onClose }) {
           )}
 
           <NavLink to="/app/central-de-ajuda" className={linkClass} onClick={onClose}>
-            <UserCircle size={18} className="shrink-0 opacity-85 group-hover:opacity-100" />
+            <HelpCircle size={18} className="shrink-0 opacity-85 group-hover:opacity-100" />
             <span className="ml-3 truncate">Central de Ajuda</span>
           </NavLink>
+
+          <NavLink to="/app/chamados" className={linkClass} onClick={onClose}>
+            <LifeBuoy size={18} className="shrink-0 opacity-85 group-hover:opacity-100" />
+            <span className="ml-3 truncate">Chamados</span>
+          </NavLink>
         </nav>
+
         <div className="px-3 py-2 text-[11px] text-slate-400 dark:text-slate-500 flex items-center justify-between border-t border-slate-100 dark:border-slate-800/70">
           <span>Inatividade</span>
           <span className="font-semibold text-emerald-700 dark:text-emerald-400">30 min</span>
