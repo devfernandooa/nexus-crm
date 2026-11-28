@@ -7,7 +7,7 @@
 
 ## 1. Visão Geral e Stack Tecnológica
 
-O **Nexus Hub** é um SaaS multi-tenant de CRM B2B/B2C projetado para gestão comercial ponta a ponta (captação omnichannel de leads, funil Kanban, catálogo de produtos/serviços, tarefas individuais e inteligência gerencial).
+O **Nexus Hub** é um SaaS multi-tenant de CRM B2B/B2C projetado para gestão comercial ponta a ponta (captação omnichannel de leads, funil Kanban, catálogo de produtos/serviços, tarefas individuais, suporte interno e inteligência gerencial).
 
 * **Frontend:** React + Vite + Tailwind CSS + React Router + Lucide React + Recharts (`react-hot-toast`, `jspdf`, `papaparse`).
 * **Backend-as-a-Service:** Firebase Authentication (JWT + Custom Claims) e Cloud Firestore (NoSQL multi-tenant).
@@ -21,6 +21,7 @@ O **Nexus Hub** é um SaaS multi-tenant de CRM B2B/B2C projetado para gestão co
 ```text
 nexus-crm/
 ├── api/                           # Vercel Serverless Functions (Node.js + firebase-admin)
+│   ├── _auth.js                   # Helper de validação JWT Firebase Admin para rotas internas
 │   ├── whatsapp-webhook.js        # Ingestão WhatsApp Business Cloud API + extração IA
 │   └── telegram-webhook.js        # Ingestão Telegram Bot API + fluxo conversacional IA
 ├── public/
@@ -30,19 +31,21 @@ nexus-crm/
 │   └── set-super-admin.js         # Atribuição de Custom Claim superAdmin via Admin SDK
 ├── src/
 │   ├── components/
+│   │   ├── ajuda/                 # ModalAbrirChamado.jsx
 │   │   ├── layouts/               # Layout.jsx, Sidebar.jsx, AuthLayout.jsx
 │   │   ├── ui/                    # Botao, Modal, ConfirmModal, PageHeader, BannerNovaVersao, SelectProdutos
 │   │   ├── NotificacoesLeads.jsx  # Listener em tempo real de leads (WhatsApp/Telegram) + Web Audio
 │   │   ├── RotaAdmin.jsx          # Guarda de rota para perfil admin
 │   │   └── RotaProtegida.jsx      # Guarda de sessão autenticada
-│   ├── constants/                 # Tokens e domínios estáticos (funilCores.js)
+│   ├── constants/                 # Tokens e domínios estáticos (artigosAjuda.js, funilCores.js)
 │   ├── contexts/                  # AuthContext.jsx (perfil + claims + inatividade), ThemeContext.jsx
 │   ├── features/
 │   │   └── negocios/              # Módulo Kanban (useNegociosKanban, KanbanColumn, KanbanCard, ListView, NegocioDrawer, ModalConfigurarFunil)
 │   ├── hooks/                     # useAuth.js, useInactivityLogout.js, useTheme.js, useVersionCheck.js
-│   ├── pages/                     # Landing, Login, Cadastro (2 etapas), Dashboard, Relatorios, Contatos, Negocios, Tarefas, Produtos, Equipe, Configuracoes, CentralDeAjuda
+│   ├── pages/                     # Landing, Login, Cadastro (2 etapas), Dashboard, Relatorios, Contatos, Negocios, Tarefas, Produtos, Equipe, Configuracoes, CentralDeAjuda, ControleChamados
 │   ├── services/                  # Camada de acesso ao Firestore e regras de domínio (contatoService, negocioService, tarefaService, dashboardService, relatorioService, etc.)
-│   └── utils/                     # Funções puras (sanitização numérica, datas, slugs)
+│   └── utils/                     # Funções puras (negocioStatus.js, sanitização numérica, datas, slugs)
+├── firestore.indexes.json       # Índices compostos versionados (tarefas)
 ├── firestore.rules                # Regras de segurança multi-tenant e RBAC no Firestore
 └── vite.config.js                 # Build config, injeção de __APP_VERSION__ e plugin gerarVersionJsonPlugin
 ```
@@ -105,3 +108,5 @@ Como o funil permite configuração dinâmica de etapas (`empresas/{empresaId}.e
    * Logout automático após `30 minutos` de inatividade (`useInactivityLogout.js`).
 3. **Camada 3 — Isolamento de Privilégios no Backend:**
    * Credenciais de serviço (`FIREBASE_SERVICE_ACCOUNT_JSON` / chaves privadas) existem apenas nas variáveis de ambiente da Vercel para uso exclusivo do `firebase-admin` em `/api/*`, nunca expostas em variáveis `VITE_*`.
+
+   

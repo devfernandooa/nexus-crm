@@ -1,118 +1,111 @@
-# CHANGELOG.md — Nexus Hub (Nexus CRM)
+# Diagnóstico Técnico Unificado e Roadmap — Nexus Hub
 
-> **Documento Canônico 3 de 3:** Histórico cronológico completo do projeto, ordenado **da atualização mais recente para a mais antiga**.  
-> **Documentos Irmãos:** `DIAGNOSTICO_E_ROADMAP.md` (estado atual e roadmap) e `ARCHITECTURE.md` (arquitetura do sistema).
-
----
-
-## [1.1.0] — 2026-11-28
-
-### Segurança (`firestore.rules`) & Consolidação Arquitetural
-* **Endurecimento de `usuarios/{userId}`:** Bloqueada a alteração dos campos `role` e `empresaId` por usuários comuns na atualização do próprio perfil (`!request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'empresaId'])`), eliminando vetor de auto-elevação de privilégio enquanto preserva a edição de perfil e o gerenciamento da equipe pelo `admin`.
-* **Isolamento de `tarefas/{docId}` no Banco:** Aplicada trava de propriedade por dono (`usuarioId == request.auth.uid`) dentro da `empresaId` para `create`, `read`, `update` e `delete`.
-* **Correção de Avaliação em `delete`:** Separadas as regras de `update` (`request.resource.data`) e `delete` (`resource.data`) nas coleções operacionais (`contatos`, `produtos`, `tarefas`), corrigindo erro `Missing or insufficient permissions` ao excluir itens no painel administrativo.
-* **Consolidação Documental:** Unificados os documentos dispersos do projeto em 3 arquivos canônicos (`DIAGNOSTICO_E_ROADMAP.md`, `ARCHITECTURE.md` e `CHANGELOG.md`).
-
-### Adicionado (Release `1.1.0`)
-* **Sistema de Versionamento Semântico (`1.1.0`) e Notificação de Atualização:**
-  * Configurada injeção de `__APP_VERSION__` no `vite.config.js` a partir do `package.json` (`"version": "1.1.0"`) e criado o plugin `gerarVersionJsonPlugin()` para gerar `public/version.json` automaticamente durante o build.
-  * Implementado o hook `src/hooks/useVersionCheck.js` com consulta sem cache (`no-store`) na montagem, ao focar a aba (`visibilitychange`) e em polling periódico, além de limpeza de `caches` e recarregamento preservando a sessão.
-  * Criado o componente `src/components/ui/BannerNovaVersao.jsx` e integrado ao layout autenticado e ao rodapé da `Sidebar` (`Versão 1.1.0 • Pro`) para notificar `admin` e `vendedor` sobre novas releases.
-* **Dashboard — Meta Mensal Dinâmica e Comparativos Reais:**
-  * Implementada persistência mensal de metas (`empresas/{empresaId}.metasMensais[YYYY-MM]`), barra de progresso proporcional e restrição de edição exclusiva para `admin` (oculta para `vendedor`).
-  * Substituídos indicadores estáticos por cálculos comparativos reais (`vs. mês anterior`) nos cards de KPI.
-* **Minhas Tarefas — Escopo Individual, Horários e Escala de Urgência:**
-  * Implementado isolamento individual de tarefas por `usuarioId` dentro da `empresaId` (aplicado inclusive para perfis `admin`).
-  * Adicionados campos de horário de vencimento (`horaVencimento`), antecedência de lembrete (`0`, `15m`, `1h`, `1d`), escala dinâmica de cores por prazo/atraso, faixa superior de alertas ativos e modal rápido de renovação de data.
-* **Autenticação Corporativa e Cadastro em 2 Etapas:**
-  * Removidos provedores sociais do `Login.jsx` e implementada política de senha forte com validação visual no `Cadastro.jsx`.
-  * Evoluído o cadastro para fluxo em 2 etapas (Etapa 1: credenciais e workspace; Etapa 2: dados fiscais `CPF`/`CNPJ`, endereço com CEP e método de pagamento `PIX`/`Boleto`/`Cartão`).
-
-### Corrigido (Release `1.1.0`)
-* **Relatórios (`Relatorios.jsx`):** Reorganizada a barra de filtros combináveis para responsividade total em desktop, notebook (15,6") e mobile, garantindo recálculo instantâneo de KPIs, gráficos e exportação PDF/CSV.
-* **Negócio Drawer (`NegocioDrawer.jsx`):** Aplicada sanitização numérica nos itens/produtos vinculados para evitar exibição de `R$ NaN`.
+**Data da Auditoria:** 28 de Novembro de 2026  
+**Versão em Produção:** `1.1.0`  
+**Documento Canônico 1 de 3:** Estado Atual, Auditoria Crítica, Correções e Roadmap (`DIAGNOSTICO_E_ROADMAP.md` + `ARCHITECTURE.md` + `CHANGELOG.md`)  
+**Stack em Produção:** React 19 + Vite + Tailwind CSS + Firebase (Auth, Firestore, Admin SDK) + Vercel Serverless Functions (`/api`)
 
 ---
 
-## [2026-11-26]
+## Parecer Crítico de Engenharia Sênior (Sem Filtro)
 
-### Adicionado
-* **Central de Ajuda (`CentralDeAjuda.jsx`):** Criação da página inicial da Central de Ajuda com barra de busca instantânea, filtros por categoria/módulo e seção expansível (acordeão) de Perguntas Frequentes (FAQ), integrada ao `App.jsx` e ao menu lateral (`Sidebar`).
-* **Documentação Técnica:** Especificação da expansão da Central de Ajuda (artigos detalhados por módulo, abertura de chamados e Central de Controle de Chamados).
+Ao cruzar todos os documentos históricos do repositório (`PROJECT_STATE.md`, `PLANO_IMPLEMENTACAO_NEXUS_HUB_2.md`, `DIAGNOSTICO.md`, `SEGURANCA_MODULOS.md` e `MODULO_WHATSAPP.md`) com o código e os testes reais executados em produção na release **`1.1.0`**, o diagnóstico técnico objetivo é o seguinte:
 
-### Corrigido
-* **Relatórios (`Relatorios.jsx` e `useNegociosKanban.js`):** Correção do estado de carregamento infinito (skeleton) e exibição de negócios ao repassar `role` e `uid || id` para o hook `useNegociosKanban` e tratar estados sem parâmetros iniciais.
-* **Responsividade e Scroll (`Relatorios.jsx`):** Ajuste do contêiner principal para garantir rolagem vertical completa tanto em telas de notebook (15,6" / 1080p) quanto em dispositivos móveis.
-
----
-
-## [2026-11-25]
-
-### Adicionado
-* **Coluna Observações em Contatos (`Contatos.jsx`):** Exibição dedicada do interesse/descrição do lead captado via mensageria, com suporte na busca textual e layout mobile.
-* **Notificações em Tempo Real (`NotificacoesLeads.jsx`):** Listener `onSnapshot` no Firestore integrado ao `Layout.jsx`, com alerta sonoro via Web Audio API, toast interativo e sino de notificações com contador de não lidas.
-* **Fluxo de Atendimento em Contatos:** Implementada ação **Assumir Atendimento** pelo vendedor (`status: 'Em Atendimento'`, gravando `vendedorResponsavelId` e `vendedorResponsavelNome`) com visibilidade do responsável para o perfil `admin`.
-
-### Corrigido
-* **Webhook WhatsApp (`api/whatsapp-webhook.js`):** Removidos marcadores residuais de conflito de merge (`SyntaxError: Unexpected token '<<'`), alinhado o schema de documentos criados em `contatos` e corrigida divergência de `empresaId` (`DEFAULT_EMPRESA_ID`).
+1. **O produto é funcional e comercialmente viável, mas sofria de "deriva documental" (Document Drift):**
+   * O repositório acumulava 6+ arquivos `.md` contando histórias diferentes: `MODULO_WHATSAPP.md` ainda descrevia `functions/` (Firebase Cloud Functions), enquanto a arquitetura real roda em Vercel Serverless Functions (`api/whatsapp-webhook.js` e `api/telegram-webhook.js`) usando `firebase-admin`.
+   * `PLANO_IMPLEMENTACAO_NEXUS_HUB_2.md` possuía duas seções numeradas como *Parte 5* e checklists marcados como `[x]` em blocos com status `[ ] Pendente`. A consolidação nestes 3 documentos elimina essa ambiguidade.
+2. **Dívida de Higiene de Dados no Banco (Multi-Tenant Legacy):**
+   * Durante a auditoria de produção, foram encontrados documentos de teste/legado em `usuarios` e `empresas` com padrões mistos de ID (ex.: IDs aleatórios antigos vs. o slug ativo `agrotec-produtos-servicos-agropecuarios` e usuários sem `empresaId`). Em sistemas multi-tenant, registros órfãos são bombas-relógio para regras de segurança e relatórios agregados.
+3. **Divergência de Regra de Negócio em Receita (Risco Financeiro):**
+   * A unificação da regra de negócio ganho entre `dashboardService.js`, `relatorioService.js` e `Relatorios.jsx` (`negocioStatus.js`) foi consolidada na `1.1.0`, eliminando divergências entre Dashboard e Relatórios. O ponto de atenção permanente é manter qualquer nova métrica ou cálculo financeiro reaproveitando a mesma definição de status.
+4. **Cobertura Zero de Testes Automatizados e CI Gate:**
+   * A regressão ocorrida ao publicar `firestore.rules` (onde `request.resource.data` foi avaliado em `delete`, derrubando a exclusão de contatos e produtos em produção) prova que alterar regras de segurança ou webhooks de IA sem emulador/testes automatizados antes do deploy é um risco operacional alto.
 
 ---
 
-## [2026-11-24] — Sessão 25
+## Sessão 1 — O que está Implementado e Validado em Produção (`main` — v1.1.0)
 
-### Adicionado
-* **Base de Super Admin e Deploy em Produção:** Validado deploy público na Vercel e implementada infraestrutura de `superAdmin` via Custom Claim (`scripts/set-super-admin.js`), exposição no `AuthContext.jsx` (`getIdTokenResult(true)`) e regras correspondentes em `firestore.rules`.
-
----
-
-## [2026-11-22] — Sessões 22 a 24
-
-### Adicionado
-* **Gestão de Equipe:** Edição do nome da equipe (`empresas/{empresaId}.nomeEquipe`), cadastro direto de membros, edição de perfil/cargo/permissão, busca rápida e cards de resumo.
-* **Vínculo Automático Negócio ↔ Contato:** Criação/vinculação automática na coleção `contatos` (`garantirContatoVinculado`) ao cadastrar negócio para cliente/lead ainda não cadastrado, e promoção automática para `Cliente` ao marcar negócio como `Ganho`.
-* **Segurança de Sessão:** Implementado logout automático após 30 minutos de inatividade (`useInactivityLogout.js`) integrado ao `AuthContext.jsx`.
-* **Planejamento WhatsApp Business Cloud API:** Modelagem inicial do fluxo de captação de leads e estrutura de sessões.
-
-### Alterado
-* **Identidade Visual (Nexus Hub):** Atualização global da marca para **Nexus Hub** em verde esmeralda (`emerald`), centralizada no cabeçalho mobile e na barra lateral.
-* **Configurações:** Padronização da interface para o tema esmeralda e seleção direta entre modos Claro e Escuro.
-
-### Corrigido
-* Corrigido o botão do menu hambúrguer mobile em `Layout.jsx` (`setIsSidebarOpen`).
-* Corrigido o mapeamento de `status` no formulário de **Negócios** para impedir envio acidental de novos registros para a coluna **Sem Etapa**.
+| Frente / Módulo | Status | Evidência Técnica e Escopo Operante |
+| :--- | :---: | :--- |
+| **Infraestrutura, Deploy & Versionamento** | ✅ | Deploy contínuo na Vercel (`main` = Production, `feat/*` = Preview). Versionamento semântico `1.1.0` via `vite.config.js` (`__APP_VERSION__`), geração automática de `public/version.json`, hook `useVersionCheck` (polling + `visibilitychange`), limpeza de `caches`, `BannerNovaVersao` com reload preservando sessão, helper `api/_auth.js` e índices compostos em `firestore.indexes.json`. |
+| **Autenticação & Controle de Sessão** | ✅ | Login corporativo limpo (e-mail/senha, sem provedores sociais), política de senha forte, cadastro em 2 etapas (administrador + dados fiscais `CPF`/`CNPJ` e cobrança), recuperação de senha e logout automático após `30 min` de inatividade (`useInactivityLogout`). |
+| **Segurança Base (`firestore.rules`)** | ✅ | Isolamento multi-tenant por `empresaId`, suporte a `superAdmin` via Custom Claim, bloqueio de auto-promoção de `role` e troca de `empresaId` em `usuarios/{userId}`, isolamento estrito de `tarefas` por `usuarioId == request.auth.uid` e regras multi-tenant para `chamados` validados em produção sem quebra de CRUDs. |
+| **Dashboard Executivo** | ✅ | KPIs em tempo real (Contatos, Negócios Abertos, Tarefas Pendentes, Receita Ganha) com comparativo percentual real (`vs. mês anterior`), Meta Mensal dinâmica por mês (`metasMensais[YYYY-MM]`) editável exclusivamente por `admin`, Contatos Recentes e Pulso Comercial. |
+| **Relatórios & Exportação** | ✅ | 4 gráficos interativos (Recharts), cards de destaque (Campeão de Vendas, Produto/Serviço Mais Vendido), regra unificada de negócio ganho (`negocioStatus.js`), filtros combináveis responsivos (desktop, notebook 15,6" e mobile) e exportação em **PDF** (`jspdf`) e **CSV** (`papaparse`). |
+| **Contatos, Atendimento & Mensageria** | ✅ | Listagem unificada (`Todos`, `Leads`, `Clientes`), paginação, coluna *Observações*, ação **Assumir Atendimento** (vinculando `vendedorResponsavelId` e `vendedorResponsavelNome` visíveis ao `admin`) e webhooks ativos em `/api/whatsapp-webhook.js` e `/api/telegram-webhook.js` via `firebase-admin` com alertas em tempo real (`NotificacoesLeads.jsx`). |
+| **Negócios (Kanban) & Catálogo** | ✅ | Quadro Kanban por etapas (`etapaId`), cores configuráveis (`funilCores.js`), coluna virtual `"⚠️ Sem Etapa"` para resiliência de órfãos, visualização em Lista, `NegocioDrawer` com sanitização financeira contra `NaN`, promoção automática para `Cliente` ao ganhar negócio e CRUD de `Produtos / Serviços`. |
+| **Minhas Tarefas** | ✅ | Escopo individual estrito (`usuarioId` + `empresaId`) inclusive para `admin`, Kanban (Pendentes, Vencidas, Concluídas) e Lista, horário de vencimento (`horaVencimento`), lembretes (`0`, `15m`, `1h`, `1d`), escala graduada de cores por urgência/atraso e modal de renovação de data. |
+| **Central de Ajuda & Chamados** | ✅ | Guias passo a passo por módulo (`artigosAjuda.js`), FAQ expansível em `CentralDeAjuda.jsx`, abertura de chamados (`ModalAbrirChamado.jsx`), painel de triagem e respostas em tempo real (`ControleChamados.jsx`) e rotas/menu `/app/central-de-ajuda` e `/app/chamados`. |
 
 ---
 
-## [2026-11-21] — Sessões 38 a 40 & Padronização Visual
+## Sessão 2 — Módulos e Funcionalidades que Precisam de Correções
 
-### Adicionado
-* **Resiliência do Kanban e Prevenção de Dados Órfãos (Sessão 39):**
-  * Criada função `buscarContagemNegociosPorEtapa` e bloqueio de exclusão/edição de etapas com negócios ativos no `ModalConfigurarFunil.jsx`.
-  * Implementada coluna virtual `"⚠️ Sem Etapa"` (`isVirtual: true`) no `useNegociosKanban.js` e `KanbanColumn.jsx` para capturar negócios órfãos e permitir resgate sem quebra de UI.
-* **Paleta Configurável de Etapas e Responsividade Mobile (Sessão 40):**
-  * Criado `src/constants/funilCores.js` com paleta personalizável por etapa do funil, cabeçalho fixo (`sticky`) nas colunas e empilhamento vertical responsivo (`flex-col md:flex-row`).
-* **Tarefas em Formato Kanban:** Implementada visualização em Kanban (`Pendentes`, `Vencidas`, `Concluídas`) alternável com Lista, campo de observações e renovação de data.
+### 2.1. Separação por Horizonte de Necessidade
 
-### Alterado
-* **Padronização Esmeralda Global (`AuthLayout`, `Login`, `Cadastro`, `Sidebar`, `PageHeader`, `Dashboard`, `Contatos`, `Negocios`):** Migração completa de tons azuis residuais para paleta verde esmeralda com suporte aos temas claro e escuro, alinhamento de altura entre Login e Cadastro e adição do bloco **Pulso Comercial** no Dashboard.
-* **Consolidação Inicial de Documentação (Sessão 38):** Redução dos primeiros rascunhos do repositório para documentos estruturados.
+#### Curto Prazo (Imediato — Próximos 7 a 15 dias)
+1. **Saneamento de Dados Legados no Firestore (`usuarios`, `empresas`, `contatos`):**
+   * Preencher ou remover os 2 documentos órfãos sem `empresaId` em `usuarios` e arquivar/limpar registros antigos de teste que não pertencem ao tenant ativo (`agrotec-produtos-servicos-agropecuarios`), evitando falhas silenciosas em consultas e regras.
+2. **Assinatura e Proteção Completa nos Endpoints Serverless (`/api`):**
+   * Validar assinatura `X-Hub-Signature-256` (WhatsApp) e `X-Telegram-Bot-Api-Secret-Token` (Telegram) nos webhooks públicos, e aplicar o helper `api/_auth.js` em todas as rotas internas da pasta `/api`.
+
+#### Médio Prazo (30 a 60 dias)
+1. **Conclusão da Máquina de Estados de IA no Telegram (`api/telegram-webhook.js`):**
+   * Garantir coleta obrigatória em etapas (`Nome`, `Telefone`, `Interesse`) antes de gravar novo lead, reconhecimento de cliente existente pelo chat/telefone (sem duplicar lead, diferenciando suporte de recompra) e fallback determinístico quando a API de IA sofrer timeout (`>6s`) ou rate limit (`HTTP 429`).
+2. **Roteamento Multi-Tenant Dinâmico nos Webhooks:**
+   * Substituir a dependência de `DEFAULT_EMPRESA_ID` por lookup dinâmico via coleção `integracoes_mensageria` (`phone_number_id` do WhatsApp / `bot_id` do Telegram -> `empresaId`), permitindo onboarding de múltiplas empresas clientes sem alterar variáveis de ambiente.
+3. **Unificação do Sininho Global de Notificações:**
+   * Integrar os alertas de **Tarefas** (`construirAlertasTarefas`) ao popover/sino global já utilizado para **WhatsApp** e **Telegram**, centralizando a caixa de entrada de alertas do usuário.
+4. **Ordenação Persistente no Kanban (`order` float + UX Mobile):**
+   * Implementar o campo numérico `order` (float com rebalanceamento automático) para permitir reordenação dentro da mesma coluna e substituir os botões de seta no mobile por um sheet `"Mover para…"`.
+5. **Polimento de UI e Limpeza de Warnings:**
+   * Adicionar `title` completo e ajuste de truncamento no nome da empresa no topo da `Sidebar`.
+   * Ajustar largura/margens do `BannerNovaVersao` em viewports mobile estreitos para não sobrepor cartões inferiores.
+   * Corrigir o elemento `<audio>`/`<video>` com `src` vazio que emite `URI inválida. Falha no carregamento do recurso de mídia` no Console.
+
+#### Longo Prazo (90+ dias)
+1. **Suíte Automatizada de Testes (4 Camadas) no CI:**
+   * **Unitários:** sanitização financeira (`toNumeroSeguro`, prevenção de `NaN`), normalização DDI/DDD e cálculo de `order` float.
+   * **Integração:** simulação de payloads Telegram/WhatsApp (deduplicação de `update_id`/`message.id` e fallback `429`).
+   * **Regras de Segurança:** testes automatizados com `@firebase/rules-unit-testing` no Firestore Emulator antes de qualquer deploy de `firestore.rules`.
+   * **E2E:** fluxos críticos (Login, Cadastro, Kanban, Tarefas, Relatórios) com Playwright.
+2. **Processamento Assíncrono de Mensagens (Fila):**
+   * Responder `200 OK` imediatamente aos webhooks da Meta/Telegram e processar chamadas de IA em fila/worker dedicado para evitar reenvios duplicados por timeout HTTP.
 
 ---
 
-## [Sessões 16 a 37] — Evolução Core do Produto
+### 2.2. Separação por Níveis de Urgência e Risco Operacional
 
-* **Sessão 37 — Refinamento UI/UX:** Ajustes de contraste, limpeza de IDs técnicos no drawer, botões no rodapé e enriquecimento da aba Visão Geral.
-* **Sessões 32 a 36 — Funil Dinâmico e Full Bleed:** `ModalConfigurarFunil` com CRUD e reordenação via drag-and-drop; ajuste de altura full bleed (`calc(100vh - Xpx)`).
-* **Sessões 29 a 31 — Switcher de Views:** Implementação de `ListView` e alternância Kanban/Lista com persistência em `localStorage`.
-* **Sessões 26 a 28 — Drawer e Tarefas Vinculadas:** Criação do `NegocioDrawer` com abas e tarefas associadas por `negocioId`.
-* **Sessões 22 a 25 — Refatoração SoC do Kanban:** Extração da lógica do board para `useNegociosKanban`, `KanbanCard` e `KanbanColumn`.
-* **Sessões 20 a 21 — Auditoria Inicial e Fuso Horário:** Primeira versão multi-tenant de `firestore.rules`, correção de fuso horário e sincronização do nome do responsável.
-* **Sessões 16 a 19 — Integração Produtos ↔ Negócios, Exportação e Perfil:** Seletor customizado de produtos no modal de negócios, exportação PDF/CSV (`jspdf` + `papaparse`), edição de perfil e painel de configurações com `onSnapshot`.
+| Urgência | Impacto Real | Ações Técnicas Prioritárias |
+| :--- | :--- | :--- |
+| **P0 — Crítico**<br>*(Segurança & Integridade)* | Exposição de webhooks sem validação criptográfica de origem e dados órfãos no Firestore. | 1. Validar `X-Hub-Signature-256` (Meta) e `secret_token` (Telegram) em `/api/*`.<br>2. Limpar/corrigir os 2 documentos sem `empresaId` em `usuarios` e registros legados.<br>3. Bloquear leitura aberta em `convites` (`allow read: if isAuthenticated()` ou via token específico). |
+| **P1 — Alto**<br>*(Inconsistência de Negócio)* | Risco de leads duplicados ou perda de contexto quando a IA oscila. | 1. Concluir fluxo de reconhecimento de cliente existente e fallback `429`/timeout no `api/telegram-webhook.js`. |
+| **P2 — Médio**<br>*(Operação & Escalabilidade)* | Limitação a 1 tenant nos webhooks (`DEFAULT_EMPRESA_ID`), alertas de tarefas isolados na página de Tarefas e Kanban sem ordenação intra-coluna. | 1. Migrar webhooks para roteamento dinâmico por `empresaId`.<br>2. Unificar alertas de Tarefas no sino global.<br>3. Implementar `order` float e sheet mobile no Kanban. |
+| **P3 — Baixo**<br>*(Layout & Acabamento)* | Não afeta segurança nem dados, mas melhora acabamento visual em telas pequenas e remove ruído no DevTools. | 1. Tooltip e truncamento do nome da empresa na `Sidebar`.<br>2. Ajuste responsivo do `BannerNovaVersao` no mobile.<br>3. Correção da tag de mídia com `src` vazio. |
 
 ---
 
-## [Sessões 1 a 15] — Fundação do Projeto
+## Sessão 3 — Novos Módulos e Funcionalidades Pendentes de Desenvolvimento
 
-* **Setup & Arquitetura Base:** Inicialização do projeto com Vite, React, Tailwind CSS e configuração do Firebase (Auth + Firestore).
-* **Autenticação & Rotas:** Fluxo inicial de Login, Cadastro, `AuthContext` e proteção de rotas (`RotaProtegida`).
-* **Módulos CRUD Iniciais:** Estruturação das telas base de Contatos, Negócios (Kanban), Produtos, Tarefas, Relatórios, Convites e Design System responsivo Mobile First.
+### 3.1. Pendências Já Mapeadas no Escopo do Produto
+1. **Autenticação em Dois Fatores (2FA) e Gestão de Sessões:**
+   * Segundo fator no login (TOTP via app autenticador ou OTP por e-mail), configuração de segurança na conta do usuário e encerramento remoto de sessões ativas.
+2. **Gestão de Equipe e Configurações Avançadas:**
+   * Fluxo completo de convite por e-mail vinculado à `empresaId`, ativação/desativação de membros e organização das abas *Conta / Segurança / Preferências* em `Configurações`.
+3. **Gateway de Pagamentos e Assinatura Recorrente:**
+   * Integração real dos métodos selecionados na Etapa 2 do cadastro (`PIX`, `Boleto`, `Cartão Tokenizado` via Stripe/Mercado Pago) com webhook de atualização do status de assinatura em `empresas/{empresaId}`.
+4. **Painel Técnico Super Admin:**
+   * Seletor de contexto (`empresaId`) para suporte multi-tenant sem troca de credenciais e monitor de sessões presas em `whatsapp_sessoes` e `sessoes_telegram`.
+
+### 3.2. Sugestões de Segurança e Governança (Visão Sênior)
+* **Trilha de Auditoria Ativa (`audit_logs`):** A coleção já existe nas `firestore.rules`, mas precisa ser populada nos serviços críticos (`empresaService`, `negocioService`, `usuarioService`) registrando alterações de meta mensal, exclusões de contatos/negócios/produtos, mudanças de `role` e exportações de relatórios (`usuarioId`, `empresaId`, `acao`, `antes`, `depois`, `timestamp`).
+* **Rate Limiting Distribuído nas APIs (`/api`):** Implementar controle de taxa por `chatId`/telefone e IP (via Upstash Redis ou janela deslizante no Firestore) para impedir flood de mensagens que estoure a cota da API de IA ou gere custos inesperados de escrita.
+* **Conformidade LGPD (Exportação e Anonimização):** Criar rotina administrativa para exportar todos os dados vinculados a um contato/titular ou anonimizar PII (`nome`, `email`, `telefone`, `endereco`) preservando apenas métricas financeiras agregadas.
+
+### 3.3. Sugestões de Novos Módulos de Alto Valor Comercial
+* **Módulo de Propostas Comerciais e Aceite Digital:**
+  * Geração de proposta em PDF com marca da empresa, itens puxados do catálogo `Produtos / Serviços`, condições de pagamento e link público de aceite com assinatura simples que converte automaticamente o negócio para `Ganho` e o lead para `Cliente`.
+* **Módulo de Automações e Cadências de Follow-up:**
+  * Motor de gatilhos configuráveis pelo `admin` (ex.: *"Negócio parado há 3 dias em Proposta -> criar tarefa automática para o vendedor responsável"* ou *"Cliente sem compra há 60 dias -> criar oportunidade de recompra"*).
+* **Módulo Financeiro Pós-Venda & Forecast Ponderado:**
+  * Desdobramento de negócios ganhos em parcelas (`A Receber`, `Pago`, `Inadimplente`), alertas de renovação e cálculo de receita prevista ponderada pela probabilidade de fechamento de cada etapa do funil.
