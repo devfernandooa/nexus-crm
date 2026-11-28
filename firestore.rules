@@ -208,4 +208,42 @@ service cloud.firestore {
       allow read: if isSuperAdmin();
     }
   }
+
+  // --- CHAMADOS DE SUPORTE ---
+    match /chamados/{docId} {
+      allow create: if isSuperAdmin() || (
+        isAuthenticated() &&
+        getEmpresaId() == request.resource.data.empresaId &&
+        request.resource.data.usuarioId == request.auth.uid &&
+        request.resource.data.status == 'aberto' &&
+        getRole() in ['admin', 'vendedor', 'leitor']
+      );
+
+      allow read: if isSuperAdmin() || (
+        isAuthenticated() &&
+        getEmpresaId() == resource.data.empresaId && (
+          getRole() == 'admin' ||
+          resource.data.usuarioId == request.auth.uid
+        )
+      );
+
+      allow update: if isSuperAdmin() || (
+        isAuthenticated() &&
+        getEmpresaId() == resource.data.empresaId &&
+        getEmpresaId() == request.resource.data.empresaId && (
+          getRole() == 'admin' ||
+          (
+            resource.data.usuarioId == request.auth.uid &&
+            request.resource.data.usuarioId == request.auth.uid &&
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'respostaSuporte', 'empresaId', 'usuarioId'])
+          )
+        )
+      );
+
+      allow delete: if isSuperAdmin() || (
+        isAuthenticated() &&
+        getEmpresaId() == resource.data.empresaId &&
+        getRole() == 'admin'
+      );
+    }
 }
