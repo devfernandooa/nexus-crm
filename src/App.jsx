@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, useNavigate } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import RotaProtegida from './components/RotaProtegida';
@@ -18,8 +18,16 @@ import Equipe from './pages/Equipe';
 import Produtos from './pages/Produtos';
 import RotaAdmin from '@/components/RotaAdmin';
 import CentralDeAjuda from '@/pages/CentralDeAjuda';
+import ControleChamados from '@/pages/ControleChamados';
 
-
+function CentralDeAjudaRota() {
+  const navigate = useNavigate();
+  return (
+    <CentralDeAjuda
+      onAbrirControleChamados={() => navigate('/app/chamados')}
+    />
+  );
+}
 
 export default function App() {
   return (
@@ -36,22 +44,20 @@ export default function App() {
               path="/app"
               element={
                 <RotaProtegida>
-                  <Layout /> {/* <-- E o nome mudou aqui também! */}
+                  <Layout />
                 </RotaProtegida>
               }
             >
-              <Route index element={<Dashboard />} /> {/* O Dashboard.jsx que você já tem */}
+              <Route index element={<Dashboard />} />
               <Route path="contatos" element={<Contatos />} />
               <Route path="negocios" element={<Negocios />} />
-              <Route path='configuracoes' element={<Configuracoes />} />
-              <Route path='negocios' element={<Negocios />} />
               <Route path="relatorios" element={<Relatorios />} />
               <Route path="tarefas" element={<Tarefas />} />
-              <Route path="equipe" element={<Equipe />} />
               <Route path="produtos" element={<Produtos />} />
-              <Route path="/app/equipe" element={<RotaAdmin><Equipe /></RotaAdmin>} />
-              <Route path="/app/configuracoes" element={<RotaAdmin><Configuracoes /></RotaAdmin>} />
-              <Route path="central-de-ajuda" element={<CentralDeAjuda />} />
+              <Route path="equipe" element={<RotaAdmin><Equipe /></RotaAdmin>} />
+              <Route path="configuracoes" element={<RotaAdmin><Configuracoes /></RotaAdmin>} />
+              <Route path="central-de-ajuda" element={<CentralDeAjudaRota />} />
+              <Route path="chamados" element={<ControleChamados />} />
             </Route>
           </Routes>
         </BrowserRouter>
