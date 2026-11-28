@@ -4,6 +4,7 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { useAuth } from '@/hooks/useAuth';
 import { useNegociosKanban } from '@/features/negocios/useNegociosKanban';
 import { buscarDadosRelatorio, buscarNegociosParaExportacao } from '@/services/relatorioService';
+import { identificarSituacaoNegocio, normalizarStatusTexto } from '@/utils/negocioStatus';
 import {
   PieChart,
   Pie,
@@ -62,42 +63,6 @@ function extrairDataMillis(item) {
   if (candidato instanceof Date) return candidato.getTime();
   const parsed = Date.parse(String(candidato));
   return Number.isNaN(parsed) ? 0 : parsed;
-}
-
-function normalizarTexto(texto) {
-  return String(texto || '')
-    .trim()
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-}
-
-function identificarTipoPorTexto(texto) {
-  const s = normalizarTexto(texto);
-  if (!s) return null;
-
-  if (
-    s.includes('perd') ||
-    s.includes('cancel') ||
-    s === 'lost' ||
-    s === 'perdido' ||
-    s === 'perdidos'
-  ) {
-    return 'perdido';
-  }
-
-  if (
-    s.includes('ganh') ||
-    s.includes('won') ||
-    s.includes('fechad') ||
-    s.includes('concluid') ||
-    s === 'ganho' ||
-    s === 'ganhos'
-  ) {
-    return 'ganho';
-  }
-
-  return null;
 }
 
 function extrairNomeVendedor(negocio, mapaUsuarios, fallbackNome) {
@@ -250,7 +215,7 @@ export default function Relatorios() {
     const map = {};
     (produtosCatalogo || []).forEach((p) => {
       if (p?.id) map[String(p.id)] = p.tipo || 'Produto';
-      if (p?.nome) map[normalizarTexto(p.nome)] = p.tipo || 'Produto';
+      if (p?.nome) map[normalizarStatusTexto(p.nome)] = p.tipo || 'Produto';
     });
     return map;
   }, [produtosCatalogo]);
@@ -309,8 +274,7 @@ export default function Relatorios() {
       if (filtroStatus !== 'todos') {
         const statusBruto = String(n.status || 'Aberto').trim();
         const tituloColuna = mapaColunas[statusBruto] || statusBruto;
-        const tipo =
-          identificarTipoPorTexto(tituloColuna) || identificarTipoPorTexto(statusBruto) || 'aberto';
+        const tipo = identificarSituacaoNegocio(statusBruto, tituloColuna);
 
         if (filtroStatus === 'ganho' && tipo !== 'ganho') return false;
         if (filtroStatus === 'perdido' && tipo !== 'perdido') return false;
@@ -377,8 +341,7 @@ export default function Relatorios() {
       const statusBruto = String(n.status || 'Aberto').trim();
       const tituloColuna = mapaColunas[statusBruto] || statusBruto;
 
-      const situacao =
-        identificarTipoPorTexto(tituloColuna) || identificarTipoPorTexto(statusBruto) || 'aberto';
+      const situacao = identificarSituacaoNegocio(statusBruto, tituloColuna);
 
       let rotuloCategoria = tituloColuna || 'Em Aberto';
       if (situacao === 'ganho') {
@@ -424,7 +387,7 @@ export default function Relatorios() {
           const tipoItem =
             item?.tipo ||
             mapaTipoProduto[String(item?.id || '')] ||
-            mapaTipoProduto[normalizarTexto(nomeItem)] ||
+            mapaTipoProduto[normalizarStatusTexto(nomeItem)] ||
             'Produto';
           const qtdItem = Number(item?.quantidade) > 0 ? Number(item.quantidade) : 1;
           const precoUnit = parseValorNumerico(item?.preco);
@@ -435,7 +398,7 @@ export default function Relatorios() {
                 : rateioValor
               : 0;
 
-          const chave = `${normalizarTexto(nomeItem)}__${normalizarTexto(tipoItem)}`;
+          const chave = `${normalizarStatusTexto(nomeItem)}__${normalizarStatusTexto(tipoItem)}`;
           if (!porItemCatalogo[chave]) {
             porItemCatalogo[chave] = {
               nome: nomeItem,
@@ -484,10 +447,10 @@ export default function Relatorios() {
     );
 
     const produtosMaisVendidos = todosItensVendidos.filter(
-      (i) => normalizarTexto(i.tipo) !== 'servico'
+      (i) => normalizarStatusTexto(i.tipo) !== 'servico'
     );
     const servicosMaisVendidos = todosItensVendidos.filter(
-      (i) => normalizarTexto(i.tipo) === 'servico'
+      (i) => normalizarStatusTexto(i.tipo) === 'servico'
     );
 
     const itensExibidos =
@@ -545,7 +508,10 @@ export default function Relatorios() {
             }
 
             const statusBruto = String(n.status || 'Aberto').trim();
-            const tipoDetectado = identificarTipoPorTexto(mapaColunas[statusBruto] || statusBruto);
+            const tipoDetectado = identificarSituacaoNegocio(
+              statusBruto,
+              mapaColunas[statusBruto] || statusBruto
+            );
             const labelStatus =
               tipoDetectado === 'ganho'
                 ? 'Ganhos'
@@ -693,7 +659,7 @@ export default function Relatorios() {
         }
       />
 
-{/* Barra de Filtros Agrupada, Espaçada e Sem Sobreposição */}
+      {/* Barra de Filtros Agrupada, Espaçada e Sem Sobreposição */}
       <div className="bg-white dark:bg-[#0b192c] p-3 sm:p-3.5 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex flex-col gap-2.5 shrink-0">
         <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
           <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">

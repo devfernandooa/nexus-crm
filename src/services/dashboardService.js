@@ -8,6 +8,7 @@ import {
   onSnapshot,
   updateDoc,
 } from 'firebase/firestore';
+import { identificarSituacaoNegocio } from '@/utils/negocioStatus';
 
 function parseValorSeguro(valor) {
   if (typeof valor === 'number') {
@@ -47,17 +48,6 @@ function obterChaveAnoMes(date = new Date()) {
 function pertenceAoMes(date, ano, mesIndex) {
   if (!date) return false;
   return date.getFullYear() === ano && date.getMonth() === mesIndex;
-}
-
-function ehNegocioGanho(status) {
-  const s = String(status || '').trim().toLowerCase();
-  if (!s) return false;
-  if (s === 'proposta') return true;
-  return (
-    ['ganho', 'ganhos', 'fechado', 'fechados', 'won', 'concluido', 'concluído'].includes(s) ||
-    s.includes('ganh') ||
-    s.includes('fechad')
-  );
 }
 
 function calcularComparativoPercentual(atual, anterior, { inverterSinal = false } = {}) {
@@ -140,8 +130,6 @@ export async function buscarContatosRecentes(empresaId) {
 export function escutarDadosDashboard(empresaId, callback) {
   if (!empresaId) return () => {};
 
-  const idsAbertos = ['prospeccao', 'demo-online', 'demo-presencial', 'qualificacao', 'aberto'];
-
   let docsContatos = [];
   let docsNegocios = [];
   let docsTarefas = [];
@@ -177,23 +165,17 @@ export function escutarDadosDashboard(empresaId, callback) {
     let abertosMesAnterior = 0;
 
     docsNegocios.forEach((negocio) => {
-      const status = String(negocio.status || '').trim();
-      const statusLower = status.toLowerCase();
+      const situacao = identificarSituacaoNegocio(negocio.status, negocio.etapaId);
       const valor = parseValorSeguro(negocio.valor);
       const dataCriacao = extrairData(negocio.dataCriacao || negocio.criadoEm);
       const dataFechamento =
         extrairData(negocio.dataFechamento || negocio.atualizadoEm) || dataCriacao;
 
-      const ehGanho = ehNegocioGanho(status);
-      const ehPerdido =
-        statusLower.includes('perd') || statusLower.includes('cancel') || statusLower === 'lost';
-      const ehAberto = !ehGanho && !ehPerdido && (idsAbertos.includes(statusLower) || Boolean(status));
-
-      if (ehAberto) {
+      if (situacao === 'aberto') {
         negociosAbertos += 1;
         if (pertenceAoMes(dataCriacao, anoAtual, mesAtual)) abertosMesAtual += 1;
         if (pertenceAoMes(dataCriacao, anoAnterior, mesAnterior)) abertosMesAnterior += 1;
-      } else if (ehGanho) {
+      } else if (situacao === 'ganho') {
         negociosGanhos += 1;
         receitaGanhaTotal += valor;
         if (pertenceAoMes(dataFechamento, anoAtual, mesAtual)) {
