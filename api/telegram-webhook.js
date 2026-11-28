@@ -30,7 +30,6 @@ const TEMPO_OCIOSIDADE_MS = 60 * 1000; // 1 minuto de ociosidade
 const TIMEOUT_IA_MS = 6000; // 6s máx. aguardando resposta da IA
 
 const normalizarTelefone = (tel = '') => String(tel).replace(/\D/g, '');
-const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function toNumeroSeguro(valor, fallback = 0) {
   if (typeof valor === 'number') {
@@ -101,11 +100,12 @@ async function buscarProdutosEmpresa(db, empresaId) {
   }
 }
 
-function extrairTelefoneDoTexto(texto = '') {
-  const match = String(texto).match(/(?:\+?55\s*)?\(?\d{2}\)?\s*9?\d{4}[-\s]?\d{4}/);
-  if (match) return normalizarTelefone(match[0]);
-  const digitos = normalizarTelefone(texto);
-  return digitos.length >= 10 && digitos.length <= 13 ? digitos : '';
+function removerTelefonesDoTexto(texto = '') {
+  return String(texto)
+    .replace(/\b(?:\+?55\s*)?\(?\d{2}\)?\s*9?\d{4}[-\s]?\d{4}\b/g, ' ')
+    .replace(/\b\d{8,11}\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function itemPareceTelefoneOuNumeroSolto(produto = '', quantidade = 1) {
@@ -113,24 +113,6 @@ function itemPareceTelefoneOuNumeroSolto(produto = '', quantidade = 1) {
   if (limpo.length >= 8) return true;
   if (/^\d{2}$/.test(String(quantidade)) && limpo.length >= 6) return true;
   return false;
-}
-
-// ============================================================================
-// FUNÇÕES DE TELEGRAM HUMANIZADO (DIGITANDO + BALÕES SEPARADOS)
-// ============================================================================
-
-async function enviarStatusDigitando(chatId) {
-  const token = process.env.TELEGRAM_BOT_TOKEN;
-  if (!token || !chatId) return;
-
-  await fetch(`https://api.telegram.org/bot${token}/sendChatAction`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      chat_id: chatId,
-      action: 'typing',
-    }),
-  }).catch(() => {});
 }
 
 async function enviarMensagemTelegram(chatId, texto) {
@@ -154,56 +136,21 @@ async function enviarMensagemTelegram(chatId, texto) {
   }
 }
 
-async function enviarMensagemHumanizada(chatId, textoCompleto) {
-  const partes = String(textoCompleto)
-    .split(/\n\n|\|\|/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-
-  for (let i = 0; i < partes.length; i++) {
-    const parte = partes[i];
-
-    if (i > 0) {
-      await enviarStatusDigitando(chatId);
-      const delayMs = Math.min(Math.max(parte.length * 22, 700), 1800);
-      await esperar(delayMs);
-    }
-
-    await enviarMensagemTelegram(chatId, parte);
-  }
-}
-
-// ============================================================================
-// BUSCA E PERSISTÊNCIA DE CONTATOS / NEGÓCIOS NO FIRESTORE
-// ============================================================================
-
 async function buscarContatoPorIdentificador(db, empresaId, { chatId, telefone, nome }) {
-  const chatIdStr = String(chatId || '');
-
-  if (chatIdStr) {
-    const snapChat = await db
-      .collection('contatos')
-      .where('empresaId', '==', empresaId)
-      .where('telegramChatId', '==', chatIdStr)
-      .limit(1)
-      .get();
-
-    if (!snapChat.empty) {
-      const doc = snapChat.docs[0];
-      return { id: doc.id, ...doc.data() };
-    }
-  }
-
-  const telLimpo = normalizarTelefone(telefone);
-  const nomeLimpo = String(nome || '').trim().toLowerCase();
-  if (telLimpo.length < 8 && nomeLimpo.length < 3) return null;
-
   const snap = await db
     .collection('contatos')
     .where('empresaId', '==', empresaId)
     .get();
 
   const contatos = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const chatIdStr = String(chatId || '');
+  const telLimpo = normalizarTelefone(telefone);
+  const nomeLimpo = String(nome || '').trim().toLowerCase();
+
+  if (chatIdStr) {
+    const porChat = contatos.find((c) => String(c.telegramChatId || '') === chatIdStr);
+    if (porChat) return porChat;
+  }
 
   if (telLimpo.length >= 8) {
     const porTel = contatos.find((c) => {
@@ -226,47 +173,21 @@ async function buscarContatoPorIdentificador(db, empresaId, { chatId, telefone, 
   return null;
 }
 
-async function garantirContatoLead(db, empresaId, { contatoExistente, chatId, nome, telefone, interesse }) {
-  const agora = FieldValue.serverTimestamp();
-  const chatIdStr = String(chatId || '');
-  const telNormalizado = normalizarTelefone(telefone);
+async function verificarComprasAnteriores(db, empresaId, contato) {
+  if (!contato?.id) return false;
 
-  if (contatoExistente?.id) {
-    const updates = {
-      telegramChatId: chatIdStr,
-      atualizadoEm: agora,
-    };
-    if (!contatoExistente.telefone && telNormalizado) {
-      updates.telefone = telNormalizado;
-    }
-    if (interesse) {
-      updates.observacoes = contatoExistente.observacoes
-        ? `${contatoExistente.observacoes} | Telegram: ${interesse}`
-        : `Interesse via Telegram: ${interesse}`;
-    }
-    await db.collection('contatos').doc(contatoExistente.id).set(updates, { merge: true });
-    return { ...contatoExistente, ...updates };
-  }
+  const snap = await db
+    .collection('negocios')
+    .where('empresaId', '==', empresaId)
+    .where('contatoId', '==', contato.id)
+    .get();
 
-  const novoContato = {
-    empresaId,
-    nome: nome || `Lead Telegram ${chatIdStr}`,
-    cargo: '',
-    empresa: '',
-    email: '',
-    telefone: telNormalizado,
-    endereco: '',
-    status: 'Novo',
-    tipo: 'lead',
-    origem: 'telegram',
-    telegramChatId: chatIdStr,
-    observacoes: interesse ? `Interesse via Telegram: ${interesse}` : 'Contato iniciado via Telegram',
-    dataCriacao: agora,
-    atualizadoEm: agora,
-  };
-
-  const ref = await db.collection('contatos').add(novoContato);
-  return { id: ref.id, ...novoContato };
+  return snap.docs.some((d) => {
+    const data = d.data();
+    const st = String(data.status || '').toLowerCase();
+    const temPedidos = Array.isArray(data.pedidos) && data.pedidos.length > 0;
+    return st.includes('ganh') || data.tipoNegocio === 'recompra' || temPedidos;
+  });
 }
 
 function mesclarItensPedido(existentes = [], novos = [], catalogo = []) {
@@ -338,23 +259,73 @@ async function consolidarEFinalizarPedido(
     return null;
   }
 
-  const valorTotal = itensValidos.reduce((acc, i) => acc + toNumeroSeguro(i.subtotal, 0), 0);
-  const agora = FieldValue.serverTimestamp();
+  const subtotalNovo = itensValidos.reduce(
+    (acc, p) => acc + toNumeroSeguro(p.subtotal, 0),
+    0
+  );
+  const tipoNegocio = sessaoData.jaComprouAntes ? 'recompra' : 'primeiro_negocio';
+  const nomeContato = sessaoData.nomeContato || sessaoData.nomeTelegram || 'Cliente Telegram';
+  const telefoneContato = sessaoData.telefoneContato || '';
+  const resumoProdutos = itensValidos.map((p) => `${p.quantidade}x ${p.nome}`).join(', ');
 
-  const novoNegocio = await db.collection('negocios').add({
+  const observacoesCompletas = [
+    `Canal: Telegram (${sessaoData.chatId})`,
+    `Itens solicitados: ${resumoProdutos}`,
+    observacaoSolicitacao ? `Observação: ${observacaoSolicitacao}` : '',
+    motivo === 'ociosidade_1min' ? 'Encerrado após 1 min de ociosidade.' : 'Encerrado pelo cliente.',
+  ]
+    .filter(Boolean)
+    .join(' | ');
+
+  const assinaturaAtual = `${sessaoData.contatoId}|${resumoProdutos}`;
+  if (sessaoData.ultimaAssinaturaFinalizada === assinaturaAtual) {
+    await sessaoRef.set(
+      {
+        aguardandoResposta: false,
+        itensRascunho: [],
+        observacaoPedido: '',
+        atualizadoEm: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+    return null;
+  }
+
+  const negocioRef = await db.collection('negocios').add({
     empresaId: sessaoData.empresaId || EMPRESA_PADRAO,
     contatoId: sessaoData.contatoId,
-    titulo: `Pedido Telegram (${itensValidos.length} ${itensValidos.length === 1 ? 'item' : 'itens'})`,
-    pedidos: itensValidos,
-    valor: valorTotal,
-    valorTotal,
-    observacao: observacaoSolicitacao,
+    contato: nomeContato,
+    contatoNome: nomeContato,
+    telefone: telefoneContato,
+    titulo: `${tipoNegocio === 'recompra' ? 'Recompra' : 'Pedido'} Telegram - ${nomeContato}`,
+    tipoNegocio,
     status: 'prospeccao',
-    etapaId: 'prospeccao',
     origem: 'telegram',
-    motivoFechamento: motivo,
-    dataCriacao: agora,
-    atualizadoEm: agora,
+    observacoes: observacoesCompletas,
+    pedidos: itensValidos,
+    produtos: itensValidos,
+    valor: subtotalNovo,
+    valorTotal: subtotalNovo,
+    dataCriacao: FieldValue.serverTimestamp(),
+    atualizadoEm: FieldValue.serverTimestamp(),
+  });
+
+  await db.collection('solicitacoes_compra').add({
+    empresaId: sessaoData.empresaId || EMPRESA_PADRAO,
+    contatoId: sessaoData.contatoId,
+    negocioId: negocioRef.id,
+    contatoNome: nomeContato,
+    clienteNome: nomeContato,
+    produto: resumoProdutos,
+    observacoes: observacoesCompletas,
+    telefone: telefoneContato,
+    tipoSolicitacao: tipoNegocio,
+    origem: 'telegram',
+    telegramChatId: sessaoData.chatId,
+    itens: itensValidos,
+    valorEstimado: subtotalNovo,
+    lida: false,
+    criadoEm: FieldValue.serverTimestamp(),
   });
 
   await sessaoRef.set(
@@ -362,285 +333,516 @@ async function consolidarEFinalizarPedido(
       aguardandoResposta: false,
       itensRascunho: [],
       observacaoPedido: '',
-      atualizadoEm: agora,
+      ultimaAssinaturaFinalizada: assinaturaAtual,
+      ultimoNegocioId: negocioRef.id,
+      finalizadoEm: FieldValue.serverTimestamp(),
+      atualizadoEm: FieldValue.serverTimestamp(),
     },
     { merge: true }
   );
 
-  return novoNegocio.id;
+  return { negocioId: negocioRef.id, resumoProdutos };
 }
 
-// ============================================================================
-// CHAMADA DA IA (SUPORTA GEMINI, GROQ E OPENAI COM TIMEOUT CONTROLADO)
-// ============================================================================
+async function processarSessoesOciosas(db, catalogoProdutos = []) {
+  const agora = Date.now();
+  const snap = await db
+    .collection('sessoes_telegram')
+    .where('aguardandoResposta', '==', true)
+    .get();
 
-function extrairJsonSeguro(texto = '') {
-  const limpo = String(texto).replace(/```json|```/gi, '').trim();
-  const inicio = limpo.indexOf('{');
-  const fim = limpo.lastIndexOf('}');
-  if (inicio === -1 || fim === -1 || fim <= inicio) return null;
-  try {
-    return JSON.parse(limpo.slice(inicio, fim + 1));
-  } catch {
-    return null;
-  }
-}
+  let encerradas = 0;
 
-async function gerarRespostaIA({ mensagemUsuario, historico = [], catalogo = [], contato, itensAtuais = [] }) {
-  const geminiKey = process.env.GEMINI_API_KEY;
-  const groqKey = process.env.GROQ_API_KEY;
-  const openaiKey = process.env.OPENAI_API_KEY;
-
-  if (!geminiKey && !groqKey && !openaiKey) {
-    return {
-      resposta: 'Oi! Tudo bem? || Me conta seu nome, telefone e qual produto ou serviço você procura.',
-      itensExtraidos: [],
-      finalizarPedido: false,
-    };
-  }
-
-  const listaProdutosTexto = catalogo.length
-    ? catalogo.map((p) => `- ${p.nome}: R$ ${p.preco.toFixed(2)}`).join('\n')
-    : 'Catálogo sob consulta.';
-
-  const systemPrompt = `Você é um atendente humano da Agrotec (produtos e serviços agropecuários) conversando pelo Telegram.
-REGRAS DE COMPORTAMENTO:
-1. Fale como um humano real: simpático, direto, natural e frases curtas.
-2. NUNCA use bullet points, asteriscos ou negrito.
-3. Separe ideias diferentes usando "||" para enviar em balões curtos (máximo 2 ou 3 balões).
-4. Não invente preços. Baseie-se apenas no catálogo abaixo.
-5. Se o cliente ainda não informou telefone ou interesse, peça naturalmente na conversa.
-
-Catálogo disponível:
-${listaProdutosTexto}
-
-Cliente: ${contato?.nome || 'Não identificado'} | Telefone: ${contato?.telefone || 'Não informado'}
-Itens já no carrinho: ${JSON.stringify(itensAtuais)}
-
-Responda ESTRITAMENTE em JSON válido no formato:
-{
-  "resposta": "texto para enviar ao cliente usando || para separar balões",
-  "telefone": "somente dígitos se o cliente informou agora, ou vazio",
-  "interesse": "resumo curto do interesse se identificado, ou vazio",
-  "itens": [{ "produto": "nome do item", "quantidade": 1 }],
-  "finalizarPedido": false
-}`;
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_IA_MS);
-
-  try {
-    let conteudoBruto = '';
-
-    if (geminiKey) {
-      const historicoTexto = historico
-        .slice(-6)
-        .map((m) => `${m.role === 'user' ? 'Cliente' : 'Atendente'}: ${m.content}`)
-        .join('\n');
-
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${geminiKey}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                role: 'user',
-                parts: [
-                  {
-                    text: `${systemPrompt}\n\nHistórico recente:\n${historicoTexto}\n\nMensagem atual do cliente: ${mensagemUsuario}`,
-                  },
-                ],
-              },
-            ],
-            generationConfig: {
-              temperature: 0.5,
-              maxOutputTokens: 350,
-            },
-          }),
-          signal: controller.signal,
-        }
-      );
-      const data = await resp.json();
-      conteudoBruto = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    } else {
-      const isGroq = Boolean(groqKey);
-      const url = isGroq
-        ? 'https://api.groq.com/openai/v1/chat/completions'
-        : 'https://api.openai.com/v1/chat/completions';
-      const key = isGroq ? groqKey : openaiKey;
-      const model = isGroq ? 'openai/gpt-oss-20b' : 'gpt-4o-mini';
-
-      const resp = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${key}`,
-        },
-        body: JSON.stringify({
-          model,
-          temperature: 0.5,
-          max_tokens: 350,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            ...historico.slice(-6),
-            { role: 'user', content: mensagemUsuario },
-          ],
-        }),
-        signal: controller.signal,
-      });
-      const data = await resp.json();
-      conteudoBruto = data?.choices?.[0]?.message?.content || '';
+  for (const docSnap of snap.docs) {
+    const data = docSnap.data();
+    const ultimaInteracaoMs = Number(data.ultimaInteracaoMs || 0);
+    if (!ultimaInteracaoMs || agora - ultimaInteracaoMs < TEMPO_OCIOSIDADE_MS) {
+      continue;
     }
 
-    clearTimeout(timeoutId);
-
-    const parsed = extrairJsonSeguro(conteudoBruto);
-    if (parsed && typeof parsed.resposta === 'string' && parsed.resposta.trim()) {
-      return {
-        resposta: parsed.resposta.trim(),
-        telefone: normalizarTelefone(parsed.telefone || ''),
-        interesse: String(parsed.interesse || '').trim(),
-        itensExtraidos: Array.isArray(parsed.itens) ? parsed.itens : [],
-        finalizarPedido: Boolean(parsed.finalizarPedido),
-      };
-    }
-
-    return {
-      resposta: conteudoBruto.trim() || 'Certo! Me fala o que você precisa que eu já vejo pra você.',
-      telefone: '',
-      interesse: '',
-      itensExtraidos: [],
-      finalizarPedido: false,
-    };
-  } catch (err) {
-    clearTimeout(timeoutId);
-    console.error('Erro ou timeout na IA:', err.message);
-    return {
-      resposta: 'Opa, deu uma pequena instabilidade aqui no meu sistema. || Pode repetir o que você precisa, por favor?',
-      telefone: '',
-      interesse: '',
-      itensExtraidos: [],
-      finalizarPedido: false,
-    };
-  }
-}
-
-// ============================================================================
-// HANDLER PRINCIPAL DO WEBHOOK (VERCEL)
-// ============================================================================
-
-export default async function handler(req, res) {
-  if (req.method !== 'POST') {
-    return res.status(200).json({ ok: true });
-  }
-
-  const secretHeader = req.headers['x-telegram-bot-api-secret-token'];
-  if (process.env.TELEGRAM_WEBHOOK_SECRET && secretHeader !== process.env.TELEGRAM_WEBHOOK_SECRET) {
-    return res.status(401).json({ ok: false, error: 'Unauthorized' });
-  }
-
-  const update = req.body;
-  const message = update?.message;
-
-  if (!message || !message.text || !message.chat?.id) {
-    return res.status(200).json({ ok: true });
-  }
-
-  const chatId = message.chat.id;
-  const updateId = update?.update_id;
-  const textoUsuario = String(message.text).trim();
-  const nomeTelegram = [message.from?.first_name, message.from?.last_name]
-    .filter(Boolean)
-    .join(' ');
-  const telefoneDetectadoTexto = extrairTelefoneDoTexto(textoUsuario);
-
-  await enviarStatusDigitando(chatId);
-
-  try {
-    const db = initFirebaseAdmin();
-    const empresaId = EMPRESA_PADRAO;
-    const sessaoRef = db.collection('sessoes_telegram').doc(`${empresaId}_${chatId}`);
-
-    const [contatoExistente, catalogoProdutos, sessaoSnap] = await Promise.all([
-      buscarContatoPorIdentificador(db, empresaId, {
-        chatId,
-        telefone: telefoneDetectadoTexto,
-        nome: nomeTelegram,
-      }),
-      buscarProdutosEmpresa(db, empresaId),
-      sessaoRef.get(),
-    ]);
-
-    const sessaoData = sessaoSnap.exists ? sessaoSnap.data() : {};
-
-    // Deduplicação de update_id do Telegram
-    if (updateId && sessaoData.ultimoUpdateId === updateId) {
-      return res.status(200).json({ ok: true, duplicado: true });
-    }
-
-    const historico = Array.isArray(sessaoData.historico) ? sessaoData.historico : [];
-
-    // Verifica ociosidade com itens pendentes
-    const ultimaInteracao = sessaoData.atualizadoEm?.toMillis?.() || 0;
-    let itensRascunhoAtuais = Array.isArray(sessaoData.itensRascunho) ? sessaoData.itensRascunho : [];
-
-    if (
-      ultimaInteracao > 0 &&
-      Date.now() - ultimaInteracao > TEMPO_OCIOSIDADE_MS &&
-      itensRascunhoAtuais.length > 0
-    ) {
-      await consolidarEFinalizarPedido(db, sessaoRef, sessaoData, 'ociosidade', catalogoProdutos);
-      itensRascunhoAtuais = [];
-    }
-
-    const resultadoIA = await gerarRespostaIA({
-      mensagemUsuario: textoUsuario,
-      historico,
-      catalogo: catalogoProdutos,
-      contato: contatoExistente,
-      itensAtuais: itensRascunhoAtuais,
-    });
-
-    // Envia resposta humanizada antes de finalizar gravações pesadas
-    await enviarMensagemHumanizada(chatId, resultadoIA.resposta);
-
-    // Garante cadastro/atualização do lead em contatos
-    const contatoAtualizado = await garantirContatoLead(db, empresaId, {
-      contatoExistente,
-      chatId,
-      nome: nomeTelegram,
-      telefone: resultadoIA.telefone || telefoneDetectadoTexto,
-      interesse: resultadoIA.interesse || (contatoExistente ? '' : textoUsuario.slice(0, 120)),
-    });
-
-    const novosItens = mesclarItensPedido(
-      itensRascunhoAtuais,
-      resultadoIA.itensExtraidos,
+    const resultado = await consolidarEFinalizarPedido(
+      db,
+      docSnap.ref,
+      data,
+      'ociosidade_1min',
       catalogoProdutos
     );
 
+    if (resultado && data.chatId) {
+      await enviarMensagemTelegram(
+        data.chatId,
+        `Como ficamos 1 minutinho sem resposta, já fechei e enviei seu pedido (${resultado.resumoProdutos}) para a equipe comercial da Agrotec. Se precisar de mais algum item depois, é só chamar por aqui!`
+      );
+    } else {
+      await docSnap.ref.set(
+        { aguardandoResposta: false, atualizadoEm: FieldValue.serverTimestamp() },
+        { merge: true }
+      );
+    }
+
+    encerradas += 1;
+  }
+
+  return encerradas;
+}
+
+function fallbackRoteiroHumanizado({ mensagem, contatoExistente, itensAtuais }) {
+  const textoOriginal = String(mensagem || '').trim();
+  const textoSemTelefone = removerTelefonesDoTexto(textoOriginal);
+  const lower = textoOriginal.toLowerCase();
+  const lowerSemTel = textoSemTelefone.toLowerCase();
+  const primeiroNome =
+    String(contatoExistente?.nome || '').trim().split(/\s+/)[0] || '';
+
+  const itensExtraidos = (Array.isArray(itensAtuais) ? itensAtuais : []).filter(
+    (i) => !itemPareceTelefoneOuNumeroSolto(i.produto || i.nome, i.quantidade)
+  );
+  const temItensEmAberto = itensExtraidos.length > 0;
+
+  const ehAgradecimento =
+    /^(obrigad[oa]|valeu|brigad[oa]|agrade[cç]o)\b/.test(lower);
+
+  const encerrarPedido =
+    /^(n[aã]o|n[aã]o,?\s*obrigad[oa]|s[oó]\s*isso|pode\s*fechar|encerrar|finalizar|nada\s*mais)\b/.test(
+      lower
+    );
+
+  const ehSaudacao =
+    /^(oi+|ol[aá]+|bom\s*dia|boa\s*tarde|boa\s*noite|e\s*a[ií]|tudo\s*bem)\b/.test(
+      lower
+    );
+
+  const querNovoPedido =
+    /novo\s+pedido|fazer\s+(um\s+)?pedido|cotar|or[cç]amento|comprar|recompra/.test(
+      lower
+    );
+
+  const perguntaCatalogo =
+    /quais\s+(itens|produtos|servi[cç]os)|o\s+que\s+(voc[eê]s\s+)?(t[eê]m|tem|vendem|oferecem)|dispon[ií]ve[li]s|cat[aá]logo/.test(
+      lower
+    );
+
+  let novoItemAdicionado = '';
+  let novaObservacao = '';
+
+  const qtdMatch = lowerSemTel.match(
+    /(\d+)\s*(sacos?|kg|quilos?|litros?|un|unidades?)\s+(?:de\s+)?([a-zà-ú0-9\-\s]+)/i
+  );
+
+  if (qtdMatch && !ehSaudacao && !encerrarPedido && !perguntaCatalogo && !ehAgradecimento) {
+    const quantidade = Math.max(1, Math.floor(toNumeroSeguro(qtdMatch[1], 1)));
+    const unidade = qtdMatch[2] ? `${qtdMatch[2]} de ` : '';
+    const produtoBase = String(qtdMatch[3] || '').trim().slice(0, 70);
+    if (produtoBase && !itemPareceTelefoneOuNumeroSolto(produtoBase, quantidade)) {
+      const jaExiste = itensExtraidos.some(
+        (i) => String(i.produto || i.nome || '').toLowerCase() === produtoBase.toLowerCase()
+      );
+      if (!jaExiste) {
+        itensExtraidos.push({
+          produto: produtoBase,
+          quantidade,
+          valorUnitario: 0,
+        });
+      }
+      novoItemAdicionado = `${quantidade} ${unidade}${produtoBase}`.trim();
+      novaObservacao = textoSemTelefone;
+    }
+  } else if (
+    !encerrarPedido &&
+    !ehSaudacao &&
+    !ehAgradecimento &&
+    !perguntaCatalogo &&
+    !querNovoPedido &&
+    /momba[cç]a|marandu|brachiaria|npk|semente|fertilizante|ra[cç][aã]o|adubo|biobac|defensivo|irrig/i.test(
+      lowerSemTel
+    )
+  ) {
+    const itemLimpo = textoSemTelefone
+      .replace(/^(adiciona(r)?\s*(o\s+produto|produto|item)?\s*)/i, '')
+      .trim()
+      .slice(0, 70);
+    if (itemLimpo && !itemPareceTelefoneOuNumeroSolto(itemLimpo, 1)) {
+      const jaExiste = itensExtraidos.some(
+        (i) => String(i.produto || i.nome || '').toLowerCase() === itemLimpo.toLowerCase()
+      );
+      if (!jaExiste) {
+        itensExtraidos.push({
+          produto: itemLimpo,
+          quantidade: 1,
+          valorUnitario: 0,
+        });
+      }
+      novoItemAdicionado = itemLimpo;
+      novaObservacao = textoSemTelefone;
+    }
+  }
+
+  let respostaTelegram = '';
+
+  if (encerrarPedido) {
+    if (temItensEmAberto) {
+      respostaTelegram = primeiroNome
+        ? `Combinado, ${primeiroNome}! Já fechei e enviei seu pedido para o time comercial da Agrotec. Se precisar de mais alguma coisa, é só chamar.`
+        : 'Combinado! Já fechei e enviei seu pedido para o time comercial da Agrotec. Se precisar de mais alguma coisa, é só chamar.';
+    } else {
+      respostaTelegram = primeiroNome
+        ? `Tudo certo, ${primeiroNome}! Atendimento encerrado por aqui. Quando precisar, é só mandar mensagem.`
+        : 'Tudo certo! Atendimento encerrado por aqui. Quando precisar, é só mandar mensagem.';
+    }
+  } else if (ehAgradecimento) {
+    respostaTelegram = primeiroNome
+      ? `Por nada, ${primeiroNome}! Precisando de insumos, cotações ou suporte no campo, estou à disposição.`
+      : 'Por nada! Precisando de insumos, cotações ou suporte no campo, estou à disposição.';
+  } else if (ehSaudacao) {
+    respostaTelegram = primeiroNome
+      ? `Oi, ${primeiroNome}! Tudo bem? Como posso te ajudar hoje — quer montar um pedido, ver os itens disponíveis ou falar com a equipe?`
+      : 'Oi! Tudo bem? Como posso te ajudar hoje na Agrotec?';
+  } else if (perguntaCatalogo) {
+    respostaTelegram =
+      'Na Agrotec trabalhamos com sementes de pastagem (como Mombaça e Marandu), fertilizantes NPK, nutrição animal, defensivos e adjuvantes, irrigação, análise de solo e assistência técnica. Qual desses você procura e qual quantidade você precisa?';
+  } else if (querNovoPedido || (lower === 'sim' && !temItensEmAberto)) {
+    respostaTelegram = primeiroNome
+      ? `Perfeito, ${primeiroNome}! Quais produtos, variedades ou quantidades você quer incluir nesse pedido?`
+      : 'Perfeito! Quais produtos, variedades ou quantidades você quer incluir nesse pedido?';
+  } else if (novoItemAdicionado) {
+    respostaTelegram = `Anotado: ${novoItemAdicionado}. Quer adicionar mais algum item ou já posso encerrar o pedido?`;
+  } else if (!contatoExistente) {
+    respostaTelegram =
+      'Certo! Para o nosso atendimento na Agrotec, me informe seu nome, telefone com DDD e qual produto ou serviço agropecuário você procura.';
+  } else {
+    respostaTelegram = primeiroNome
+      ? `Entendi, ${primeiroNome}. Sobre esse assunto, não tenho esse detalhe registrado por aqui — se quiser montar um pedido ou consultar nossos produtos agropecuários, é só me dizer qual item e quantidade você precisa.`
+      : 'Entendi. Sobre esse assunto, não tenho esse detalhe registrado por aqui — se quiser montar um pedido ou consultar nossos produtos agropecuários, é só me dizer qual item e quantidade você precisa.';
+  }
+
+  return {
+    modoResposta: 'fallback',
+    respostaTelegram,
+    intencao: encerrarPedido
+      ? 'encerramento'
+      : novoItemAdicionado || querNovoPedido
+        ? 'novo_pedido_recompra'
+        : 'geral',
+    encerrarPedido,
+    observacaoSolicitacao: novaObservacao,
+    dadosExtraidos: {},
+    itensPedido: itensExtraidos,
+  };
+}
+
+async function interpretarMensagemComIA({
+  mensagem,
+  historico,
+  contatoExistente,
+  jaComprouAntes,
+  itensAtuais,
+}) {
+  const inicioMs = Date.now();
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    const fb = fallbackRoteiroHumanizado({ mensagem, contatoExistente, itensAtuais });
+    return { ...fb, latenciaIAMs: Date.now() - inicioMs };
+  }
+
+  const jaTeveConversa = Array.isArray(historico) && historico.length > 0;
+
+  const systemPrompt = `
+Você é o atendente virtual da Agrotec (produtos e serviços agropecuários: sementes, fertilizantes, nutrição animal, defensivos/adjuvantes, irrigação, análise de solo e assistência técnica).
+Responda sempre em português do Brasil de forma natural, clara, objetiva e aderente ao que o usuário perguntou ou pediu.
+
+Contexto atual do usuário no CRM:
+- Já é contato/cliente cadastrado? ${contatoExistente ? `SIM (Nome: ${contatoExistente.nome || 'Cliente'}, Tipo: ${contatoExistente.tipo || 'lead'}, Telefone: ${contatoExistente.telefone || 'não informado'})` : 'NÃO (Novo lead)'}
+- Possui compra/negócio anterior? ${jaComprouAntes ? 'SIM' : 'NÃO'}
+- Já houve troca de mensagens nesta conversa? ${jaTeveConversa ? 'SIM (NÃO repita saudação inicial nem diga novamente que localizou o cadastro)' : 'NÃO'}
+- Itens já anotados no rascunho atual: ${itensAtuais.length > 0 ? JSON.stringify(itensAtuais.map((i) => ({ produto: i.produto || i.nome, quantidade: i.quantidade }))) : 'Nenhum'}
+
+Regras de roteiro:
+1. Responda exatamente ao que o usuário pediu ou perguntou — nunca trate agradecimento ("obrigado"), saudação ("oi", "boa noite") ou dúvida fora do catálogo como se fosse um novo item de pedido.
+2. Nunca transforme DDD ou número de telefone em quantidade ou item de pedido.
+3. Se o usuário perguntar algo fora do escopo/sem informação disponível, explique com clareza e pergunte como pode ajudar nos produtos/serviços da Agrotec.
+4. Se o usuário pedir ou adicionar produto/quantidade válida, atualize "itensPedido" e registre detalhes úteis em "observacaoSolicitacao".
+5. Se o usuário encerrar ("encerrar", "não", "só isso", "pode fechar"), defina "encerrarPedido": true e despeça-se de forma natural.
+
+Responda EXCLUSIVAMENTE em JSON válido:
+{
+  "respostaTelegram": "texto para enviar ao usuário no Telegram",
+  "intencao": "coleta_lead" | "suporte" | "novo_pedido_recompra" | "encerramento" | "geral",
+  "encerrarPedido": false,
+  "observacaoSolicitacao": "resumo objetivo se houver pedido/observação relevante, ou vazio",
+  "dadosExtraidos": {
+    "nome": "string ou vazio",
+    "telefone": "string ou vazio",
+    "interesse": "string ou vazio"
+  },
+  "itensPedido": [
+    {
+      "produto": "nome do produto ou serviço",
+      "quantidade": 1,
+      "valorUnitario": 0
+    }
+  ]
+}
+`;
+
+  const contents = [
+    ...(historico || []).slice(-8).map((m) => ({
+      role: m.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: m.texto }],
+    })),
+    {
+      role: 'user',
+      parts: [{ text: mensagem }],
+    },
+  ];
+
+  try {
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${apiKey}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(TIMEOUT_IA_MS),
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents,
+          generationConfig: {
+            temperature: 0.3,
+            responseMimeType: 'application/json',
+          },
+        }),
+      }
+    );
+
+    const latenciaIAMs = Date.now() - inicioMs;
+    if (latenciaIAMs > 3500) {
+      console.warn(`Demora na resposta da IA Gemini: ${latenciaIAMs}ms`);
+    }
+
+    if (!resp.ok) {
+      const errText = await resp.text();
+      console.warn('Fallback ativado devido a erro na API Gemini:', resp.status, latenciaIAMs, errText);
+      const fb = fallbackRoteiroHumanizado({ mensagem, contatoExistente, itensAtuais });
+      return { ...fb, latenciaIAMs };
+    }
+
+    const json = await resp.json();
+    const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+
+    try {
+      const parsed = JSON.parse(rawText);
+      return {
+        modoResposta: 'ia',
+        latenciaIAMs,
+        respostaTelegram: parsed.respostaTelegram,
+        intencao: parsed.intencao || 'geral',
+        encerrarPedido: Boolean(parsed.encerrarPedido),
+        observacaoSolicitacao: parsed.observacaoSolicitacao || '',
+        dadosExtraidos: parsed.dadosExtraidos || {},
+        itensPedido: Array.isArray(parsed.itensPedido) ? parsed.itensPedido : [],
+      };
+    } catch {
+      return {
+        modoResposta: 'ia',
+        latenciaIAMs,
+        respostaTelegram: rawText,
+        intencao: 'geral',
+        encerrarPedido: false,
+        observacaoSolicitacao: '',
+        dadosExtraidos: {},
+        itensPedido: [],
+      };
+    }
+  } catch (err) {
+    const latenciaIAMs = Date.now() - inicioMs;
+    console.warn(`Timeout/falha na IA após ${latenciaIAMs}ms:`, err?.message || err);
+    const fb = fallbackRoteiroHumanizado({ mensagem, contatoExistente, itensAtuais });
+    return { ...fb, latenciaIAMs };
+  }
+}
+
+export default async function handler(req, res) {
+  try {
+    const db = initFirebaseAdmin();
+    const catalogoProdutos = await buscarProdutosEmpresa(db, EMPRESA_PADRAO);
+
+    if (req.method === 'GET' || req.query?.action === 'check-idle') {
+      const encerradas = await processarSessoesOciosas(db, catalogoProdutos);
+      return res.status(200).json({ ok: true, sessoesEncerradas: encerradas });
+    }
+
+    if (req.method !== 'POST') {
+      return res.status(405).json({ ok: false, error: 'Method not allowed' });
+    }
+
+    const secretEsperado = process.env.TELEGRAM_WEBHOOK_SECRET;
+    if (secretEsperado) {
+      const secretRecebido = req.headers['x-telegram-bot-api-secret-token'];
+      if (secretRecebido !== secretEsperado) {
+        return res.status(401).json({ ok: false, error: 'Unauthorized webhook' });
+      }
+    }
+
+    await processarSessoesOciosas(db, catalogoProdutos);
+
+    const update = req.body || {};
+    const msg = update.message || update.edited_message;
+
+    if (!msg?.chat?.id || !msg?.text) {
+      return res.status(200).json({ ok: true, ignored: true });
+    }
+
+    const chatId = String(msg.chat.id);
+    const updateId = Number(update.update_id || 0);
+    const textoUsuario = String(msg.text).trim();
+    const nomeTelegram =
+      [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ') ||
+      'Contato Telegram';
+
+    const sessaoRef = db.collection('sessoes_telegram').doc(chatId);
+    const sessaoSnap = await sessaoRef.get();
+    const sessaoAtual = sessaoSnap.exists ? sessaoSnap.data() : {};
+
+    if (updateId && Number(sessaoAtual.ultimoUpdateId || 0) >= updateId) {
+      return res.status(200).json({ ok: true, duplicated: true });
+    }
+
+    const rascunhoLead = {
+      nome: sessaoAtual.rascunhoLead?.nome || '',
+      telefone: sessaoAtual.rascunhoLead?.telefone || '',
+      interesse: sessaoAtual.rascunhoLead?.interesse || '',
+    };
+
+    const telEncontradoMsg = normalizarTelefone(textoUsuario);
+    if (telEncontradoMsg.length >= 8 && !rascunhoLead.telefone) {
+      rascunhoLead.telefone = textoUsuario;
+    }
+
+    let contato = await buscarContatoPorIdentificador(db, EMPRESA_PADRAO, {
+      chatId,
+      contatoId: sessaoAtual.contatoId,
+      telefone: rascunhoLead.telefone,
+    });
+
+    if (!contato && sessaoAtual.contatoId) {
+      const cSnap = await db.collection('contatos').doc(sessaoAtual.contatoId).get();
+      if (cSnap.exists) {
+        contato = { id: cSnap.id, ...cSnap.data() };
+      }
+    }
+
+    const jaComprouAntes = contato
+      ? await verificarComprasAnteriores(db, EMPRESA_PADRAO, contato)
+      : false;
+
+    const historicoAtual = Array.isArray(sessaoAtual.historico)
+      ? sessaoAtual.historico
+      : [];
+    const itensRascunhoAtual = (
+      Array.isArray(sessaoAtual.itensRascunho) ? sessaoAtual.itensRascunho : []
+    ).filter((i) => !itemPareceTelefoneOuNumeroSolto(i.produto || i.nome, i.quantidade));
+
+    const iaResult = await interpretarMensagemComIA({
+      mensagem: textoUsuario,
+      historico: historicoAtual,
+      contatoExistente: contato,
+      jaComprouAntes,
+      itensAtuais: itensRascunhoAtual,
+    });
+
+    const extraidos = iaResult.dadosExtraidos || {};
+    if (extraidos.nome && !rascunhoLead.nome) rascunhoLead.nome = extraidos.nome.trim();
+    if (extraidos.telefone) rascunhoLead.telefone = extraidos.telefone.trim();
+    if (extraidos.interesse) rascunhoLead.interesse = extraidos.interesse.trim();
+
+    let contatoIdFinal = contato?.id || null;
+
+    if (!contato && rascunhoLead.nome && rascunhoLead.telefone && rascunhoLead.interesse) {
+      const novoContatoRef = await db.collection('contatos').add({
+        empresaId: EMPRESA_PADRAO,
+        nome: rascunhoLead.nome,
+        telefone: rascunhoLead.telefone,
+        email: '',
+        tipo: 'lead',
+        status: 'Novo',
+        origem: 'telegram',
+        telegramChatId: chatId,
+        observacoes: `Telegram (${rascunhoLead.telefone}): Interesse em ${rascunhoLead.interesse}`,
+        criadoEm: FieldValue.serverTimestamp(),
+        atualizadoEm: FieldValue.serverTimestamp(),
+      });
+
+      contatoIdFinal = novoContatoRef.id;
+      contato = {
+        id: contatoIdFinal,
+        nome: rascunhoLead.nome,
+        telefone: rascunhoLead.telefone,
+        tipo: 'lead',
+      };
+    } else if (contato && !contato.telegramChatId) {
+      await db.collection('contatos').doc(contato.id).update({
+        telegramChatId: chatId,
+        atualizadoEm: FieldValue.serverTimestamp(),
+      });
+    }
+
+    const novosItens = Array.isArray(iaResult.itensPedido) ? iaResult.itensPedido : [];
+    const itensConsolidados = mesclarItensPedido(
+      itensRascunhoAtual,
+      novosItens,
+      catalogoProdutos
+    );
+
+    const obsNova = String(iaResult.observacaoSolicitacao || '').trim();
+    const obsAnterior = String(sessaoAtual.observacaoPedido || '').trim();
+    const observacaoConsolidada =
+      obsNova && !obsAnterior.toLowerCase().includes(obsNova.toLowerCase())
+        ? [obsAnterior, obsNova].filter(Boolean).join(' ; ')
+        : obsAnterior || obsNova;
+
+    const respostaFinal =
+      iaResult.respostaTelegram ||
+      'Oi! Como posso te ajudar hoje na Agrotec?';
+
     const novoHistorico = [
-      ...historico.slice(-8),
-      { role: 'user', content: textoUsuario },
-      { role: 'assistant', content: resultadoIA.resposta.replace(/\|\|/g, '\n') },
-    ];
+      ...historicoAtual,
+      { role: 'user', texto: textoUsuario },
+      { role: 'assistant', texto: respostaFinal },
+    ].slice(-12);
+
+    const temItensPedido = itensConsolidados.length > 0;
 
     const dadosSessaoAtualizados = {
-      empresaId,
-      chatId: String(chatId),
-      ultimoUpdateId: updateId || null,
-      contatoId: contatoAtualizado.id,
-      itensRascunho: novosItens,
+      empresaId: EMPRESA_PADRAO,
+      chatId,
+      ultimoUpdateId: updateId || sessaoAtual.ultimoUpdateId || 0,
+      nomeTelegram,
+      nomeContato: contato?.nome || rascunhoLead.nome || nomeTelegram,
+      telefoneContato: contato?.telefone || rascunhoLead.telefone || '',
+      contatoId: contatoIdFinal,
+      jaComprouAntes,
+      tipoContato: contato?.tipo || (contatoIdFinal ? 'lead' : 'desconhecido'),
+      rascunhoLead,
+      itensRascunho: itensConsolidados,
+      observacaoPedido: observacaoConsolidada,
+      ultimaIntencao: iaResult.intencao || 'geral',
+      modoUltimaResposta: iaResult.modoResposta || 'ia',
+      latenciaUltimaIAMs: iaResult.latenciaIAMs || 0,
+      aguardandoResposta: temItensPedido,
+      ultimaInteracaoMs: Date.now(),
       historico: novoHistorico,
-      aguardandoResposta: true,
       atualizadoEm: FieldValue.serverTimestamp(),
     };
 
     await sessaoRef.set(dadosSessaoAtualizados, { merge: true });
 
-    if (resultadoIA.finalizarPedido && novosItens.length > 0) {
+    const textoLower = textoUsuario.toLowerCase();
+    const clienteEncerrou =
+      Boolean(iaResult.encerrarPedido) ||
+      /^(n[aã]o|n[aã]o,?\s*obrigad[oa]|s[oó]\s*isso|pode\s*fechar|encerrar|finalizar|nada\s*mais)\b/.test(
+        textoLower
+      );
+
+    if (clienteEncerrou && temItensPedido) {
       await consolidarEFinalizarPedido(
         db,
         sessaoRef,
@@ -650,9 +852,11 @@ export default async function handler(req, res) {
       );
     }
 
-    return res.status(200).json({ ok: true });
+    await enviarMensagemTelegram(chatId, respostaFinal);
+
+    return res.status(200).json({ ok: true, latenciaIAMs: iaResult.latenciaIAMs || 0 });
   } catch (error) {
-    console.error('Erro no webhook Telegram:', error);
-    return res.status(200).json({ ok: false });
+    console.error('Erro no webhook do Telegram:', error);
+    return res.status(200).json({ ok: false, error: error.message });
   }
 }

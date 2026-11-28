@@ -1,5 +1,6 @@
 import { db } from '@/firebase-config';
 import { collection, query, where, getDocs } from 'firebase/firestore';
+import { identificarSituacaoNegocio } from '@/utils/negocioStatus';
 
 function parseValorNumerico(valor) {
   if (typeof valor === 'number') return Number.isFinite(valor) ? valor : 0;
@@ -9,17 +10,6 @@ function parseValorNumerico(valor) {
     return Number.isFinite(num) ? num : 0;
   }
   return 0;
-}
-
-function classificarStatus(status) {
-  const s = String(status || '').trim().toLowerCase();
-  if (['ganho', 'ganhos', 'fechado', 'fechados', 'won'].includes(s) || s.includes('ganh')) {
-    return 'ganho';
-  }
-  if (['perdido', 'perdidos', 'cancelado', 'cancelados', 'lost'].includes(s) || s.includes('perd')) {
-    return 'perdido';
-  }
-  return 'aberto';
 }
 
 export async function buscarDadosRelatorio(empresaId) {
@@ -36,10 +26,16 @@ export async function buscarDadosRelatorio(empresaId) {
     const snapshotContatos = await getDocs(qContatos);
     const totalContatos = snapshotContatos.size;
 
-    // Classificar negócios
-    const ganhos = negocios.filter((n) => classificarStatus(n.status) === 'ganho');
-    const perdidos = negocios.filter((n) => classificarStatus(n.status) === 'perdido');
-    const abertos = negocios.filter((n) => classificarStatus(n.status) === 'aberto');
+    // Classificar negócios via utilitário único
+    const ganhos = negocios.filter(
+      (n) => identificarSituacaoNegocio(n.status, n.etapaId) === 'ganho'
+    );
+    const perdidos = negocios.filter(
+      (n) => identificarSituacaoNegocio(n.status, n.etapaId) === 'perdido'
+    );
+    const abertos = negocios.filter(
+      (n) => identificarSituacaoNegocio(n.status, n.etapaId) === 'aberto'
+    );
 
     const valorGanho = ganhos.reduce((acc, curr) => acc + parseValorNumerico(curr.valor), 0);
     const valorPerdido = perdidos.reduce((acc, curr) => acc + parseValorNumerico(curr.valor), 0);
@@ -58,7 +54,7 @@ export async function buscarDadosRelatorio(empresaId) {
     const cores = ['#10b981', '#0d9488', '#059669', '#f59e0b', '#ef4444', '#14b8a6'];
     const dadosPizza = Object.entries(contagemEtapas)
       .map(([name, value], idx) => {
-        const tipo = classificarStatus(name);
+        const tipo = identificarSituacaoNegocio(name);
         let color = cores[idx % cores.length];
         if (tipo === 'ganho') color = '#10b981';
         else if (tipo === 'perdido') color = '#ef4444';
