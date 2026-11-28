@@ -1,108 +1,107 @@
-# ARCHITECTURE.md — Nexus CRM
+# ARCHITECTURE.md — Nexus Hub (Nexus CRM)
 
-> **Propósito:** Lei do projeto. Descreve o que é **estável**: visão geral,
-> pastas, camadas, modelo de dados, segurança, decisões arquiteturais, fluxos,
-> operações de manutenção, dívida técnica e convenções.
->
-> O que muda por ciclo fica em `PROJECT_STATE.md`. O passado em `CHANGELOG.md`.
-> Se um dado aparece em dois lugares, é bug de documentação.
+> **Documento Canônico 2 de 3:** Lei arquitetural do projeto. Descreve a estrutura estável em produção, camadas, modelo de dados multi-tenant, fluxos de mensageria, versionamento e regras de segurança.  
+> **Documentos Irmãos:** `DIAGNOSTICO_E_ROADMAP.md` (estado atual, pendências e evolução) e `CHANGELOG.md` (histórico cronológico).
 
 ---
 
-## 1. Visão Geral
+## 1. Visão Geral e Stack Tecnológica
 
-Nexus CRM é um SaaS multi-tenant de CRM: **React + Vite + TailwindCSS +
-Firebase** (Auth + Firestore). O produto é vendido por assinatura (planejado)
-e o isolamento de dados por empresa é regra imutável em todas as camadas.
+O **Nexus Hub** é um SaaS multi-tenant de CRM B2B/B2C projetado para gestão comercial ponta a ponta (captação omnichannel de leads, funil Kanban, catálogo de produtos/serviços, tarefas individuais e inteligência gerencial).
 
-**Público:** pequenas e médias empresas que precisam de funil de vendas,
-contatos, tarefas e relatórios em um só lugar.
+* **Frontend:** React + Vite + Tailwind CSS + React Router + Lucide React + Recharts (`react-hot-toast`, `jspdf`, `papaparse`).
+* **Backend-as-a-Service:** Firebase Authentication (JWT + Custom Claims) e Cloud Firestore (NoSQL multi-tenant).
+* **Backend Serverless / Webhooks:** Vercel Serverless Functions (`/api/*.js`) em Node.js utilizando `firebase-admin` (privilégio administrativo isolado do cliente).
+* **Hospedagem e CI/CD:** Vercel com preview automático em branches `feat/*` e produção contínua na branch `main`.
 
-## 2. Estrutura de Pastas e Camadas
+---
 
-O projeto segue **Separação de Responsabilidades (SoC)**, com arquitetura
-baseada em features para módulos complexos:
+## 2. Arquitetura de Pastas e Separação de Responsabilidades (SoC)
 
 ```text
-src/
-├── components/
-│   ├── layouts/           # Layout, Sidebar, AuthLayout
-│   └── ui/                # Reutilizáveis (Botao, Modal, PageHeader, SelectProdutos)
-├── constants/             # Constantes visuais e de domínio (funilCores.js)
-├── contexts/              # Estado global (AuthContext, ThemeContext)
-├── services/              # Regras de negócio e comunicação com Firebase (CRUDs)
-├── pages/                 # Telas (Dashboard, Contatos, Negocios, etc.)
-├── utils/                 # Funções puras (slug, order, datas)
-└── features/
-    └── negocios/          # Módulo de Negócios (Kanban, Lista, Drawer, Funil)
-        ├── useNegociosKanban.js      # Hook principal (dados + lógica do board)
-        ├── KanbanColumn.jsx          # Coluna com DND
-        ├── KanbanCard.jsx            # Card individual
-        ├── ListView.jsx              # Visualização em tabela
-        ├── NegocioDrawer.jsx         # Painel lateral de detalhes
-        └── ModalConfigurarFunil.jsx  # Editor de etapas do funil
+nexus-crm/
+├── api/                           # Vercel Serverless Functions (Node.js + firebase-admin)
+│   ├── whatsapp-webhook.js        # Ingestão WhatsApp Business Cloud API + extração IA
+│   └── telegram-webhook.js        # Ingestão Telegram Bot API + fluxo conversacional IA
+├── public/
+│   └── version.json               # Manifesto de versão gerado automaticamente no build
+├── scripts/                       # Utilitários administrativos locais (gitignored secrets)
+│   ├── seed-nexus-hub.mjs         # Carga inicial de ambiente de testes
+│   └── set-super-admin.js         # Atribuição de Custom Claim superAdmin via Admin SDK
+├── src/
+│   ├── components/
+│   │   ├── layouts/               # Layout.jsx, Sidebar.jsx, AuthLayout.jsx
+│   │   ├── ui/                    # Botao, Modal, ConfirmModal, PageHeader, BannerNovaVersao, SelectProdutos
+│   │   ├── NotificacoesLeads.jsx  # Listener em tempo real de leads (WhatsApp/Telegram) + Web Audio
+│   │   ├── RotaAdmin.jsx          # Guarda de rota para perfil admin
+│   │   └── RotaProtegida.jsx      # Guarda de sessão autenticada
+│   ├── constants/                 # Tokens e domínios estáticos (funilCores.js)
+│   ├── contexts/                  # AuthContext.jsx (perfil + claims + inatividade), ThemeContext.jsx
+│   ├── features/
+│   │   └── negocios/              # Módulo Kanban (useNegociosKanban, KanbanColumn, KanbanCard, ListView, NegocioDrawer, ModalConfigurarFunil)
+│   ├── hooks/                     # useAuth.js, useInactivityLogout.js, useTheme.js, useVersionCheck.js
+│   ├── pages/                     # Landing, Login, Cadastro (2 etapas), Dashboard, Relatorios, Contatos, Negocios, Tarefas, Produtos, Equipe, Configuracoes, CentralDeAjuda
+│   ├── services/                  # Camada de acesso ao Firestore e regras de domínio (contatoService, negocioService, tarefaService, dashboardService, relatorioService, etc.)
+│   └── utils/                     # Funções puras (sanitização numérica, datas, slugs)
+├── firestore.rules                # Regras de segurança multi-tenant e RBAC no Firestore
+└── vite.config.js                 # Build config, injeção de __APP_VERSION__ e plugin gerarVersionJsonPlugin
 ```
 
-### 4.4 Resiliência de Funil (Negócios Órfãos)
+### Princípios Arquiteturais
+1. **Isolamento Multi-Tenant Obrigatório:** Toda coleção operacional carrega `empresaId`. Nenhuma consulta de negócio pode ocorrer sem filtro explícito por `empresaId`.
+2. **Services vs. UI:** Componentes React (`pages/` e `features/`) não contêm regras cruas de persistência; operações de escrita e normalização residem em `src/services/`.
+3. **Resiliência contra Dados Incompletos:** Inputs numéricos/monetários passam por sanitização defensiva (`toNumeroSeguro`) para impedir propagação de `NaN` na interface e nos relatórios.
 
-Como o `status` é uma string (e futuramente `etapaId`), um negócio pode ficar "órfão" se sua etapa for deletada diretamente no banco. Para garantir a integridade dos dados:
+---
 
-1. **Bloqueio de Exclusão:** O modal de funil verifica se existem negócios na etapa antes de permitir a exclusão ou renomeação.
-2. **Coluna Virtual:** O hook `useNegociosKanban` varre a lista de negócios. Qualquer negócio cujo `status` não exista na lista ativa de etapas é direcionado para uma coluna virtual renderizada no final do board (`id: 'sem-etapa'`, flag `isVirtual: true`).
-3. **Imutabilidade da coluna virtual:** Cards de etapas válidas não podem ser arrastados para a coluna "Sem Etapa". No entanto, cards órfãos podem ser arrastados (ou movidos via botão) de volta para qualquer etapa válida.
+## 3. Modelo de Dados (Cloud Firestore)
 
-## 7. Notificações
+### 3.1. Coleções Principais
 
-O sistema utiliza a coleção `notificacoes` para manter os usuários informados sobre eventos importantes.
+| Coleção | Chave / Identificador | Campos Críticos | Regras de Domínio e Isolamento |
+| :--- | :--- | :--- | :--- |
+| `empresas` | `{empresaId}` (slug ou ID) | `nome`, `nomeEquipe`, `cnpj`/`cpf`, `endereco`, `metaMensal`, `metasMensais` (`{ "YYYY-MM": number }`), `etapasFunil[]` | Leitura restrita aos membros da empresa; edição e alteração de metas restritas a `role == 'admin'`. |
+| `usuarios` | `{uid}` (mesmo UID do Auth) | `uid`, `nome`, `email`, `empresaId`, `role` (`'admin' \| 'vendedor' \| 'leitor'`), `cargo`, `telefone`, `ativo` | Usuário comum edita apenas dados básicos do próprio perfil (bloqueado de alterar `role` e `empresaId`); `admin` gerencia membros da mesma empresa. |
+| `contatos` | `{docId}` | `empresaId`, `nome`, `email`, `telefone`, `cargo`, `empresa`, `endereco`, `tipo` (`'lead' \| 'cliente'`), `status` (`'Novo' \| 'Em Atendimento' \| 'Cliente'`), `vendedorResponsavelId`, `vendedorResponsavelNome`, `observacoes`, `origem` | Compartilhado dentro da `empresaId`. Vendedor assume atendimento (`Em Atendimento`); promoção automática para `Cliente` ao ganhar negócio. |
+| `negocios` | `{docId}` | `empresaId`, `titulo`, `contatoId`, `status`/`etapaId`, `valor`, `pedidos[]` (`produto`, `quantidade`, `valorUnitario`, `subtotal`, `origem`), `responsavelId`, `vendedorId`, `vendedorNome`, `tipoNegocio` | Leitura por toda a empresa; criação/edição/exclusão pelo `admin` ou pelo `vendedor` dono (`responsavelId`/`vendedorId`). |
+| `tarefas` | `{docId}` | `empresaId`, `usuarioId`, `titulo`, `descricao`/`observacoes`, `dataVencimento`, `horaVencimento`, `antecedenciaLembrete`, `concluida`, `negocioId` | **Escopo estritamente individual:** leitura, criação, edição e exclusão permitidas apenas para `usuarioId == request.auth.uid` dentro da `empresaId`. |
+| `produtos` | `{docId}` | `empresaId`, `nome`, `tipoItem` (`'produto' \| 'servico'`), `categoria`, `preco`, `estoque`, `unidade`, `ativo` | CRUD restrito a `admin` e `vendedor` da mesma `empresaId`. |
+| `solicitacoes_compra` | `{docId}` | `empresaId`, `contatoId`, `origem`, `itens[]`, `status`, `dataCriacao` | Alertas de intenção de compra/recompra originados pelos bots de mensageria. |
+| `convites` | `{conviteId}` | `empresaId`, `email`, `role`, `status`, `criadoPor` | Gestão de convites de novos membros pela equipe administrativa. |
+| `whatsapp_sessoes` / `sessoes_telegram` | `{chatId / phone}` | Estado conversacional temporário do bot de IA | Acesso exclusivo via `firebase-admin` (webhooks) e `superAdmin`. |
+| `audit_logs` | `{docId}` | `empresaId`, `usuarioId`, `acao`, `detalhes`, `timestamp` | Trilha de auditoria append-only (`create` autenticado na empresa, `read` restrito a `superAdmin`). |
 
-### Estrutura da Coleção `notificacoes`
+---
 
-| Campo            | Tipo      | Descrição                                                                           |
-| :--------------- | :-------- | :---------------------------------------------------------------------------------- |
-| `id`             | string    | ID único da notificação.                                                            |
-| `empresaId`      | string    | **Chave estrangeira** para `empresas`.                                              |
-| `tipo`           | string    | Tipo do evento: `novo_lead`, `negocio_ganho`, `negocio_perdido`, `tarefa_vencendo`. |
-| `mensagem`       | string    | Texto exibido ao usuário.                                                           |
-| `link`           | string    | Rota para onde o usuário deve ir ao clicar.                                         |
-| `lida`           | boolean   | `true` se o usuário já visualizou.                                                  |
-| `destinatarioId` | string    | `todos` (para todos da empresa) ou um `userId` específico.                          |
-| `dataCriacao`    | timestamp | Data/hora do evento.                                                                |
+## 4. Fluxos Críticos do Sistema
 
-### Fluxo de Notificações
+### 4.1. Resiliência do Funil Kanban (Prevenção de Negócios Órfãos)
+Como o funil permite configuração dinâmica de etapas (`empresas/{empresaId}.etapasFunil`), um negócio pode ficar com `status`/`etapaId` inexistente caso uma etapa seja removida ou alterada no banco:
+1. **Trava no Modal (`ModalConfigurarFunil.jsx`):** Impede exclusão ou renomeação de etapas que possuam negócios ativos (`buscarContagemNegociosPorEtapa`).
+2. **Coluna Virtual (`useNegociosKanban.js`):** Negócios cujo status não corresponde a nenhuma etapa ativa são agrupados automaticamente na coluna virtual `"⚠️ Sem Etapa"` (`isVirtual: true`) ao final do board.
+3. **Fluxo de Resgate:** Cards válidos não podem ser arrastados para `"⚠️ Sem Etapa"`, mas cards órfãos podem ser movidos de volta para qualquer etapa válida.
 
-1.  **Novo Lead:** Ao criar um contato (`contatoService.js`), insere notificação com `tipo: 'novo_lead'` e `destinatarioId: 'todos'`.
-2.  **Negócio Fechado:** Ao atualizar o status para "Ganho" ou "Perdido" (`negocioService.js`), insere notificação com `tipo: 'negocio_ganho'` ou `negocio_perdido`.
-3.  **Lembrete de Agenda:** Um `useEffect` no `Layout.jsx` verifica tarefas com vencimento próximo (ex: 24h) e cria notificações `tarefa_vencendo`.
-4.  **Exibição:** Ícone de sino no Header com contador de não lidas. Dropdown com as últimas 10 notificações.
+### 4.2. Pipeline Omnichannel (WhatsApp & Telegram → CRM → Notificação)
+1. **Recepção (`api/whatsapp-webhook.js` e `api/telegram-webhook.js`):** Endpoints serverless recebem eventos `POST` das plataformas, extraem entidades (`nome`, `telefone`, `interesse`, `empresa`, `email`) via LLM (Groq / Gemini com fallback local) e gravam diretamente via `firebase-admin`.
+2. **Persistência Padronizada:** Cria/atualiza documentos em `contatos` (com `status: 'Novo'` e `observacoes` detalhando o interesse), registra oportunidades/solicitações quando aplicável e mantém estado de conversa nas coleções de sessão.
+3. **Alerta Instantâneo na UI (`NotificacoesLeads.jsx`):** Listener `onSnapshot` filtrado por `empresaId` ignora o snapshot inicial (`primeiraCargaRef`) e, a cada novo lead (`added`), dispara sinal sonoro via Web Audio API, exibe `toast` interativo e incrementa o badge do sino no cabeçalho.
 
+### 4.3. Versionamento Semântico (`X.Y.Z`) e Atualização Sem Perda de Sessão
+1. **Build Time (`vite.config.js`):** O plugin `gerarVersionJsonPlugin` lê `version` do `package.json`, injeta `__APP_VERSION__` no bundle e grava `public/version.json` (`version`, `data`, `obrigatoria`, `destaques`).
+2. **Runtime (`useVersionCheck.js` + `BannerNovaVersao.jsx`):** Consulta `/version.json?t=<timestamp>` com `cache: 'no-store'` na inicialização, ao retornar o foco para a aba (`visibilitychange`) e a cada 5 minutos. Havendo divergência com `__APP_VERSION__`, exibe aviso ao usuário (`admin` e `vendedor`) para concluir formulários em andamento e clicar em **Atualizar agora** (limpa `caches` do navegador e recarrega mantendo o token do Firebase Auth).
 
-## Fluxo de Leads via WhatsApp e Notificações em Tempo Real
+---
 
-### 1. Ingestão e Normalização (`api/whatsapp-webhook.js`)
-- Recebe eventos `POST` da API do WhatsApp e extrai `nome`, `telefone`, `interesse`, `empresa`, `email` e `respostaCurta` via Groq (`openai/gpt-oss-20b`) ou Gemini (`gemini-2.5-flash`), com fallback local.
-- Normaliza o telefone e persiste o lead na coleção `contatos` com os mesmos campos base do cadastro manual (`empresaId`, `nome`, `cargo`, `empresa`, `email`, `telefone`, `endereco`, `status: 'Novo'`, `observacoes: 'Interesse via WhatsApp: ...'`, `dataCriacao`, `atualizadoEm`), além de registrar oportunidade em `negocios` e histórico em `whatsapp_sessoes`.
+## 5. Arquitetura de Segurança (Defesa em Profundidade)
 
-### 2. Visualização no CRM (`src/pages/Contatos.jsx`)
-- Escuta `contatos` filtrado por `dadosUsuario.empresaId`.
-- Renderiza **Observações** em coluna própria na tabela (removendo o prefixo `Interesse via WhatsApp:` na exibição, mantendo o texto completo em `title` e suportando busca em `observacoes`).
-
-### 3. Alertas em Tempo Real (`src/components/NotificacoesLeads.jsx` em `Layout.jsx`)
-- Mantém um listener `onSnapshot` em `contatos` por `empresaId`.
-- Na primeiraSnapshot (`primeiraCargaRef`), carrega apenas o histórico recente sem disparar alertas; em eventos `added` subsequentes, toca um acorde via Web Audio API, exibe um `toast` de aviso e atualiza o dropdown/contador do sino.
-
-## Módulo de Suporte: Central de Ajuda e Controle de Chamados
-
-### Estrutura de Pastas (Atual e Planejada)
-```text
-src/
-├── data/
-│   └── artigosAjuda.js              # [Planejado] Base de conhecimento estruturada por módulo do CRM
-├── services/
-│   └── chamadoService.js            # [Planejado] CRUD, listeners em tempo real e histórico de mensagens
-├── features/
-│   └── ajuda/
-│       ├── DetalheArtigoModal.jsx   # [Planejado] Leitura detalhada de guias passo a passo por módulo
-│       ├── ModalAbrirChamado.jsx    # [Planejado] Formulário modal de abertura de ticket com metadados
-│       └── ControleChamados.jsx     # [Planejado] Painel de triagem, filtros, KPIs e thread de atendimento
-└── pages/
-    └── CentralDeAjuda.jsx           # [Implementado] Página inicial (busca, categorias e FAQ)
+1. **Camada 1 — Firestore Security Rules (`firestore.rules`):**
+   * Exige `request.auth != null` em todas as coleções operacionais.
+   * Valida pertencimento ao tenant via `getUserDoc().empresaId`.
+   * Impede auto-escalação de privilégio bloqueando alteração de `role` e `empresaId` em `usuarios/{userId}` (`!request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'empresaId'])`) para usuários não-admin.
+   * Isola `tarefas` por `usuarioId == request.auth.uid` em `create`, `read`, `update` e `delete`.
+   * Separa explicitamente regras de `create`/`update` (`request.resource.data`) de `delete` (`resource.data`) para evitar erros de avaliação nula em exclusões.
+2. **Camada 2 — Identidade e Sessão:**
+   * Suporte a `superAdmin` exclusivamente via Custom Claim criptografado no JWT (`request.auth.token.superAdmin == true`).
+   * Logout automático após `30 minutos` de inatividade (`useInactivityLogout.js`).
+3. **Camada 3 — Isolamento de Privilégios no Backend:**
+   * Credenciais de serviço (`FIREBASE_SERVICE_ACCOUNT_JSON` / chaves privadas) existem apenas nas variáveis de ambiente da Vercel para uso exclusivo do `firebase-admin` em `/api/*`, nunca expostas em variáveis `VITE_*`.

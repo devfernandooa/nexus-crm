@@ -34,7 +34,7 @@ service cloud.firestore {
       allow create: if isAuthenticated();
     }
 
-    // --- REGRAS PARA USUÁRIOS ---
+   // --- REGRAS PARA USUÁRIOS ---
     match /usuarios/{userId} {
       allow read: if isSuperAdmin() || (
         isAuthenticated() && (
@@ -44,8 +44,11 @@ service cloud.firestore {
       );
       allow update: if isSuperAdmin() || (
         isAuthenticated() && (
-          request.auth.uid == userId ||
-          (getRole() == 'admin' && getEmpresaId() == resource.data.empresaId)
+          (getRole() == 'admin' && getEmpresaId() == resource.data.empresaId) ||
+          (
+            request.auth.uid == userId &&
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'empresaId'])
+          )
         )
       );
       allow create: if isSuperAdmin() || (isAuthenticated() && request.auth.uid == userId);
@@ -151,17 +154,31 @@ service cloud.firestore {
       );
     }
 
-    // TAREFAS
+  // TAREFAS
     match /tarefas/{docId} {
       allow create: if isSuperAdmin() || (
         isAuthenticated() &&
         getEmpresaId() == request.resource.data.empresaId &&
+        request.resource.data.usuarioId == request.auth.uid &&
         getRole() in ['admin', 'vendedor']
       );
-      allow read: if isSuperAdmin() || (isAuthenticated() && getEmpresaId() == resource.data.empresaId);
-      allow update, delete: if isSuperAdmin() || (
+      allow read: if isSuperAdmin() || (
         isAuthenticated() &&
         getEmpresaId() == resource.data.empresaId &&
+        resource.data.usuarioId == request.auth.uid
+      );
+      allow update: if isSuperAdmin() || (
+        isAuthenticated() &&
+        getEmpresaId() == resource.data.empresaId &&
+        getEmpresaId() == request.resource.data.empresaId &&
+        resource.data.usuarioId == request.auth.uid &&
+        request.resource.data.usuarioId == request.auth.uid &&
+        getRole() in ['admin', 'vendedor']
+      );
+      allow delete: if isSuperAdmin() || (
+        isAuthenticated() &&
+        getEmpresaId() == resource.data.empresaId &&
+        resource.data.usuarioId == request.auth.uid &&
         getRole() in ['admin', 'vendedor']
       );
     }

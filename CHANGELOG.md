@@ -1,191 +1,118 @@
-# CHANGELOG.md — Nexus CRM
+# CHANGELOG.md — Nexus Hub (Nexus CRM)
 
-> **Propósito:** Histórico cronológico de sessões. Só passado — plano e estado
-> ficam em `PROJECT_STATE.md`.
+> **Documento Canônico 3 de 3:** Histórico cronológico completo do projeto, ordenado **da atualização mais recente para a mais antiga**.  
+> **Documentos Irmãos:** `DIAGNOSTICO_E_ROADMAP.md` (estado atual e roadmap) e `ARCHITECTURE.md` (arquitetura do sistema).
 
-## Sessões 1–15 — (Consolidado)
+---
 
-- **Setup:** Vite, React, Tailwind, Firebase.
-- **Auth:** Login, Cadastro, Contexto, Rotas Protegidas.
-- **CRUDs:** Contatos, Negócios (Kanban), Produtos, Tarefas.
-- **Relatórios:** Gráficos e Exportação (PDF/CSV).
-- **Gestão:** Convites, Configurações, Edição de Perfil.
-- **UI/UX:** Design System, Mobile First, Modais, Toasts.
+## [1.1.0] — 2026-11-28
 
-## Sessão 16 — Integração Produtos ↔ Negócios
+### Segurança (`firestore.rules`) & Consolidação Arquitetural
+* **Endurecimento de `usuarios/{userId}`:** Bloqueada a alteração dos campos `role` e `empresaId` por usuários comuns na atualização do próprio perfil (`!request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'empresaId'])`), eliminando vetor de auto-elevação de privilégio enquanto preserva a edição de perfil e o gerenciamento da equipe pelo `admin`.
+* **Isolamento de `tarefas/{docId}` no Banco:** Aplicada trava de propriedade por dono (`usuarioId == request.auth.uid`) dentro da `empresaId` para `create`, `read`, `update` e `delete`.
+* **Correção de Avaliação em `delete`:** Separadas as regras de `update` (`request.resource.data`) e `delete` (`resource.data`) nas coleções operacionais (`contatos`, `produtos`, `tarefas`), corrigindo erro `Missing or insufficient permissions` ao excluir itens no painel administrativo.
+* **Consolidação Documental:** Unificados os documentos dispersos do projeto em 3 arquivos canônicos (`DIAGNOSTICO_E_ROADMAP.md`, `ARCHITECTURE.md` e `CHANGELOG.md`).
 
-Seletor de produtos no modal, cálculo automático, exibição no Kanban.
-**Aprendi:** dropdown customizado evita conflito de z-index com Modal.
+### Adicionado (Release `1.1.0`)
+* **Sistema de Versionamento Semântico (`1.1.0`) e Notificação de Atualização:**
+  * Configurada injeção de `__APP_VERSION__` no `vite.config.js` a partir do `package.json` (`"version": "1.1.0"`) e criado o plugin `gerarVersionJsonPlugin()` para gerar `public/version.json` automaticamente durante o build.
+  * Implementado o hook `src/hooks/useVersionCheck.js` com consulta sem cache (`no-store`) na montagem, ao focar a aba (`visibilitychange`) e em polling periódico, além de limpeza de `caches` e recarregamento preservando a sessão.
+  * Criado o componente `src/components/ui/BannerNovaVersao.jsx` e integrado ao layout autenticado e ao rodapé da `Sidebar` (`Versão 1.1.0 • Pro`) para notificar `admin` e `vendedor` sobre novas releases.
+* **Dashboard — Meta Mensal Dinâmica e Comparativos Reais:**
+  * Implementada persistência mensal de metas (`empresas/{empresaId}.metasMensais[YYYY-MM]`), barra de progresso proporcional e restrição de edição exclusiva para `admin` (oculta para `vendedor`).
+  * Substituídos indicadores estáticos por cálculos comparativos reais (`vs. mês anterior`) nos cards de KPI.
+* **Minhas Tarefas — Escopo Individual, Horários e Escala de Urgência:**
+  * Implementado isolamento individual de tarefas por `usuarioId` dentro da `empresaId` (aplicado inclusive para perfis `admin`).
+  * Adicionados campos de horário de vencimento (`horaVencimento`), antecedência de lembrete (`0`, `15m`, `1h`, `1d`), escala dinâmica de cores por prazo/atraso, faixa superior de alertas ativos e modal rápido de renovação de data.
+* **Autenticação Corporativa e Cadastro em 2 Etapas:**
+  * Removidos provedores sociais do `Login.jsx` e implementada política de senha forte com validação visual no `Cadastro.jsx`.
+  * Evoluído o cadastro para fluxo em 2 etapas (Etapa 1: credenciais e workspace; Etapa 2: dados fiscais `CPF`/`CNPJ`, endereço com CEP e método de pagamento `PIX`/`Boleto`/`Cartão`).
 
-## Sessão 17 — Exportação de Relatórios
+### Corrigido (Release `1.1.0`)
+* **Relatórios (`Relatorios.jsx`):** Reorganizada a barra de filtros combináveis para responsividade total em desktop, notebook (15,6") e mobile, garantindo recálculo instantâneo de KPIs, gráficos e exportação PDF/CSV.
+* **Negócio Drawer (`NegocioDrawer.jsx`):** Aplicada sanitização numérica nos itens/produtos vinculados para evitar exibição de `R$ NaN`.
 
-`jspdf` + `papaparse` para PDF/CSV.
+---
 
-## Sessão 18 — Edição de Perfil e Logout
-
-Modal de edição, logout com confirmação e redirecionamento.
-
-## Sessão 19 — Configurações Avançadas e Sidebar
-
-Painel com 4 abas; troca de senha e tema; `AuthContext` com `onSnapshot`.
-**Aprendi:** sincronizar coleções via `onSnapshot`; `setTimeout` + reload
-após edições críticas.
-
-## Sessão 20 — Auditoria e Estabilização
-
-Plano de auditoria; `firestore.rules` com multi-tenant + RBAC.
-**Aprendi:** regras impedem acesso via console; race condition no cadastro.
-
-## Sessão 21 — Testes Finais
-
-Correção de fuso horário; sync do nome do responsável.
-**Aprendi:** testar como um todo; validar isolamento via URL direta.
-
-## Sessões 22–25 — Refatoração do Kanban e SoC
-
-Extração para `useNegociosKanban`, `KanbanCard`, `KanbanColumn`.
-**Decisão:** mobile usa toque; desktop usa arrasto.
-
-## Sessões 26–28 — Drawer e Integração de Tarefas
-
-`NegocioDrawer` com abas; tarefas por `negocioId`.
-**Decisão:** filtragem client-side para evitar índices compostos.
-
-## Sessões 29–31 — Switcher de Views
-
-`ListView` + switcher Kanban/Lista; preferência em localStorage.
-**Decisão:** view mode é estado local persistente.
-
-## Sessões 32–36 — Funil Dinâmico e Full Bleed
-
-`ModalConfigurarFunil` com CRUD e reordenação via DND; layout full bleed.
-**Decisão:** altura fixa via `calc(100vh - Xpx)`; funil como array.
-
-## Sessão 37 — Refinamento Final UI/UX
-
-Contraste, drawer sem ID, botões no rodapé, aba Visão Geral enriquecida.
-**Decisão:** drawer fecha ao editar.
-
-## Sessão 38 (2026-11-21) — Consolidação da Documentação
-
-**Contexto:** 8+ arquivos `.md` com duplicação e sobreposição.
-**O que fiz:** reduzimos para 4 documentos canônicos — `README`,
-`ARCHITECTURE`, `PROJECT_STATE`, `CHANGELOG`. Absorvidos: `CONTEXTO`,
-`ROADMAP_FUTURO`, `DATABASE`, `AUDITORIA_E_CORRECOES`, `RELATORIO`,
-`PROMPT_INICIAL`, `PLANO_KANBAN`, `CICLO_KANBAN`, `MIGRACAO`.
-**Próximo passo:** E0 (auditoria) do ciclo Kanban Mobile First.
-
-## Sessão 39 (2026-11-21) — Resiliência do Kanban e Prevenção de Dados Órfãos
-
-**Contexto:** A exclusão ou renomeação de etapas do funil deixava negócios "invisíveis" (órfãos) no banco de dados, pois o frontend não os renderizava no Kanban.
-
-**O que fiz:**
-
-- Criação da função `buscarContagemNegociosPorEtapa` no `negociosService` para agregação de dados por status.
-- Refatoração do `ModalConfigurarFunil`:
-  - Bloqueio visual e lógico da exclusão e edição de etapas que possuem negócios.
-  - Integração do `ConfirmModal` para confirmação dupla de exclusão.
-  - Criação de um banner de "Ação Necessária" em vermelho vivo no topo do modal caso existam negócios órfãos (com status que não batem com o funil).
-- Refatoração do `useNegociosKanban`:
-  - Criação de um `useMemo` para agrupar as colunas (`colunasAgrupadas`).
-  - Implementação da coluna virtual "Sem Etapa" (`isVirtual: true`) no final do board para capturar órfãos.
-  - Bloqueio do drag-and-drop de cards válidos para a coluna virtual.
-- Refatoração do `KanbanColumn`:
-  - Aplicação de estilo visual distinto (fundo avermelhado e borda) para a coluna "Sem Etapa", sinalizando alerta.
-
-**Aprendi:**
-
-- Como garantir resiliência de dados em sistemas NoSQL onde a integridade referencial (Foreign Keys) não é imposta pelo banco.
-- Padrão de UI "Fallback Column" para tratamento de erros de dados sem impactar a experiência do usuário.
-
-**Próximo passo:** Implementar a ordenação manual dos cards dentro da mesma coluna (campo `order` float e optimistic update).
-
-## Sessão 40 (2026-11-21) — Refinamento de Layout, Responsividade e Cores do Funil
-
-**Contexto:** Sequência de melhorias visuais, de layout e de usabilidade no módulo de Negócios, na navegação lateral e na configuração de cores do funil, com atenção aos temas claro e escuro e à responsividade.
-
-**O que fiz (em ordem cronológica):**
-
-1. **Cabeçalho e espaçamento inicial (`Negocios.jsx`):** melhoria da legibilidade do título, redução dos espaçamentos internos e concentração da rolagem na área das colunas.
-2. **Base global e layout (`src/index.css` e `Layout.jsx`):** limpeza de regras globais em conflito e remoção do _padding_ externo do `<main>` para eliminar faixas laterais/superiores e manter a rolagem contida[cite: 5].
-3. **Ajuste de tipografia, KPIs e espaçamentos (`Negocios.jsx`):** aumento do título e da mensagem de apoio, redimensionamento dos KPIs e ajuste do espaçamento entre os controles superiores.
-4. **Cabeçalho fixo por coluna (`KanbanColumn.jsx`):** aplicação de `sticky` no topo de cada coluna para manter título, valor e contagem visíveis durante a rolagem vertical[cite: 5].
-5. **Rebranding e ajustes da `Sidebar` (`Sidebar.jsx`):** alteração do nome para **Nexus Hub**, cores para temas claro e escuro, transição de _hover_, remoção do submenu _"Meus Negócios"_ e ajustes de fonte e largura[cite: 5, 9, 10, 11].
-6. **Responsividade no _mobile_ (`Negocios.jsx` e `KanbanColumn.jsx`):** alinhamento dos KPIs em três colunas e empilhamento vertical das colunas em telas estreitas (`flex-col md:flex-row`)[cite: 13, 16].
-7. **Cores suaves por coluna (`KanbanColumn.jsx`):** introdução de cores suaves distintas para diferenciar as etapas ao longo de toda a coluna[cite: 14, 17].
-8. **Paleta configurável por etapa (`src/constants/funilCores.js`, `ModalConfigurarFunil.jsx` e `useNegociosKanban.js`):** criação da paleta inicial e ampliada, escolha/alteração de cor por etapa, restauração do padrão e persistência da cor no funil[cite: 17, 18, 20].
-
-**Aprendi:**
-
-- Isolar o _padding_ externo no `Layout` e controlar a rolagem por área evita espaços indesejados nas bordas e mantém o quadro mais aproveitável[cite: 5].
-- Centralizar os tokens de cor e repassá-los pelo _hook_ do Kanban garante consistência visual entre o modal de configuração e as colunas renderizadas.
-
-**Próximo passo:** Continuar o ciclo de evolução do produto a partir deste estado, seguindo o planejamento em `PROJECT_STATE.md`.
-
-# Changelog — Nexus Hub
-
-Todas as mudanças relevantes do projeto estão registradas neste arquivo.
-
-## [2026-11-21]
-
-### Alterado
-
-- **Autenticação (`AuthLayout.jsx`, `Login.jsx`, `Cadastro.jsx`):**
-  - Padronizada a identidade **Nexus Hub** com paleta **verde esmeralda (`emerald`)** e suporte completo aos temas claro e escuro.
-  - Igualada a altura do cartão no desktop (`md:h-[650px]`) entre **Login** e **Cadastro**, adicionada transição direcional entre as rotas e criado plano de fundo em camadas para os modos claro e escuro.
-  - Substituídos os ícones genéricos dos botões do `Login.jsx` por ícones reais (Google, GitHub e WhatsApp).
-  - Adicionada verificação visual em tempo real para divergência ou correspondência entre **Senha** e **Confirmar Senha** no `Cadastro.jsx`.
-- **Sidebar e Cabeçalho (`Sidebar.jsx`, `PageHeader.jsx`):**
-  - Removidos tons azuis residuais da `Sidebar` (logo, avatar, badge de papel, links ativos e modal de perfil) e do ícone do `PageHeader`, adotando **verde esmeralda (`emerald`)** com alto contraste.
-- **Dashboard (`Dashboard.jsx`):**
-  - Adicionado respiro lateral em relação à `Sidebar` e à borda direita, compactados os cartões de KPI, removidos acentos azuis e padronizados os botões **Agendar** e **Novo Contato**.
-  - Adicionado o bloco **Pulso Comercial** na parte inferior para aproveitar o espaço da tela com indicadores do funil.
-- **Contatos (`Contatos.jsx`):**
-  - Alinhado ao tema **verde esmeralda (`emerald`)** e às margens padrão da aplicação, com contadores nas abas (**Todos**, **Leads**, **Clientes**), busca expandida e botão para limpar filtro de texto.
-- **Negócios / Kanban (`Negocios.jsx`):**
-  - Migrados cabeçalho, botões, seletores de visualização, KPIs e modal para **verde esmeralda (`emerald`)** com maior destaque visual e margens alinhadas, preservando integralmente a estrutura e o formato das colunas do Kanban.
-- **Tarefas (`Tarefas.jsx`):**
-  - Adotado formato **Kanban** (**Pendentes**, **Vencidas**, **Concluídas**) com alternância para **Lista**.
-  - Adicionado campo **`textarea` de Observações**, exibição detalhada de prazo/observações nos cards e ação **Renovar data** disponível para qualquer tarefa.
-
-## [1.1.0] - 2026-11-22
+## [2026-11-26]
 
 ### Adicionado
-
-- **Gestão de Equipe:** Edição do nome da equipe (`empresas/{empresaId}.nomeEquipe`), cadastro direto de membros, edição completa de perfil/cargo/permissão, busca rápida e cards de resumo.
-- **Vínculo Automático Negócio ↔ Contato:** Criação e vinculação automática de registro na coleção `contatos` (`garantirContatoVinculado`) ao cadastrar um negócio cujo cliente/lead ainda não possui cadastro.
-
-### Alterado
-
-- **Identidade Visual (Nexus Hub):** Atualização global da marca para **Nexus Hub** em verde esmeralda, centralizada no cabeçalho mobile e na barra lateral.
-- **Responsividade e Layout:** Compactação da grade de gráficos em **Relatórios** para visualização em página inteira e liberação de rolagem vertical em telas mobile (`< 768px`) nas telas de Relatórios, Equipe e Configurações.
-- **Configurações:** Padronização da interface para o tema esmeralda e seleção direta entre modos Claro e Escuro.
+* **Central de Ajuda (`CentralDeAjuda.jsx`):** Criação da página inicial da Central de Ajuda com barra de busca instantânea, filtros por categoria/módulo e seção expansível (acordeão) de Perguntas Frequentes (FAQ), integrada ao `App.jsx` e ao menu lateral (`Sidebar`).
+* **Documentação Técnica:** Especificação da expansão da Central de Ajuda (artigos detalhados por módulo, abertura de chamados e Central de Controle de Chamados).
 
 ### Corrigido
+* **Relatórios (`Relatorios.jsx` e `useNegociosKanban.js`):** Correção do estado de carregamento infinito (skeleton) e exibição de negócios ao repassar `role` e `uid || id` para o hook `useNegociosKanban` e tratar estados sem parâmetros iniciais.
+* **Responsividade e Scroll (`Relatorios.jsx`):** Ajuste do contêiner principal para garantir rolagem vertical completa tanto em telas de notebook (15,6" / 1080p) quanto em dispositivos móveis.
 
-- Corrigido o botão do menu hambúrguer mobile em `Layout.jsx` (`setIsSidebarOpen`).
-- Corrigido o mapeamento de `status` no formulário de **Negócios** para impedir que novos registros fossem enviados para a coluna **Sem Etapa**.
+---
 
-
-
-## [Unreleased] - 2026-11-25
-
-### Fixed
-- Corrigido `SyntaxError: Unexpected token '<<'` no `api/whatsapp-webhook.js` causado por marcadores residuais de conflito de merge no Git, restaurando a gravação no Firestore e o deploy na Vercel.
-- Alinhado o schema de documentos criados pelo webhook na coleção `contatos` aos campos esperados pelo painel (`empresaId`, `nome`, `cargo`, `empresa`, `email`, `telefone`, `endereco`, `status`, `observacoes`, `dataCriacao`, `atualizadoEm`), garantindo que leads criados via WhatsApp sejam exibidos na interface.
-- Corrigida divergência de `empresaId` entre o webhook (`DEFAULT_EMPRESA_ID`) e o tenant ativo no painel (`Agrotec Acessoria Agropecuaria S/A`), permitindo a visualização imediata dos leads nas abas **Todos** e **Leads**.
-
-### Added
-- Adicionada a coluna **Observações** na listagem de `Contatos.jsx` (e suporte na busca textual e visualização mobile) para exibir o interesse ou descrição do que o cliente deseja adquirir sem sobrecarregar o campo de cargo.
-- Criado o componente `NotificacoesLeads.jsx` integrado ao `Layout.jsx` via `onSnapshot` no Firestore, com alerta sonoro via Web Audio API, popup (`react-hot-toast`) e sino de notificações com contador de não lidas.
-
-
-## [Unreleased] - 2026-11-26
+## [2026-11-25]
 
 ### Adicionado
-- **Central de Ajuda (`CentralDeAjuda.jsx`):** Criação da página inicial da Central de Ajuda com barra de busca instantânea, filtros por categoria/módulo e seção expansível (acordeão) de Perguntas Frequentes (FAQ), integrada ao `App.jsx` e ao menu lateral (`Sidebar`).
-- **Documentação Técnica:** Especificação do plano de expansão da Central de Ajuda (artigos detalhados por módulo, abertura de chamados e Central de Controle de Chamados).
+* **Coluna Observações em Contatos (`Contatos.jsx`):** Exibição dedicada do interesse/descrição do lead captado via mensageria, com suporte na busca textual e layout mobile.
+* **Notificações em Tempo Real (`NotificacoesLeads.jsx`):** Listener `onSnapshot` no Firestore integrado ao `Layout.jsx`, com alerta sonoro via Web Audio API, toast interativo e sino de notificações com contador de não lidas.
+* **Fluxo de Atendimento em Contatos:** Implementada ação **Assumir Atendimento** pelo vendedor (`status: 'Em Atendimento'`, gravando `vendedorResponsavelId` e `vendedorResponsavelNome`) com visibilidade do responsável para o perfil `admin`.
 
 ### Corrigido
-- **Relatórios (`Relatorios.jsx` e `useNegociosKanban.js`):** Correção do estado de carregamento infinito (skeleton) e exibição de negócios ao repassar `role` e `uid || id` para o hook `useNegociosKanban` e tratar estados sem parâmetros iniciais.
-- **Responsividade e Scroll (`Relatorios.jsx`):** Ajuste do contêiner principal para garantir rolagem vertical completa tanto em telas de notebook (15,6" / 1080p) quanto em dispositivos móveis.
+* **Webhook WhatsApp (`api/whatsapp-webhook.js`):** Removidos marcadores residuais de conflito de merge (`SyntaxError: Unexpected token '<<'`), alinhado o schema de documentos criados em `contatos` e corrigida divergência de `empresaId` (`DEFAULT_EMPRESA_ID`).
+
+---
+
+## [2026-11-24] — Sessão 25
+
+### Adicionado
+* **Base de Super Admin e Deploy em Produção:** Validado deploy público na Vercel e implementada infraestrutura de `superAdmin` via Custom Claim (`scripts/set-super-admin.js`), exposição no `AuthContext.jsx` (`getIdTokenResult(true)`) e regras correspondentes em `firestore.rules`.
+
+---
+
+## [2026-11-22] — Sessões 22 a 24
+
+### Adicionado
+* **Gestão de Equipe:** Edição do nome da equipe (`empresas/{empresaId}.nomeEquipe`), cadastro direto de membros, edição de perfil/cargo/permissão, busca rápida e cards de resumo.
+* **Vínculo Automático Negócio ↔ Contato:** Criação/vinculação automática na coleção `contatos` (`garantirContatoVinculado`) ao cadastrar negócio para cliente/lead ainda não cadastrado, e promoção automática para `Cliente` ao marcar negócio como `Ganho`.
+* **Segurança de Sessão:** Implementado logout automático após 30 minutos de inatividade (`useInactivityLogout.js`) integrado ao `AuthContext.jsx`.
+* **Planejamento WhatsApp Business Cloud API:** Modelagem inicial do fluxo de captação de leads e estrutura de sessões.
+
+### Alterado
+* **Identidade Visual (Nexus Hub):** Atualização global da marca para **Nexus Hub** em verde esmeralda (`emerald`), centralizada no cabeçalho mobile e na barra lateral.
+* **Configurações:** Padronização da interface para o tema esmeralda e seleção direta entre modos Claro e Escuro.
+
+### Corrigido
+* Corrigido o botão do menu hambúrguer mobile em `Layout.jsx` (`setIsSidebarOpen`).
+* Corrigido o mapeamento de `status` no formulário de **Negócios** para impedir envio acidental de novos registros para a coluna **Sem Etapa**.
+
+---
+
+## [2026-11-21] — Sessões 38 a 40 & Padronização Visual
+
+### Adicionado
+* **Resiliência do Kanban e Prevenção de Dados Órfãos (Sessão 39):**
+  * Criada função `buscarContagemNegociosPorEtapa` e bloqueio de exclusão/edição de etapas com negócios ativos no `ModalConfigurarFunil.jsx`.
+  * Implementada coluna virtual `"⚠️ Sem Etapa"` (`isVirtual: true`) no `useNegociosKanban.js` e `KanbanColumn.jsx` para capturar negócios órfãos e permitir resgate sem quebra de UI.
+* **Paleta Configurável de Etapas e Responsividade Mobile (Sessão 40):**
+  * Criado `src/constants/funilCores.js` com paleta personalizável por etapa do funil, cabeçalho fixo (`sticky`) nas colunas e empilhamento vertical responsivo (`flex-col md:flex-row`).
+* **Tarefas em Formato Kanban:** Implementada visualização em Kanban (`Pendentes`, `Vencidas`, `Concluídas`) alternável com Lista, campo de observações e renovação de data.
+
+### Alterado
+* **Padronização Esmeralda Global (`AuthLayout`, `Login`, `Cadastro`, `Sidebar`, `PageHeader`, `Dashboard`, `Contatos`, `Negocios`):** Migração completa de tons azuis residuais para paleta verde esmeralda com suporte aos temas claro e escuro, alinhamento de altura entre Login e Cadastro e adição do bloco **Pulso Comercial** no Dashboard.
+* **Consolidação Inicial de Documentação (Sessão 38):** Redução dos primeiros rascunhos do repositório para documentos estruturados.
+
+---
+
+## [Sessões 16 a 37] — Evolução Core do Produto
+
+* **Sessão 37 — Refinamento UI/UX:** Ajustes de contraste, limpeza de IDs técnicos no drawer, botões no rodapé e enriquecimento da aba Visão Geral.
+* **Sessões 32 a 36 — Funil Dinâmico e Full Bleed:** `ModalConfigurarFunil` com CRUD e reordenação via drag-and-drop; ajuste de altura full bleed (`calc(100vh - Xpx)`).
+* **Sessões 29 a 31 — Switcher de Views:** Implementação de `ListView` e alternância Kanban/Lista com persistência em `localStorage`.
+* **Sessões 26 a 28 — Drawer e Tarefas Vinculadas:** Criação do `NegocioDrawer` com abas e tarefas associadas por `negocioId`.
+* **Sessões 22 a 25 — Refatoração SoC do Kanban:** Extração da lógica do board para `useNegociosKanban`, `KanbanCard` e `KanbanColumn`.
+* **Sessões 20 a 21 — Auditoria Inicial e Fuso Horário:** Primeira versão multi-tenant de `firestore.rules`, correção de fuso horário e sincronização do nome do responsável.
+* **Sessões 16 a 19 — Integração Produtos ↔ Negócios, Exportação e Perfil:** Seletor customizado de produtos no modal de negócios, exportação PDF/CSV (`jspdf` + `papaparse`), edição de perfil e painel de configurações com `onSnapshot`.
+
+---
+
+## [Sessões 1 a 15] — Fundação do Projeto
+
+* **Setup & Arquitetura Base:** Inicialização do projeto com Vite, React, Tailwind CSS e configuração do Firebase (Auth + Firestore).
+* **Autenticação & Rotas:** Fluxo inicial de Login, Cadastro, `AuthContext` e proteção de rotas (`RotaProtegida`).
+* **Módulos CRUD Iniciais:** Estruturação das telas base de Contatos, Negócios (Kanban), Produtos, Tarefas, Relatórios, Convites e Design System responsivo Mobile First.
