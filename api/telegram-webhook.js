@@ -130,7 +130,7 @@ async function enviarStatusDigitando(chatId) {
       chat_id: chatId,
       action: 'typing',
     }),
-  }).catch(() => {});
+  }).catch(() => { });
 }
 
 async function enviarMensagemTelegram(chatId, texto) {
@@ -456,12 +456,19 @@ Responda ESTRITAMENTE em JSON válido no formato:
             ],
             generationConfig: {
               temperature: 0.5,
-              maxOutputTokens: 350,
+              maxOutputTokens: 450,
+              responseMimeType: 'application/json',
             },
           }),
           signal: controller.signal,
         }
       );
+
+      if (!resp.ok) {
+        const erroBody = await resp.text();
+        throw new Error(`Gemini HTTP ${resp.status}: ${erroBody}`);
+      }
+
       const data = await resp.json();
       conteudoBruto = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
     } else {
