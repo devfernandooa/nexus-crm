@@ -203,6 +203,9 @@ Responda APENAS com o JSON, sem markdown ou texto extra.`;
         const raw = data.choices?.[0]?.message?.content || '{}';
         const parsed = JSON.parse(raw);
         return { ...parsed, provedorIA: 'groq' };
+      } else {
+        const errBody = await resp.text();
+        console.error(`❌ Groq retornou HTTP ${resp.status}:`, errBody);
       }
     } catch (err) {
       console.warn('⚠️ Falha/timeout na Groq, tentando Gemini:', err.message);
@@ -229,6 +232,9 @@ Responda APENAS com o JSON, sem markdown ou texto extra.`;
         const raw = data.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
         const parsed = JSON.parse(raw);
         return { ...parsed, provedorIA: 'gemini' };
+      } else {
+        const errBody = await resp.text();
+        console.error(`❌ Gemini retornou HTTP ${resp.status}:`, errBody);
       }
     } catch (err) {
       console.warn('⚠️ Falha/timeout no Gemini, usando fallback local:', err.message);
@@ -429,9 +435,30 @@ async function gerarOuAtualizarLeadNoCRM({
 }
 
 async function tentarResponderWhatsApp(para, texto) {
-  if (!WHATSAPP_TOKEN || !PHONE_NUMBER_ID || !para || !texto) return;
+  if (!WHATSAPP_TOKEN || !PHONE_NUMBER_ID) {
+    console.error('❌ Variáveis ausentes para envio WhatsApp:', {
+      temToken: Boolean(WHATSAPP_TOKEN),
+      temPhoneNumberId: Boolean(PHONE_NUMBER_ID),
+      para,
+    });
+    return;
+  }
+
+  if (!para || !texto) {
+    console.error('❌ Destinatário ou texto vazio para envio WhatsApp:', {
+      para,
+      temTexto: Boolean(texto),
+    });
+    return;
+  }
 
   try {
+    console.log('📤 Enviando resposta para Meta Graph API:', {
+      phoneNumberId: PHONE_NUMBER_ID,
+      to: para,
+      tamanhoTexto: texto.length,
+    });
+
     const resp = await fetch(
       `https://graph.facebook.com/v25.0/${PHONE_NUMBER_ID}/messages`,
       {
@@ -449,15 +476,19 @@ async function tentarResponderWhatsApp(para, texto) {
       }
     );
 
+    const corpoResposta = await resp.text();
+
     if (!resp.ok) {
-      const erro = await resp.text();
-      console.warn(
-        `⚠️ Envio WhatsApp não entregue (status ${resp.status}) - Lead já salvo no CRM:`,
-        erro
+      console.error(
+        `❌ Falha ao enviar mensagem WhatsApp (HTTP ${resp.status}):`,
+        corpoResposta
       );
+      return;
     }
+
+    console.log('✅ Resposta enviada com sucesso pela Meta:', corpoResposta);
   } catch (err) {
-    console.warn('⚠️ Falha de rede ao tentar responder WhatsApp:', err.message);
+    console.error('❌ Exceção de rede ao tentar responder WhatsApp:', err.message);
   }
 }
 
@@ -483,6 +514,12 @@ export default async function handler(req, res) {
     const message = value?.messages?.[0];
 
     if (!message) {
+      const statusEvento = value?.statuses?.[0];
+      console.log('ℹ️ Evento recebido sem message:', {
+        temStatus: Boolean(statusEvento),
+        status: statusEvento?.status || null,
+        erroStatus: statusEvento?.errors?.[0] || null,
+      });
       return res.status(200).json({ status: 'ignored_event' });
     }
 
@@ -495,6 +532,14 @@ export default async function handler(req, res) {
       message.button?.text ||
       message.interactive?.button_reply?.title ||
       '';
+
+    console.log('📩 Mensagem recebida no webhook:', {
+      messageId,
+      remetenteWa,
+      telefoneNorm,
+      tipo: message.type,
+      texto: textoMensagem,
+    });
 
     if (!textoMensagem.trim()) {
       return res.status(200).json({ status: 'empty_message' });
