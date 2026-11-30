@@ -144,13 +144,33 @@ export function escutarEquipe(empresaId, callback) {
 
 // 3. Escutar os convites pendentes em tempo real
 export function escutarConvites(empresaId, callback) {
+    if (!empresaId) return () => { };
     const convitesRef = collection(db, 'convites');
-    const q = query(convitesRef, where('empresaId', '==', empresaId));
+    const q = query(
+        convitesRef,
+        where('empresaId', '==', empresaId),
+        where('status', '==', 'pendente')
+    );
 
     return onSnapshot(q, (snapshot) => {
         const lista = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
         callback(lista);
     });
+}
+
+// 5b. Ativar ou desativar membro da equipe
+export async function alternarStatusMembro(uid, ativo) {
+    try {
+        if (!uid) return { sucesso: false, erro: 'Membro não identificado.' };
+        const userRef = doc(db, 'usuarios', uid);
+        await updateDoc(userRef, {
+            ativo: Boolean(ativo),
+            atualizadoEm: new Date(),
+        });
+        return { sucesso: true };
+    } catch (error) {
+        return { sucesso: false, erro: error.message };
+    }
 }
 
 // 4. Cancelar um convite
@@ -200,6 +220,109 @@ export async function removerMembroEquipe(uid) {
     try {
         const userRef = doc(db, 'usuarios', uid);
         await deleteDoc(userRef);
+        return { sucesso: true };
+    } catch (error) {
+        return { sucesso: false, erro: error.message };
+    }
+}
+
+// 7. Solicitar desbloqueio de conta inativa
+export async function solicitarDesbloqueioConta({ usuarioId, nome, email, empresaId, mensagem }) {
+    try {
+        if (!usuarioId || !empresaId) {
+            return { sucesso: false, erro: 'Dados da conta ou empresa não identificados.' };
+        }
+
+        const solicitacoesRef = collection(db, 'solicitacoesDesbloqueio');
+        const q = query(
+            solicitacoesRef,
+            where('usuarioId', '==', usuarioId),
+            where('status', '==', 'pendente')
+        );
+        const existente = await getDocs(q);
+
+        if (!existente.empty) {
+            return {
+                sucesso: true,
+                jaPendente: true,
+                id: existente.docs[0].id,
+            };
+        }
+
+        const docRef = await addDoc(solicitacoesRef, {
+            usuarioId,
+            nome: String(nome || '').trim(),
+            email: String(email || '').trim().toLowerCase(),
+            empresaId,
+            mensagem: String(mensagem || '').trim(),
+            status: 'pendente',
+            criadoEm: new Date(),
+        });
+
+        return { sucesso: true, jaPendente: false, id: docRef.id };
+    } catch (error) {
+        return { sucesso: false, erro: error.message };
+    }
+}
+
+// 8. Escutar solicitações de desbloqueio pendentes da empresa em tempo real
+export function escutarSolicitacoesDesbloqueio(empresaId, callback) {
+    if (!empresaId) return () => { };
+    const solicitacoesRef = collection(db, 'solicitacoesDesbloqueio');
+    const q = query(
+        solicitacoesRef,
+        where('empresaId', '==', empresaId),
+        where('status', '==', 'pendente')
+    );
+
+    return onSnapshot(
+        q,
+        (snapshot) => {
+            const lista = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+            callback(lista);
+        },
+        (error) => {
+            console.error('Erro ao escutar solicitações de desbloqueio:', error.message);
+            callback([]);
+        }
+    );
+}
+
+// 9. Aprovar solicitação de desbloqueio e reativar conta do membro
+export async function aprovarSolicitacaoDesbloqueio(solicitacaoId, usuarioId) {
+    try {
+        if (!solicitacaoId || !usuarioId) {
+            return { sucesso: false, erro: 'Solicitação ou usuário não identificado.' };
+        }
+
+        await updateDoc(doc(db, 'usuarios', usuarioId), {
+            ativo: true,
+            atualizadoEm: new Date(),
+        });
+
+        await updateDoc(doc(db, 'solicitacoesDesbloqueio', solicitacaoId), {
+            status: 'aprovada',
+            resolvidoEm: new Date(),
+        });
+
+        return { sucesso: true };
+    } catch (error) {
+        return { sucesso: false, erro: error.message };
+    }
+}
+
+// 10. Recusar solicitação de desbloqueio (mantém conta inativa)
+export async function recusarSolicitacaoDesbloqueio(solicitacaoId) {
+    try {
+        if (!solicitacaoId) {
+            return { sucesso: false, erro: 'Solicitação não identificada.' };
+        }
+
+        await updateDoc(doc(db, 'solicitacoesDesbloqueio', solicitacaoId), {
+            status: 'recusada',
+            resolvidoEm: new Date(),
+        });
+
         return { sucesso: true };
     } catch (error) {
         return { sucesso: false, erro: error.message };

@@ -124,11 +124,11 @@ export function AuthProvider({ children }) {
     return <div className="flex h-screen items-center justify-center">Carregando sessão...</div>;
   }
 
-  return (
-    <AuthContext.Provider
-      value={{ user, dadosUsuario, dadosEmpresa, isSuperAdmin, handleLogout }}
-    >
-      {children}
-    </AuthContext.Provider>
-  );
+ return (
+  <AuthContext.Provider
+    value={{ user, dadosUsuario, dadosEmpresa, isSuperAdmin, loading, handleLogout }}
+  >
+    {children}
+  </AuthContext.Provider>
+);
 }
