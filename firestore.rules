@@ -2,121 +2,196 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Função para verificar se o usuário está logado
+    // =========================================================================
+    // FUNÇÕES AUXILIARES DE AUTENTICAÇÃO E PERFIL
+    // =========================================================================
+
+    // Verifica se o usuário está autenticado
     function isAuthenticated() {
       return request.auth != null;
     }
 
-    // Função para verificar se é Super Admin via Custom Claim no token JWT
+    // Verifica se é Super Admin via Custom Claim no token JWT
     function isSuperAdmin() {
       return isAuthenticated() && request.auth.token.superAdmin == true;
     }
 
-    // Função para buscar o documento do usuário logado
+    // Busca o documento do usuário logado na coleção 'usuarios'
     function getUserDoc() {
       return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data;
     }
 
-    // Função para buscar o empresaId do usuário logado
+    // Verifica se o documento do usuário logado existe
+    function userDocExists() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/usuarios/$(request.auth.uid));
+    }
+
+    // Verifica se a conta está ativa (considera ativo quando o campo é true ou não está definido como false)
+    function isAtivo() {
+      return isSuperAdmin() || (userDocExists() && getUserDoc().ativo != false);
+    }
+
+    // Retorna o empresaId do usuário logado
     function getEmpresaId() {
       return getUserDoc().empresaId;
     }
 
-    // Função para buscar o role do usuário logado (normalizado em minúsculo)
+    // Retorna o role do usuário logado normalizado em minúsculo
     function getRole() {
       return getUserDoc().role.lower();
     }
 
-    // --- REGRAS PARA EMPRESAS ---
-    match /empresas/{empresaId} {
-      allow read: if isSuperAdmin() || (isAuthenticated() && getEmpresaId() == empresaId);
-      allow update, delete: if isSuperAdmin() || (isAuthenticated() && getRole() == 'admin' && getEmpresaId() == empresaId);
-      allow create: if isAuthenticated();
+    // Verifica se o usuário pertence à empresa informada e está ativo
+    function isSameEmpresa(empresaId) {
+      return isAuthenticated() && isAtivo() && getEmpresaId() == empresaId;
     }
 
-   // --- REGRAS PARA USUÁRIOS ---
+    // Verifica se o usuário é admin da empresa informada e está ativo
+    function isEmpresaAdmin(empresaId) {
+      return isSameEmpresa(empresaId) && getRole() == 'admin';
+    }
+
+    // =========================================================================
+    // EMPRESAS
+    // =========================================================================
+    match /empresas/{empresaId} {
+      // Leitura: Super Admin ou membro ativo da mesma empresa
+      allow read: if isSuperAdmin() || isSameEmpresa(empresaId);
+
+      // Criação: qualquer usuário autenticado ao cadastrar empresa
+      allow create: if isAuthenticated();
+
+      // Atualização e exclusão: Super Admin ou admin ativo da empresa
+      allow update, delete: if isSuperAdmin() || isEmpresaAdmin(empresaId);
+    }
+
+    // =========================================================================
+    // USUÁRIOS
+    // =========================================================================
     match /usuarios/{userId} {
+      // Leitura: próprio usuário (mesmo inativo, para ver status), admin ativo da empresa ou Super Admin
       allow read: if isSuperAdmin() || (
         isAuthenticated() && (
           request.auth.uid == userId ||
-          (getRole() == 'admin' && getEmpresaId() == resource.data.empresaId)
+          (isAtivo() && getRole() == 'admin' && getEmpresaId() == resource.data.empresaId)
         )
       );
+
+      // Criação: Super Admin ou próprio usuário autenticado inicializando seu documento
+      allow create: if isSuperAdmin() || (isAuthenticated() && request.auth.uid == userId);
+
+      // Atualização: Super Admin, admin ativo da empresa, ou próprio usuário ativo sem alterar role/empresaId/ativo
       allow update: if isSuperAdmin() || (
         isAuthenticated() && (
-          (getRole() == 'admin' && getEmpresaId() == resource.data.empresaId) ||
+          (isAtivo() && getRole() == 'admin' && getEmpresaId() == resource.data.empresaId) ||
           (
+            isAtivo() &&
             request.auth.uid == userId &&
-            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'empresaId'])
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'empresaId', 'ativo'])
           )
         )
       );
-      allow create: if isSuperAdmin() || (isAuthenticated() && request.auth.uid == userId);
+
+      // Exclusão: Super Admin ou admin ativo da mesma empresa
       allow delete: if isSuperAdmin() || (
-        isAuthenticated() && getRole() == 'admin' && getEmpresaId() == resource.data.empresaId
+        isAtivo() && getRole() == 'admin' && getEmpresaId() == resource.data.empresaId
       );
     }
 
-    // --- REGRAS PARA CONVITES ---
+    // =========================================================================
+    // CONVITES
+    // =========================================================================
     match /convites/{conviteId} {
+      // Leitura pública para validação de convite no cadastro
       allow read: if true;
-      allow write: if isSuperAdmin() || (isAuthenticated() && getRole() == 'admin');
+
+      // Escrita: Super Admin ou admin ativo da empresa do convite
+      allow create, update: if isSuperAdmin() || (
+        isAuthenticated() &&
+        isAtivo() &&
+        getRole() == 'admin' &&
+        getEmpresaId() == request.resource.data.empresaId
+      );
+
+      allow delete: if isSuperAdmin() || (
+        isAuthenticated() &&
+        isAtivo() &&
+        getRole() == 'admin' &&
+        getEmpresaId() == resource.data.empresaId
+      );
     }
 
-    // --- REGRAS PARA DADOS OPERACIONAIS ---
+    // =========================================================================
+    // SOLICITAÇÕES DE DESBLOQUEIO DE CONTA
+    // =========================================================================
+    match /solicitacoesDesbloqueio/{docId} {
+      // Leitura: próprio usuário (mesmo inativo) ou admin ativo da mesma empresa
+      allow read: if isSuperAdmin() || (
+        isAuthenticated() && (
+          resource.data.usuarioId == request.auth.uid ||
+          isEmpresaAdmin(resource.data.empresaId)
+        )
+      );
 
-    // CONTATOS: Usuários autenticados da mesma empresa (admin, vendedor, leitor)
+      // Criação: usuário autenticado (mesmo inativo) abrindo solicitação pendente para si mesmo
+      allow create: if isAuthenticated() &&
+        request.resource.data.usuarioId == request.auth.uid &&
+        request.resource.data.status == 'pendente' &&
+        request.resource.data.empresaId is string &&
+        request.resource.data.empresaId.size() > 0;
+
+      // Atualização e exclusão: Super Admin ou admin ativo da mesma empresa
+      allow update, delete: if isSuperAdmin() || isEmpresaAdmin(resource.data.empresaId);
+    }
+
+    // =========================================================================
+    // DADOS OPERACIONAIS — CONTATOS
+    // =========================================================================
     match /contatos/{docId} {
-      allow read: if isSuperAdmin() || (isAuthenticated() && getEmpresaId() == resource.data.empresaId);
+      allow read: if isSuperAdmin() || isSameEmpresa(resource.data.empresaId);
+
       allow create: if isSuperAdmin() || (
-        isAuthenticated() &&
-        getEmpresaId() == request.resource.data.empresaId &&
+        isSameEmpresa(request.resource.data.empresaId) &&
         getRole() in ['admin', 'vendedor']
       );
+
       allow update, delete: if isSuperAdmin() || (
-        isAuthenticated() &&
-        getEmpresaId() == resource.data.empresaId &&
+        isSameEmpresa(resource.data.empresaId) &&
         getRole() in ['admin', 'vendedor']
       );
     }
 
-    // SOLICITAÇÕES DE COMPRA / RECOMPRA (Alertas do Telegram / WhatsApp)
+    // =========================================================================
+    // DADOS OPERACIONAIS — SOLICITAÇÕES DE COMPRA / RECOMPRA
+    // =========================================================================
     match /solicitacoes_compra/{docId} {
       allow read: if isSuperAdmin() || (
-        isAuthenticated() &&
-        getEmpresaId() == resource.data.empresaId &&
+        isSameEmpresa(resource.data.empresaId) &&
         getRole() in ['admin', 'vendedor', 'leitor']
       );
-      allow create: if isSuperAdmin() || (
-        isAuthenticated() &&
-        getEmpresaId() == request.resource.data.empresaId &&
+
+      allow create, update: if isSuperAdmin() || (
+        isSameEmpresa(request.resource.data.empresaId) &&
         getRole() in ['admin', 'vendedor']
       );
-      allow update: if isSuperAdmin() || (
-        isAuthenticated() &&
-        getEmpresaId() == resource.data.empresaId &&
-        getRole() in ['admin', 'vendedor']
-      );
-      allow delete: if isSuperAdmin() || (
-        isAuthenticated() &&
-        getEmpresaId() == resource.data.empresaId &&
-        getRole() == 'admin'
-      );
+
+      allow delete: if isSuperAdmin() || isEmpresaAdmin(resource.data.empresaId);
     }
 
-    // NEGÓCIOS
+    // =========================================================================
+    // DADOS OPERACIONAIS — NEGÓCIOS
+    // =========================================================================
     match /negocios/{docId} {
-      // 1. Leitura: equipe autenticada da mesma empresa (permite checar negócios abertos ao assumir lead)
+      // Leitura: equipe ativa da mesma empresa
       allow read: if isSuperAdmin() || (
-        isAuthenticated() &&
-        getEmpresaId() == resource.data.empresaId &&
+        isSameEmpresa(resource.data.empresaId) &&
         getRole() in ['admin', 'vendedor', 'leitor']
       );
 
-      // 2. Criação: Admin cria para a empresa; Vendedor cria atribuindo a si mesmo (responsavelId ou vendedorId)
+      // Criação: admin cria na empresa; vendedor cria atribuindo a si mesmo
       allow create: if isSuperAdmin() || (
-        isAuthenticated() &&
-        getEmpresaId() == request.resource.data.empresaId && (
+        isSameEmpresa(request.resource.data.empresaId) && (
           getRole() == 'admin' ||
           (
             getRole() == 'vendedor' && (
@@ -127,11 +202,10 @@ service cloud.firestore {
         )
       );
 
-      // 3. Edição: Admin edita na empresa; Vendedor edita apenas os seus negócios
+      // Edição: admin edita na empresa; vendedor edita apenas os próprios negócios
       allow update: if isSuperAdmin() || (
-        isAuthenticated() &&
-        getEmpresaId() == resource.data.empresaId &&
-        getEmpresaId() == request.resource.data.empresaId && (
+        isSameEmpresa(resource.data.empresaId) &&
+        isSameEmpresa(request.resource.data.empresaId) && (
           getRole() == 'admin' ||
           (
             getRole() == 'vendedor' &&
@@ -141,10 +215,9 @@ service cloud.firestore {
         )
       );
 
-      // 4. Exclusão: Admin exclui na empresa; Vendedor exclui apenas os seus negócios
+      // Exclusão: admin exclui na empresa; vendedor exclui apenas os próprios negócios
       allow delete: if isSuperAdmin() || (
-        isAuthenticated() &&
-        getEmpresaId() == resource.data.empresaId && (
+        isSameEmpresa(resource.data.empresaId) && (
           getRole() == 'admin' ||
           (
             getRole() == 'vendedor' &&
@@ -154,83 +227,69 @@ service cloud.firestore {
       );
     }
 
-  // TAREFAS
+    // =========================================================================
+    // DADOS OPERACIONAIS — TAREFAS
+    // =========================================================================
     match /tarefas/{docId} {
       allow create: if isSuperAdmin() || (
-        isAuthenticated() &&
-        getEmpresaId() == request.resource.data.empresaId &&
+        isSameEmpresa(request.resource.data.empresaId) &&
         request.resource.data.usuarioId == request.auth.uid &&
         getRole() in ['admin', 'vendedor']
       );
+
       allow read: if isSuperAdmin() || (
-        isAuthenticated() &&
-        getEmpresaId() == resource.data.empresaId &&
+        isSameEmpresa(resource.data.empresaId) &&
         resource.data.usuarioId == request.auth.uid
       );
+
       allow update: if isSuperAdmin() || (
-        isAuthenticated() &&
-        getEmpresaId() == resource.data.empresaId &&
-        getEmpresaId() == request.resource.data.empresaId &&
+        isSameEmpresa(resource.data.empresaId) &&
+        isSameEmpresa(request.resource.data.empresaId) &&
         resource.data.usuarioId == request.auth.uid &&
         request.resource.data.usuarioId == request.auth.uid &&
         getRole() in ['admin', 'vendedor']
       );
+
       allow delete: if isSuperAdmin() || (
-        isAuthenticated() &&
-        getEmpresaId() == resource.data.empresaId &&
+        isSameEmpresa(resource.data.empresaId) &&
         resource.data.usuarioId == request.auth.uid &&
         getRole() in ['admin', 'vendedor']
       );
     }
 
-    // PRODUTOS
+    // =========================================================================
+    // DADOS OPERACIONAIS — PRODUTOS
+    // =========================================================================
     match /produtos/{docId} {
-      allow create: if isSuperAdmin() || (
-        isAuthenticated() &&
-        getEmpresaId() == request.resource.data.empresaId &&
-        getRole() in ['admin', 'vendedor']
-      );
-      allow read: if isSuperAdmin() || (isAuthenticated() && getEmpresaId() == resource.data.empresaId);
-      allow update, delete: if isSuperAdmin() || (
-        isAuthenticated() &&
-        getEmpresaId() == resource.data.empresaId &&
+      allow read: if isSuperAdmin() || isSameEmpresa(resource.data.empresaId);
+
+      allow create, update, delete: if isSuperAdmin() || (
+        isSameEmpresa(request.resource.data.empresaId) &&
         getRole() in ['admin', 'vendedor']
       );
     }
 
-    // --- COLEÇÕES TÉCNICAS / WHATSAPP ---
-    match /whatsapp_sessoes/{docId} {
-      allow read, write: if isSuperAdmin();
-    }
-
-    match /audit_logs/{docId} {
-      allow create: if isSuperAdmin();
-      allow read: if isSuperAdmin();
-    }
-  }
-
-  // --- CHAMADOS DE SUPORTE ---
+    // =========================================================================
+    // CHAMADOS DE SUPORTE
+    // =========================================================================
     match /chamados/{docId} {
       allow create: if isSuperAdmin() || (
-        isAuthenticated() &&
-        getEmpresaId() == request.resource.data.empresaId &&
+        isSameEmpresa(request.resource.data.empresaId) &&
         request.resource.data.usuarioId == request.auth.uid &&
         request.resource.data.status == 'aberto' &&
         getRole() in ['admin', 'vendedor', 'leitor']
       );
 
       allow read: if isSuperAdmin() || (
-        isAuthenticated() &&
-        getEmpresaId() == resource.data.empresaId && (
+        isSameEmpresa(resource.data.empresaId) && (
           getRole() == 'admin' ||
           resource.data.usuarioId == request.auth.uid
         )
       );
 
       allow update: if isSuperAdmin() || (
-        isAuthenticated() &&
-        getEmpresaId() == resource.data.empresaId &&
-        getEmpresaId() == request.resource.data.empresaId && (
+        isSameEmpresa(resource.data.empresaId) &&
+        isSameEmpresa(request.resource.data.empresaId) && (
           getRole() == 'admin' ||
           (
             resource.data.usuarioId == request.auth.uid &&
@@ -240,10 +299,18 @@ service cloud.firestore {
         )
       );
 
-      allow delete: if isSuperAdmin() || (
-        isAuthenticated() &&
-        getEmpresaId() == resource.data.empresaId &&
-        getRole() == 'admin'
-      );
+      allow delete: if isSuperAdmin() || isEmpresaAdmin(resource.data.empresaId);
     }
+
+    // =========================================================================
+    // COLEÇÕES TÉCNICAS / WHATSAPP E AUDITORIA
+    // =========================================================================
+    match /whatsapp_sessoes/{docId} {
+      allow read, write: if isSuperAdmin();
+    }
+
+    match /audit_logs/{docId} {
+      allow create, read: if isSuperAdmin();
+    }
+  }
 }

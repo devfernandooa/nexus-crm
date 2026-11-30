@@ -9,8 +9,14 @@ import {
     adicionarMembroEquipe,
     cancelarConvite,
     atualizarDadosMembro,
+    alternarStatusMembro,
     removerMembroEquipe,
+    escutarSolicitacoesDesbloqueio,
+    aprovarSolicitacaoDesbloqueio,
+    recusarSolicitacaoDesbloqueio,
 } from '@/services/equipeService';
+import { db } from '@/firebase-config';
+import { doc, updateDoc } from 'firebase/firestore';
 import Modal from '@/components/ui/Modal';
 import ConfirmModal from '@/components/ui/ConfirmModal';
 import PageHeader from '@/components/ui/PageHeader';
@@ -29,6 +35,11 @@ import {
     X,
     Phone,
     Briefcase,
+    Copy,
+    RotateCw,
+    UserCheck,
+    UserX,
+    ShieldAlert,
 } from 'lucide-react';
 
 function formatarRole(role) {
@@ -43,8 +54,12 @@ export default function Equipe() {
     const { dadosUsuario } = useAuth();
     const [membros, setMembros] = useState([]);
     const [convites, setConvites] = useState([]);
+    const [solicitacoes, setSolicitacoes] = useState([]);
     const [loading, setLoading] = useState(true);
     const [busca, setBusca] = useState('');
+    const [alternandoId, setAlternandoId] = useState(null);
+    const [reenviandoId, setReenviandoId] = useState(null);
+    const [processandoSolicitacaoId, setProcessandoSolicitacaoId] = useState(null);
 
     // Nome da Equipe
     const [nomeEquipe, setNomeEquipe] = useState('');
@@ -91,6 +106,8 @@ export default function Equipe() {
         textoBotao: 'Confirmar',
     });
 
+    const isCurrentAdmin = String(dadosUsuario?.role || '').toLowerCase() === 'admin';
+
     useEffect(() => {
         if (!dadosUsuario?.empresaId) return;
 
@@ -116,13 +133,20 @@ export default function Equipe() {
             }
         });
 
+        const unsubSolicitacoes = isCurrentAdmin
+            ? escutarSolicitacoesDesbloqueio(dadosUsuario.empresaId, (lista) => {
+                  if (ativo) setSolicitacoes(lista);
+              })
+            : () => {};
+
         return () => {
             ativo = false;
             unsubNome();
             unsubEquipe();
             unsubConvites();
+            unsubSolicitacoes();
         };
-    }, [dadosUsuario?.empresaId, dadosUsuario?.nomeEmpresa]);
+    }, [dadosUsuario?.empresaId, dadosUsuario?.nomeEmpresa, isCurrentAdmin]);
 
     const membrosFiltrados = useMemo(() => {
         const termo = busca.trim().toLowerCase();
@@ -156,7 +180,6 @@ export default function Equipe() {
         [membros]
     );
 
-    // Salvar nome da equipe
     async function handleSalvarNomeEquipe(e) {
         e?.preventDefault?.();
         if (!rascunhoNomeEquipe.trim()) {
@@ -175,7 +198,6 @@ export default function Equipe() {
         setSalvandoNomeEquipe(false);
     }
 
-    // Adicionar membro diretamente
     async function handleAdicionarMembro(e) {
         e.preventDefault();
         setAdicionandoMembro(true);
@@ -196,7 +218,6 @@ export default function Equipe() {
         setAdicionandoMembro(false);
     }
 
-    // Enviar convite por e-mail
     async function handleConvidar(e) {
         e.preventDefault();
         setEnviandoConvite(true);
@@ -211,6 +232,70 @@ export default function Equipe() {
             toast.error(resultado.erro || 'Não foi possível criar o convite.');
         }
         setEnviandoConvite(false);
+    }
+
+    async function handleCopiarConvite(convite) {
+        const texto = `Convite Nexus Hub (${nomeEquipe}) — E-mail: ${convite.email} | Função: ${formatarRole(convite.role)}`;
+        try {
+            await navigator.clipboard.writeText(texto);
+            toast.success('Dados do convite copiados!');
+        } catch {
+            toast.error('Não foi possível copiar automaticamente.');
+        }
+    }
+
+    async function handleReenviarConvite(convite) {
+        if (!convite?.id) return;
+        setReenviandoId(convite.id);
+        try {
+            await updateDoc(doc(db, 'convites', convite.id), {
+                reenviadoEm: new Date(),
+            });
+            toast.success(`Convite reenviado para ${convite.email}!`);
+        } catch {
+            toast.error('Erro ao reenviar convite.');
+        } finally {
+            setReenviandoId(null);
+        }
+    }
+
+    async function handleAlternarStatus(membro) {
+        if (membro.id === dadosUsuario?.uid) {
+            toast.error('Você não pode desativar a sua própria conta.');
+            return;
+        }
+
+        const proximoStatus = membro.ativo === false ? true : false;
+        setAlternandoId(membro.id);
+        const res = await alternarStatusMembro(membro.id, proximoStatus);
+        if (res.sucesso) {
+            toast.success(proximoStatus ? 'Membro ativado!' : 'Membro desativado!');
+        } else {
+            toast.error(res.erro || 'Erro ao alterar status do membro.');
+        }
+        setAlternandoId(null);
+    }
+
+    async function handleAprovarSolicitacao(solicitacao) {
+        setProcessandoSolicitacaoId(solicitacao.id);
+        const res = await aprovarSolicitacaoDesbloqueio(solicitacao.id, solicitacao.usuarioId);
+        if (res.sucesso) {
+            toast.success(`Conta de ${solicitacao.nome || solicitacao.email} reativada!`);
+        } else {
+            toast.error(res.erro || 'Erro ao aprovar solicitação.');
+        }
+        setProcessandoSolicitacaoId(null);
+    }
+
+    async function handleRecusarSolicitacao(solicitacao) {
+        setProcessandoSolicitacaoId(solicitacao.id);
+        const res = await recusarSolicitacaoDesbloqueio(solicitacao.id);
+        if (res.sucesso) {
+            toast.success('Solicitação recusada.');
+        } else {
+            toast.error(res.erro || 'Erro ao recusar solicitação.');
+        }
+        setProcessandoSolicitacaoId(null);
     }
 
     function solicitarCancelarConvite(convite) {
@@ -433,6 +518,58 @@ export default function Equipe() {
                 </div>
             </div>
 
+            {/* Solicitações de Desbloqueio (apenas para Admin) */}
+            {isCurrentAdmin && solicitacoes.length > 0 && (
+                <div className="bg-amber-50/70 dark:bg-amber-500/10 rounded-xl border border-amber-200/90 dark:border-amber-500/25 shadow-2xs overflow-hidden shrink-0">
+                    <div className="px-4 py-2.5 border-b border-amber-200/70 dark:border-amber-500/20 flex items-center justify-between">
+                        <h2 className="text-xs sm:text-sm font-bold text-amber-900 dark:text-amber-200 flex items-center gap-2">
+                            <ShieldAlert size={16} /> Solicitações de Desbloqueio ({solicitacoes.length})
+                        </h2>
+                    </div>
+                    <div className="divide-y divide-amber-200/60 dark:divide-amber-500/15">
+                        {solicitacoes.map((item) => (
+                            <div
+                                key={item.id}
+                                className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                            >
+                                <div className="min-w-0">
+                                    <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                                        {item.nome || item.email}{' '}
+                                        <span className="text-xs font-normal text-slate-500 dark:text-slate-400">
+                                            ({item.email})
+                                        </span>
+                                    </p>
+                                    {item.mensagem && (
+                                        <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 break-words">
+                                            “{item.mensagem}”
+                                        </p>
+                                    )}
+                                </div>
+
+                                <div className="flex items-center gap-2 shrink-0">
+                                    <button
+                                        type="button"
+                                        disabled={processandoSolicitacaoId === item.id}
+                                        onClick={() => handleAprovarSolicitacao(item)}
+                                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-60 transition-colors"
+                                    >
+                                        <Check size={14} /> Aprovar e Ativar
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={processandoSolicitacaoId === item.id}
+                                        onClick={() => handleRecusarSolicitacao(item)}
+                                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 disabled:opacity-60 transition-colors"
+                                    >
+                                        <X size={14} /> Recusar
+                                    </button>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            )}
+
             {/* Barra de Pesquisa */}
             <div className="relative shrink-0">
                 <Search
@@ -448,9 +585,9 @@ export default function Equipe() {
                 />
             </div>
 
-            {/* Colunas: Membros Ativos e Convites Pendentes */}
+            {/* Colunas: Membros e Convites Pendentes */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 shrink-0">
-                {/* Membros Ativos */}
+                {/* Membros */}
                 <div className="bg-white dark:bg-[#0b192c] rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs overflow-hidden flex flex-col min-w-0">
                     <div className="px-4 py-3 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/60 flex items-center justify-between">
                         <h2 className="text-sm font-bold text-slate-900 dark:text-white">
@@ -471,10 +608,11 @@ export default function Equipe() {
                         ) : (
                             membrosFiltrados.map((membro) => {
                                 const isAdmin = String(membro.role || '').toLowerCase() === 'admin';
+                                const estaAtivo = membro.ativo !== false;
                                 return (
                                     <div
                                         key={membro.id}
-                                        className="px-4 py-3 flex items-center justify-between gap-3 group hover:bg-emerald-50/40 dark:hover:bg-emerald-500/5 transition-colors"
+                                        className={`px-4 py-3 flex items-center justify-between gap-3 group hover:bg-emerald-50/40 dark:hover:bg-emerald-500/5 transition-colors ${!estaAtivo ? 'opacity-65' : ''}`}
                                     >
                                         <div className="flex items-center gap-3 min-w-0">
                                             <div className="w-9 h-9 rounded-full bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200/70 dark:border-emerald-500/25 flex items-center justify-center text-emerald-700 dark:text-emerald-300 shrink-0">
@@ -485,6 +623,14 @@ export default function Equipe() {
                                                     <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                                                         {membro.nome || membro.email?.split('@')[0] || 'Membro'}
                                                     </p>
+                                                    <span
+                                                        className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${estaAtivo
+                                                                ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                                                : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                                                            }`}
+                                                    >
+                                                        {estaAtivo ? 'Ativo' : 'Inativo'}
+                                                    </span>
                                                     {membro.cargo && (
                                                         <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 px-2 py-0.5 rounded-md">
                                                             {membro.cargo}
@@ -498,7 +644,7 @@ export default function Equipe() {
                                             </div>
                                         </div>
 
-                                        <div className="flex items-center gap-1.5 shrink-0">
+                                        <div className="flex items-center gap-2 shrink-0">
                                             <span
                                                 className={`text-[11px] font-semibold px-2.5 py-1 rounded-full uppercase inline-flex items-center gap-1 ${isAdmin
                                                         ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-500/25'
@@ -507,6 +653,28 @@ export default function Equipe() {
                                             >
                                                 <Shield size={11} /> {formatarRole(membro.role)}
                                             </span>
+
+                                            {membro.id !== dadosUsuario?.uid && (
+                                                <button
+                                                    type="button"
+                                                    disabled={alternandoId === membro.id}
+                                                    onClick={() => handleAlternarStatus(membro)}
+                                                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors disabled:opacity-60 ${estaAtivo
+                                                            ? 'text-amber-700 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-500/10 hover:bg-amber-100 dark:hover:bg-amber-500/20 border-amber-200/80 dark:border-amber-500/25'
+                                                            : 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 border-emerald-200/80 dark:border-emerald-500/25'
+                                                        }`}
+                                                    title={estaAtivo ? 'Inativar membro' : 'Ativar membro'}
+                                                >
+                                                    {estaAtivo ? <UserX size={13} /> : <UserCheck size={13} />}
+                                                    <span className="hidden sm:inline">
+                                                        {alternandoId === membro.id
+                                                            ? 'Salvando...'
+                                                            : estaAtivo
+                                                                ? 'Inativar'
+                                                                : 'Ativar'}
+                                                    </span>
+                                                </button>
+                                            )}
 
                                             <div className="opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity flex items-center gap-1">
                                                 <button
@@ -571,14 +739,33 @@ export default function Equipe() {
                                         </div>
                                     </div>
 
-                                    <button
-                                        type="button"
-                                        onClick={() => solicitarCancelarConvite(convite)}
-                                        className="p-1.5 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded-lg hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors opacity-100 md:opacity-0 md:group-hover:opacity-100 shrink-0"
-                                        title="Cancelar convite"
-                                    >
-                                        <Trash2 size={16} />
-                                    </button>
+                                    <div className="flex items-center gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity shrink-0">
+                                        <button
+                                            type="button"
+                                            onClick={() => handleCopiarConvite(convite)}
+                                            className="p-1.5 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-500/10 transition-colors"
+                                            title="Copiar convite"
+                                        >
+                                            <Copy size={15} />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={reenviandoId === convite.id}
+                                            onClick={() => handleReenviarConvite(convite)}
+                                            className="p-1.5 text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 rounded-lg hover:bg-amber-50 dark:hover:bg-amber-500/10 transition-colors"
+                                            title="Reenviar convite"
+                                        >
+                                            <RotateCw size={15} className={reenviandoId === convite.id ? 'animate-spin' : ''} />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => solicitarCancelarConvite(convite)}
+                                            className="p-1.5 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded-lg hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors"
+                                            title="Cancelar convite"
+                                        >
+                                            <Trash2 size={15} />
+                                        </button>
+                                    </div>
                                 </div>
                             ))
                         )}
@@ -627,15 +814,13 @@ export default function Equipe() {
                             <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
                                 Telefone
                             </label>
-                            <div className="relative">
-                                <input
-                                    type="text"
-                                    value={novoMembro.telefone}
-                                    onChange={(e) => setNovoMembro((prev) => ({ ...prev, telefone: e.target.value }))}
-                                    className={inputClass}
-                                    placeholder="(75) 99999-9999"
-                                />
-                            </div>
+                            <input
+                                type="text"
+                                value={novoMembro.telefone}
+                                onChange={(e) => setNovoMembro((prev) => ({ ...prev, telefone: e.target.value }))}
+                                className={inputClass}
+                                placeholder="(75) 99999-9999"
+                            />
                         </div>
                     </div>
 

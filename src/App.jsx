@@ -19,6 +19,7 @@ import Produtos from './pages/Produtos';
 import RotaAdmin from '@/components/RotaAdmin';
 import CentralDeAjuda from '@/pages/CentralDeAjuda';
 import ControleChamados from '@/pages/ControleChamados';
+import ContaBloqueada from '@/pages/ContaBloqueada';
 
 function CentralDeAjudaRota() {
   const navigate = useNavigate();
@@ -39,6 +40,7 @@ export default function App() {
             <Route path="/" element={<LandingPage />} />
             <Route path="/login" element={<Login />} />
             <Route path="/cadastro" element={<Cadastro />} />
+            <Route path="/conta-bloqueada" element={<ContaBloqueada />} />
 
             <Route
               path="/app"
@@ -58,6 +60,7 @@ export default function App() {
               <Route path="configuracoes" element={<RotaAdmin><Configuracoes /></RotaAdmin>} />
               <Route path="central-de-ajuda" element={<CentralDeAjudaRota />} />
               <Route path="chamados" element={<ControleChamados />} />
+              
             </Route>
           </Routes>
         </BrowserRouter>
