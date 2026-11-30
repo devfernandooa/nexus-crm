@@ -946,8 +946,4 @@ export default function Tarefas() {
       />
     </div>
   );
-<<<<<<< HEAD
 }
-=======
-}
->>>>>>> d30330f80d7964f2783b2ab97e7ca590c2d1eb83
