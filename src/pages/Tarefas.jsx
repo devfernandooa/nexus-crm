@@ -1,627 +1,949 @@
-import { initializeApp, cert, getApps } from 'firebase-admin/app';
-import { getFirestore, Timestamp, FieldValue } from 'firebase-admin/firestore';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import { useAuth } from '@/hooks/useAuth';
+import {
+  escutarTarefas,
+  adicionarTarefa,
+  atualizarTarefa,
+  deletarTarefa,
+  construirAlertasTarefas,
+} from '@/services/tarefaService';
+import Modal from '@/components/ui/Modal';
+import ConfirmModal from '@/components/ui/ConfirmModal';
+import PageHeader from '@/components/ui/PageHeader';
+import toast from 'react-hot-toast';
+import {
+  Plus,
+  CheckSquare,
+  Square,
+  Trash2,
+  Calendar,
+  Pencil,
+  Kanban,
+  List,
+  Clock,
+  AlertCircle,
+  CheckCircle2,
+  ArrowRight,
+  RotateCcw,
+  CalendarClock,
+  FileText,
+  BellRing,
+} from 'lucide-react';
 
-function obterCredencialFirebase() {
-  if (
-    process.env.FIREBASE_PROJECT_ID &&
-    process.env.FIREBASE_CLIENT_EMAIL &&
-    process.env.FIREBASE_PRIVATE_KEY
-  ) {
+function obterDataISOComOffset(diasOffset = 0) {
+  const data = new Date();
+  data.setDate(data.getDate() + diasOffset);
+  const ano = data.getFullYear();
+  const mes = String(data.getMonth() + 1).padStart(2, '0');
+  const dia = String(data.getDate()).padStart(2, '0');
+  return `${ano}-${mes}-${dia}`;
+}
+
+function diferencaDiasEmRelacaoHoje(dataISO, hojeISO) {
+  if (!dataISO) return null;
+  const [anoA, mesA, diaA] = dataISO.split('-').map(Number);
+  const [anoB, mesB, diaB] = hojeISO.split('-').map(Number);
+  const utcA = Date.UTC(anoA, mesA - 1, diaA);
+  const utcB = Date.UTC(anoB, mesB - 1, diaB);
+  return Math.round((utcA - utcB) / (1000 * 60 * 60 * 24));
+}
+
+export default function Tarefas() {
+  const { dadosUsuario } = useAuth();
+  const usuarioId = dadosUsuario?.uid || dadosUsuario?.id;
+
+  const [tarefas, setTarefas] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isConfirmOpen, setIsConfirmOpen] = useState(false);
+  const [idParaDeletar, setIdParaDeletar] = useState(null);
+  const [viewMode, setViewMode] = useState('kanban'); // 'kanban' | 'lista'
+  const [filtroLista, setFiltroLista] = useState('todas'); // 'todas' | 'pendentes' | 'concluidas'
+
+  // Estados do Formulário Principal
+  const [tarefaEditando, setTarefaEditando] = useState(null);
+  const [titulo, setTitulo] = useState('');
+  const [dataVencimento, setDataVencimento] = useState('');
+  const [horaVencimento, setHoraVencimento] = useState('');
+  const [lembreteMinutos, setLembreteMinutos] = useState('0');
+  const [observacoes, setObservacoes] = useState('');
+  const [salvando, setSalvando] = useState(false);
+
+  // Estado para Renovar Data rapidamente de qualquer tarefa
+  const [tarefaRenovando, setTarefaRenovando] = useState(null);
+  const [novaDataRenovacao, setNovaDataRenovacao] = useState('');
+  const [novaHoraRenovacao, setNovaHoraRenovacao] = useState('');
+  const [salvandoRenovacao, setSalvandoRenovacao] = useState(false);
+
+  const alertasNotificadosRef = useRef(new Set());
+
+  useEffect(() => {
+    if (!dadosUsuario?.empresaId || !usuarioId) return;
+    setLoading(true);
+    const unsubscribe = escutarTarefas(dadosUsuario.empresaId, usuarioId, (lista) => {
+      setTarefas(lista);
+      setLoading(false);
+    });
+    return () => unsubscribe();
+  }, [dadosUsuario?.empresaId, usuarioId]);
+
+  const hojeISO = obterDataISOComOffset(0);
+
+  const alertasAtivos = useMemo(() => construirAlertasTarefas(tarefas, new Date()), [tarefas]);
+
+  // Dispara lembrete/notificação toast uma única vez por alerta enquanto a sessão está ativa
+  useEffect(() => {
+    if (!usuarioId || alertasAtivos.length === 0) return;
+
+    alertasAtivos.forEach((alerta) => {
+      const chaveSessao = `${usuarioId}:${alerta.id}:${alerta.dataVencimento}:${alerta.horario || ''}`;
+      if (alertasNotificadosRef.current.has(chaveSessao)) return;
+      alertasNotificadosRef.current.add(chaveSessao);
+
+      if (alerta.corNivel === 'critico' || alerta.corNivel === 'atrasado') {
+        toast(`${alerta.titulo} — ${alerta.mensagem}`, { icon: '⏰' });
+      } else if (alerta.tipo === 'lembrete' || alerta.corNivel === 'hoje') {
+        toast(`${alerta.titulo} — ${alerta.mensagem}`, { icon: '🔔' });
+      }
+    });
+  }, [alertasAtivos, usuarioId]);
+
+  const { pendentes, vencidas, concluidas } = useMemo(() => {
+    const listaPendentes = [];
+    const listaVencidas = [];
+    const listaConcluidas = [];
+
+    tarefas.forEach((t) => {
+      if (t.concluida) {
+        listaConcluidas.push(t);
+      } else if (t.dataVencimento && t.dataVencimento < hojeISO) {
+        listaVencidas.push(t);
+      } else {
+        listaPendentes.push(t);
+      }
+    });
+
     return {
-      projectId: process.env.FIREBASE_PROJECT_ID,
-      clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
-      privateKey: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, '\n'),
+      pendentes: listaPendentes,
+      vencidas: listaVencidas,
+      concluidas: listaConcluidas,
+    };
+  }, [tarefas, hojeISO]);
+
+  const tarefasListaFiltrada = useMemo(() => {
+    if (filtroLista === 'pendentes') return tarefas.filter((t) => !t.concluida);
+    if (filtroLista === 'concluidas') return tarefas.filter((t) => t.concluida);
+    return tarefas;
+  }, [tarefas, filtroLista]);
+
+  const colunasKanban = [
+    {
+      id: 'pendentes',
+      titulo: 'Pendentes',
+      badgeClass:
+        'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30',
+      headerClass:
+        'bg-emerald-100/75 dark:bg-emerald-950/65 border-b border-emerald-200/70 dark:border-emerald-800/60',
+      icon: <Clock size={14} className="text-emerald-600 dark:text-emerald-400" />,
+      itens: pendentes,
+    },
+    {
+      id: 'vencidas',
+      titulo: 'Vencidas',
+      badgeClass:
+        'bg-rose-50 text-rose-700 border-rose-200/90 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30',
+      headerClass:
+        'bg-rose-100/75 dark:bg-rose-950/55 border-b border-rose-200/70 dark:border-rose-800/60',
+      icon: <AlertCircle size={14} className="text-rose-600 dark:text-rose-400" />,
+      itens: vencidas,
+    },
+    {
+      id: 'concluidas',
+      titulo: 'Concluídas',
+      badgeClass:
+        'bg-emerald-100 text-emerald-800 border-emerald-300/80 dark:bg-emerald-500/20 dark:text-emerald-200 dark:border-emerald-500/35',
+      headerClass:
+        'bg-teal-100/75 dark:bg-teal-950/65 border-b border-teal-200/70 dark:border-teal-800/60',
+      icon: <CheckCircle2 size={14} className="text-emerald-600 dark:text-emerald-400" />,
+      itens: concluidas,
+    },
+  ];
+
+  function abrirModalCriar(dataSugerida = '') {
+    setTarefaEditando(null);
+    setTitulo('');
+    setDataVencimento(dataSugerida);
+    setHoraVencimento('');
+    setLembreteMinutos('0');
+    setObservacoes('');
+    setIsModalOpen(true);
+  }
+
+  function handleEditar(tarefa) {
+    setTarefaEditando(tarefa.id);
+    setTitulo(tarefa.titulo || '');
+    setDataVencimento(tarefa.dataVencimento || '');
+    setHoraVencimento(tarefa.horaVencimento || '');
+    setLembreteMinutos(String(tarefa.lembreteMinutos ?? '0'));
+    setObservacoes(tarefa.observacoes || '');
+    setIsModalOpen(true);
+  }
+
+  function abrirRenovarData(tarefa) {
+    setTarefaRenovando(tarefa);
+    setNovaDataRenovacao(
+      tarefa.dataVencimento && tarefa.dataVencimento >= hojeISO
+        ? tarefa.dataVencimento
+        : obterDataISOComOffset(1)
+    );
+    setNovaHoraRenovacao(tarefa.horaVencimento || '');
+  }
+
+  async function confirmarRenovacaoData(e) {
+    e.preventDefault();
+    if (!tarefaRenovando) return;
+    setSalvandoRenovacao(true);
+    const res = await atualizarTarefa(tarefaRenovando.id, {
+      dataVencimento: novaDataRenovacao || '',
+      horaVencimento: novaHoraRenovacao || '',
+    });
+    if (res?.sucesso) {
+      toast.success('Data e lembrete da tarefa atualizados!');
+      setTarefaRenovando(null);
+    } else {
+      toast.error('Erro ao renovar data da tarefa.');
+    }
+    setSalvandoRenovacao(false);
+  }
+
+  function handleDeletar(id) {
+    setIdParaDeletar(id);
+    setIsConfirmOpen(true);
+  }
+
+  async function confirmarDelecao() {
+    const resultado = await deletarTarefa(idParaDeletar);
+    if (resultado.sucesso) {
+      toast.success('Tarefa excluída!');
+      setIsConfirmOpen(false);
+    } else {
+      toast.error('Erro ao excluir tarefa.');
+    }
+  }
+
+  async function toggleConcluida(tarefa) {
+    const res = await atualizarTarefa(tarefa.id, { concluida: !tarefa.concluida });
+    if (res?.sucesso) {
+      toast.success(!tarefa.concluida ? 'Tarefa concluída!' : 'Tarefa reaberta!');
+    }
+  }
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setSalvando(true);
+    const dados = {
+      titulo,
+      dataVencimento,
+      horaVencimento,
+      lembreteMinutos: Number(lembreteMinutos || 0),
+      observacoes,
+    };
+
+    let resultado;
+    if (tarefaEditando) {
+      const dadosUpdate = { ...dados };
+      delete dadosUpdate.concluida;
+      resultado = await atualizarTarefa(tarefaEditando, dadosUpdate);
+    } else {
+      resultado = await adicionarTarefa(dados, dadosUsuario.empresaId, usuarioId);
+    }
+
+    if (resultado.sucesso) {
+      toast.success(tarefaEditando ? 'Tarefa atualizada!' : 'Tarefa criada!');
+      setIsModalOpen(false);
+    } else {
+      toast.error('Erro: ' + resultado.erro);
+    }
+    setSalvando(false);
+  }
+
+  function formatarDataVencimento(dataString) {
+    if (!dataString) return '';
+    const [ano, mes, dia] = dataString.split('-');
+    return new Date(ano, mes - 1, dia).toLocaleDateString('pt-BR');
+  }
+
+  /**
+   * Define cor do alerta e borda do card de acordo com a data da tarefa.
+   */
+  function getEstiloAlertaPorData(tarefa) {
+    if (tarefa.concluida) {
+      return {
+        label: 'Concluída',
+        badgeClass:
+          'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30',
+        cardBorderClass: 'border-slate-200/90 dark:border-slate-800',
+      };
+    }
+
+    if (!tarefa.dataVencimento) {
+      return {
+        label: 'Sem prazo',
+        badgeClass:
+          'bg-slate-100 text-slate-600 border-slate-200/80 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+        cardBorderClass: 'border-slate-200/90 dark:border-slate-800',
+      };
+    }
+
+    const diff = diferencaDiasEmRelacaoHoje(tarefa.dataVencimento, hojeISO);
+
+    if (diff < -3) {
+      return {
+        label: `Atrasada há ${Math.abs(diff)}d`,
+        badgeClass:
+          'bg-red-100 text-red-800 border-red-300 dark:bg-red-500/20 dark:text-red-200 dark:border-red-500/40',
+        cardBorderClass: 'border-l-4 border-l-red-600 border-red-200/90 dark:border-red-900/60',
+      };
+    }
+
+    if (diff < 0) {
+      return {
+        label: `Vencida há ${Math.abs(diff)}d`,
+        badgeClass:
+          'bg-rose-50 text-rose-700 border-rose-200/90 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30',
+        cardBorderClass:
+          'border-l-4 border-l-rose-500 border-rose-200/80 dark:border-rose-900/50',
+      };
+    }
+
+    if (diff === 0) {
+      return {
+        label: tarefa.horaVencimento ? `Hoje • ${tarefa.horaVencimento}` : 'Vence hoje',
+        badgeClass:
+          'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40',
+        cardBorderClass:
+          'border-l-4 border-l-amber-500 border-amber-200/80 dark:border-amber-900/50',
+      };
+    }
+
+    if (diff <= 2) {
+      return {
+        label: diff === 1 ? 'Vence amanhã' : `Vence em ${diff}d`,
+        badgeClass:
+          'bg-yellow-50 text-yellow-800 border-yellow-200/90 dark:bg-yellow-500/15 dark:text-yellow-300 dark:border-yellow-500/30',
+        cardBorderClass:
+          'border-l-4 border-l-yellow-500 border-slate-200/90 dark:border-slate-800',
+      };
+    }
+
+    return {
+      label: `Em ${diff}d`,
+      badgeClass:
+        'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30',
+      cardBorderClass: 'border-slate-200/90 dark:border-slate-800',
     };
   }
 
-  if (process.env.FIREBASE_SERVICE_ACCOUNT_KEY) {
-    const parsed = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
-    if (parsed.private_key && typeof parsed.private_key === 'string') {
-      parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
-    }
-    return parsed;
-  }
+  const totalPendentes = pendentes.length + vencidas.length;
 
-  throw new Error(
-    'Credenciais do Firebase ausentes: configure FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL e FIREBASE_PRIVATE_KEY na Vercel.'
-  );
-}
+  return (
+    <div className="w-full min-h-full flex flex-col px-4 sm:px-6 lg:px-7 py-4 sm:py-5 bg-slate-50/60 dark:bg-slate-950 transition-colors text-left">
+      <PageHeader
+        icon={<CheckSquare size={18} />}
+        title="Minhas Tarefas"
+        subtitle={`Você tem ${totalPendentes} tarefa(s) pendente(s) • ${alertasAtivos.length} alerta(s) de prazo/lembrete.`}
+        action={
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto mr-1">
+            <div className="flex bg-white dark:bg-[#0b192c] border border-slate-200/90 dark:border-slate-800 p-1 rounded-lg shadow-2xs">
+              <button
+                type="button"
+                onClick={() => setViewMode('kanban')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs sm:text-sm font-semibold transition-all ${
+                  viewMode === 'kanban'
+                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
+                    : 'border border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Kanban size={15} /> Kanban
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('lista')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs sm:text-sm font-semibold transition-all ${
+                  viewMode === 'lista'
+                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
+                    : 'border border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <List size={15} /> Lista
+              </button>
+            </div>
 
-if (!getApps().length) {
-  initializeApp({
-    credential: cert(obterCredencialFirebase()),
-  });
-}
-
-const db = getFirestore();
-
-const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN;
-const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
-const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
-const GROQ_API_KEY = process.env.GROQ_API_KEY;
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
-const DEFAULT_EMPRESA_ID =
-  process.env.DEFAULT_EMPRESA_ID || 'agrotec-produtos-servicos-agropecuarios';
-const TIMEOUT_IA_MS = 6000;
-
-function toNumeroSeguro(valor, fallback = 0) {
-  if (typeof valor === 'number') {
-    return Number.isFinite(valor) ? valor : fallback;
-  }
-  if (typeof valor === 'string') {
-    const limpo = valor
-      .replace(/[R$\s]/gi, '')
-      .replace(/\.(?=\d{3}(\D|$))/g, '')
-      .replace(',', '.');
-    const num = Number(limpo);
-    return Number.isFinite(num) ? num : fallback;
-  }
-  return fallback;
-}
-
-function normalizarItemComCatalogo(item, catalogo = [], idx = 0, origem = 'whatsapp') {
-  const nomeBruto = String(item?.produto || item?.nome || 'Item').trim() || 'Item';
-  const match = catalogo.find(
-    (p) =>
-      p.nome &&
-      (p.nome.toLowerCase() === nomeBruto.toLowerCase() ||
-        nomeBruto.toLowerCase().includes(p.nome.toLowerCase()))
-  );
-
-  const quantidade = Math.max(1, Math.floor(toNumeroSeguro(item?.quantidade, 1)));
-  const precoCatalogo = toNumeroSeguro(match?.preco, 0);
-  const precoItem = toNumeroSeguro(
-    item?.valorUnitario ?? item?.precoUnitario ?? item?.preco,
-    0
-  );
-  const valorUnitario = precoItem > 0 ? precoItem : precoCatalogo;
-  const subtotal = toNumeroSeguro(quantidade * valorUnitario, 0);
-
-  return {
-    id: item?.id || `${origem}_${Date.now()}_${idx}`,
-    produtoId: match?.id || item?.produtoId || null,
-    nome: match?.nome || nomeBruto,
-    produto: match?.nome || nomeBruto,
-    tipo: match?.tipo || item?.tipo || 'Produto',
-    quantidade,
-    valorUnitario,
-    precoUnitario: valorUnitario,
-    preco: valorUnitario,
-    subtotal,
-    origem,
-    dataSolicitacao: item?.dataSolicitacao || new Date().toISOString(),
-  };
-}
-
-function normalizarTelefone(tel) {
-  if (!tel) return '';
-  const digitos = String(tel).replace(/\D/g, '');
-  if (digitos.length === 10 || digitos.length === 11) {
-    return `55${digitos}`;
-  }
-  return digitos;
-}
-
-function ehSaudacaoOuAgradecimento(texto = '') {
-  const lower = String(texto).trim().toLowerCase();
-  return /^(oi+|ol[aá]+|bom\s*dia|boa\s*tarde|boa\s*noite|e\s*a[ií]|tudo\s*bem|obrigad[oa]|valeu|ok|certo)\b[!?.]*$/.test(
-    lower
-  );
-}
-
-async function buscarProdutosEmpresa(empresaId) {
-  try {
-    const snap = await db
-      .collection('produtos')
-      .where('empresaId', '==', empresaId)
-      .limit(30)
-      .get();
-
-    return snap.docs.map((doc) => ({
-      id: doc.id,
-      nome: doc.data().nome || '',
-      preco: toNumeroSeguro(doc.data().preco, 0),
-      tipo: doc.data().tipo || 'Produto',
-    }));
-  } catch (err) {
-    console.warn('⚠️ Não foi possível listar produtos:', err.message);
-    return [];
-  }
-}
-
-async function extrairDadosLead({
-  textoMensagem,
-  nomePerfilWa,
-  telefoneRemetente,
-  produtos,
-  contatoExistente,
-  historico,
-}) {
-  const listaProdutos =
-    produtos.length > 0
-      ? produtos.map((p) => `- ${p.nome} (R$ ${p.preco})`).join('\n')
-      : 'Sementes de pastagem, fertilizantes NPK, nutrição animal, defensivos/adjuvantes, irrigação e assistência técnica';
-
-  const resumoHistorico = Array.isArray(historico)
-    ? historico
-        .slice(-6)
-        .map((h) => `${h.role === 'assistant' ? 'Atendente' : 'Cliente'}: ${h.text}`)
-        .join('\n')
-    : '';
-
-  const nomeConhecido =
-    contatoExistente?.nome || nomePerfilWa || 'Lead WhatsApp';
-
-  const promptSistema = `Você é o assistente comercial da Agrotec (produtos e serviços agropecuários) no WhatsApp.
-Responda de forma humana, natural, cordial e objetiva — sem repetir saudações se a conversa já estiver em andamento.
-
-Contexto do cliente:
-- Já cadastrado no CRM: ${contatoExistente ? `SIM (Nome: ${contatoExistente.nome}, Status: ${contatoExistente.status || 'Novo'})` : 'NÃO'}
-- Histórico recente:
-${resumoHistorico || '(Primeira mensagem)'}
-
-Produtos cadastrados no CRM:
-${listaProdutos}
-
-Analise a mensagem atual e retorne ESTRITAMENTE em JSON válido:
-{
-  "nome": "Nome do cliente (mantenha '${nomeConhecido}' se já conhecido e não houver nome novo no texto)",
-  "telefone": "Apenas dígitos com DDI/DDD, padrão '${telefoneRemetente}'",
-  "interesse": "Produto, serviço ou pedido específico identificado. Se for apenas saudação ('oi', 'bom dia') ou agradecimento ('obrigado'), retorne '' (string vazia)",
-  "quantidade": 1,
-  "empresa": "Nome da fazenda/empresa se mencionado, ou ''",
-  "email": "E-mail se mencionado, ou ''",
-  "respostaCurta": "Resposta humanizada e direta para enviar ao cliente no WhatsApp"
-}
-
-Responda APENAS com o JSON, sem markdown ou texto extra.`;
-
-  const promptUsuario = `Remetente WhatsApp: ${nomePerfilWa} (${telefoneRemetente})\nMensagem atual: "${textoMensagem}"`;
-
-  if (GROQ_API_KEY) {
-    try {
-      const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${GROQ_API_KEY}`,
-          'Content-Type': 'application/json',
-        },
-        signal: AbortSignal.timeout(TIMEOUT_IA_MS),
-        body: JSON.stringify({
-          model: 'openai/gpt-oss-20b',
-          messages: [
-            { role: 'system', content: promptSistema },
-            { role: 'user', content: promptUsuario },
-          ],
-          temperature: 0.2,
-          response_format: { type: 'json_object' },
-        }),
-      });
-
-      if (resp.ok) {
-        const data = await resp.json();
-        const raw = data.choices?.[0]?.message?.content || '{}';
-        const parsed = JSON.parse(raw);
-        return { ...parsed, provedorIA: 'groq' };
-      } else {
-        const errBody = await resp.text();
-        console.error(`❌ Groq retornou HTTP ${resp.status}:`, errBody);
-      }
-    } catch (err) {
-      console.warn('⚠️ Falha/timeout na Groq, tentando Gemini:', err.message);
-    }
-  }
-
-  if (GEMINI_API_KEY) {
-    try {
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GEMINI_API_KEY}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(TIMEOUT_IA_MS),
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: `${promptSistema}\n\n${promptUsuario}` }] }],
-            generationConfig: { responseMimeType: 'application/json', temperature: 0.2 },
-          }),
+            <button
+              type="button"
+              onClick={() => abrirModalCriar('')}
+              className="flex-1 sm:flex-none bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors shadow-2xs"
+            >
+              <Plus size={16} /> Nova Tarefa
+            </button>
+          </div>
         }
-      );
+      />
 
-      if (resp.ok) {
-        const data = await resp.json();
-        const raw = data.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-        const parsed = JSON.parse(raw);
-        return { ...parsed, provedorIA: 'gemini' };
-      } else {
-        const errBody = await resp.text();
-        console.error(`❌ Gemini retornou HTTP ${resp.status}:`, errBody);
-      }
-    } catch (err) {
-      console.warn('⚠️ Falha/timeout no Gemini, usando fallback local:', err.message);
-    }
-  }
+      {/* Faixa de Lembretes e Alertas de Prazo */}
+      {alertasAtivos.length > 0 && (
+        <div className="mb-4 rounded-xl bg-white dark:bg-[#0b192c] border border-amber-200/90 dark:border-amber-800/60 p-3 shadow-2xs">
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300 mb-2">
+            <BellRing size={14} className="shrink-0" />
+            <span>Lembretes e Alertas de Vencimento ({alertasAtivos.length})</span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {alertasAtivos.slice(0, 6).map((alerta) => {
+              const pillCor =
+                alerta.corNivel === 'critico'
+                  ? 'bg-red-50 text-red-800 border-red-200 dark:bg-red-500/15 dark:text-red-200 dark:border-red-500/30'
+                  : alerta.corNivel === 'atrasado'
+                    ? 'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-500/15 dark:text-rose-200 dark:border-rose-500/30'
+                    : alerta.corNivel === 'hoje'
+                      ? 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-500/15 dark:text-amber-200 dark:border-amber-500/30'
+                      : 'bg-yellow-50 text-yellow-800 border-yellow-200 dark:bg-yellow-500/15 dark:text-yellow-200 dark:border-yellow-500/30';
 
-  const apenasSaudacao = ehSaudacaoOuAgradecimento(textoMensagem);
-  const primeiroNome = nomeConhecido.split(/\s+/)[0];
+              return (
+                <div
+                  key={alerta.id}
+                  className={`px-2.5 py-1.5 rounded-lg border text-xs flex items-center gap-2 ${pillCor}`}
+                >
+                  <span className="font-semibold truncate max-w-[180px]">{alerta.titulo}</span>
+                  <span className="text-[11px] opacity-90">• {alerta.mensagem}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
-  return {
-    nome: nomeConhecido,
-    telefone: telefoneRemetente,
-    interesse: apenasSaudacao ? '' : textoMensagem,
-    quantidade: 1,
-    empresa: '',
-    email: '',
-    provedorIA: 'fallback',
-    respostaCurta: apenasSaudacao
-      ? `Oi, ${primeiroNome}! Tudo bem? Como posso te ajudar hoje na Agrotec?`
-      : `Perfeito, ${primeiroNome}! Já anotei sua solicitação sobre "${textoMensagem}" para a equipe comercial da Agrotec. Se quiser acrescentar alguma quantidade ou detalhe, é só mandar por aqui.`,
-  };
-}
+      {/* Resumo / KPIs */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+        <div className="bg-white dark:bg-[#0b192c] rounded-xl border border-slate-200/90 dark:border-slate-800 px-3.5 py-2.5 flex items-center justify-between shadow-2xs">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Pendentes
+            </p>
+            <p className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
+              {pendentes.length}
+            </p>
+          </div>
+          <span className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+            <Clock size={16} />
+          </span>
+        </div>
 
-async function gerarOuAtualizarLeadNoCRM({
-  empresaId,
-  dados,
-  textoOriginal,
-  remetenteWa,
-  sessaoAtual,
-  catalogoProdutos,
-}) {
-  const agora = Timestamp.now();
-  const agoraIso = new Date().toISOString();
-  const telefoneFinal =
-    normalizarTelefone(dados.telefone) || normalizarTelefone(remetenteWa);
-  const interesseFinal = (dados.interesse || '').trim();
-  const emailFinal = (dados.email || '').trim();
-  const empresaCliente = (dados.empresa || '').trim();
-  const quantidade = Math.max(1, Math.floor(toNumeroSeguro(dados.quantidade, 1)));
+        <div className="bg-white dark:bg-[#0b192c] rounded-xl border border-slate-200/90 dark:border-slate-800 px-3.5 py-2.5 flex items-center justify-between shadow-2xs">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Vencidas
+            </p>
+            <p className="text-base sm:text-lg font-bold text-rose-700 dark:text-rose-300 tabular-nums mt-0.5">
+              {vencidas.length}
+            </p>
+          </div>
+          <span className="p-2 rounded-lg bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300">
+            <AlertCircle size={16} />
+          </span>
+        </div>
 
-  const contatosRef = db.collection('contatos');
-  const existenteSnap = await contatosRef
-    .where('empresaId', '==', empresaId)
-    .where('telefone', '==', telefoneFinal)
-    .limit(1)
-    .get();
+        <div className="bg-white dark:bg-[#0b192c] rounded-xl border border-slate-200/90 dark:border-slate-800 px-3.5 py-2.5 flex items-center justify-between shadow-2xs">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Concluídas
+            </p>
+            <p className="text-base sm:text-lg font-bold text-emerald-700 dark:text-emerald-300 tabular-nums mt-0.5">
+              {concluidas.length}
+            </p>
+          </div>
+          <span className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+            <CheckCircle2 size={16} />
+          </span>
+        </div>
+      </div>
 
-  let contatoId;
-  let nomeFinal = (dados.nome || '').trim() || 'Lead WhatsApp';
+      {/* Conteúdo Principal */}
+      {loading ? (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 animate-pulse">
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="h-72 rounded-xl bg-slate-200/70 dark:bg-slate-800/60" />
+          ))}
+        </div>
+      ) : viewMode === 'kanban' ? (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start flex-1">
+          {colunasKanban.map((coluna) => (
+            <div
+              key={coluna.id}
+              className="rounded-xl bg-white dark:bg-[#0b192c] border border-slate-200/90 dark:border-slate-800 shadow-2xs overflow-hidden flex flex-col"
+            >
+              <div
+                className={`px-4 py-3 flex items-center justify-between gap-2 ${coluna.headerClass}`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  {coluna.icon}
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    {coluna.titulo}
+                  </h2>
+                </div>
+                <span
+                  className={`text-xs font-bold px-2 py-0.5 rounded-full border tabular-nums ${coluna.badgeClass}`}
+                >
+                  {coluna.itens.length}
+                </span>
+              </div>
 
-  if (!existenteSnap.empty) {
-    const docExistente = existenteSnap.docs[0];
-    const dadosAntigos = docExistente.data();
-    contatoId = docExistente.id;
+              <div className="p-3 space-y-2.5 bg-slate-50/50 dark:bg-slate-950/35 min-h-[220px]">
+                {coluna.itens.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-slate-200 dark:border-slate-800 p-6 text-center space-y-2">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Nenhuma tarefa nesta etapa.
+                    </p>
+                    {coluna.id !== 'concluidas' && (
+                      <button
+                        type="button"
+                        onClick={() => abrirModalCriar('')}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:underline"
+                      >
+                        <Plus size={13} /> Adicionar tarefa
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  coluna.itens.map((tarefa) => {
+                    const alertaData = getEstiloAlertaPorData(tarefa);
+                    return (
+                      <div
+                        key={tarefa.id}
+                        className={`group rounded-xl bg-white dark:bg-[#0b192c] border ${alertaData.cardBorderClass} p-3.5 shadow-2xs hover:border-emerald-400/70 dark:hover:border-emerald-500/40 transition-all space-y-2.5 ${
+                          tarefa.concluida ? 'opacity-80' : ''
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => toggleConcluida(tarefa)}
+                            className="flex items-start gap-2.5 text-left flex-1 min-w-0"
+                          >
+                            <span
+                              className={`mt-0.5 shrink-0 transition-colors ${
+                                tarefa.concluida
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-slate-300 dark:text-slate-600 group-hover:text-emerald-500'
+                              }`}
+                            >
+                              {tarefa.concluida ? (
+                                <CheckSquare size={18} />
+                              ) : (
+                                <Square size={18} />
+                              )}
+                            </span>
+                            <span
+                              className={`text-sm font-semibold leading-snug break-words ${
+                                tarefa.concluida
+                                  ? 'line-through !text-slate-400 dark:!text-slate-500'
+                                  : '!text-slate-900 dark:!text-white'
+                              }`}
+                            >
+                              {tarefa.titulo}
+                            </span>
+                          </button>
 
-    if (
-      dadosAntigos.nome &&
-      dadosAntigos.nome !== 'Lead WhatsApp' &&
-      nomeFinal === 'Lead WhatsApp'
-    ) {
-      nomeFinal = dadosAntigos.nome;
-    }
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleEditar(tarefa)}
+                              title="Editar tarefa"
+                              className="p-1.5 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-500/10 transition-colors"
+                            >
+                              <Pencil size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeletar(tarefa.id)}
+                              title="Excluir tarefa"
+                              className="p-1.5 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded-lg hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        </div>
 
-    const obsAtualizada = interesseFinal
-      ? [dadosAntigos.observacoes, `WhatsApp: ${interesseFinal}`]
-          .filter(Boolean)
-          .slice(-3)
-          .join(' | ')
-      : dadosAntigos.observacoes || '';
+                        {tarefa.observacoes && (
+                          <div className="rounded-lg bg-slate-50 dark:bg-slate-900/75 border border-slate-200/70 dark:border-slate-800/90 px-2.5 py-2 text-xs text-slate-600 dark:text-slate-300 flex items-start gap-1.5">
+                            <FileText
+                              size={13}
+                              className="text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5"
+                            />
+                            <p className="line-clamp-2 leading-relaxed break-words">
+                              {tarefa.observacoes}
+                            </p>
+                          </div>
+                        )}
 
-    await docExistente.ref.update({
-      nome: nomeFinal,
-      ...(empresaCliente && { empresa: empresaCliente }),
-      ...(emailFinal && { email: emailFinal }),
-      ...(obsAtualizada && { observacoes: obsAtualizada }),
-      atualizadoEm: FieldValue.serverTimestamp(),
-    });
-  } else {
-    const novoContato = await contatosRef.add({
-      empresaId,
-      nome: nomeFinal,
-      cargo: '',
-      empresa: empresaCliente,
-      email: emailFinal,
-      telefone: telefoneFinal,
-      endereco: '',
-      tipo: 'lead',
-      status: 'Novo',
-      origem: 'whatsapp',
-      observacoes: interesseFinal
-        ? `Interesse via WhatsApp: ${interesseFinal}`
-        : 'Contato iniciado via WhatsApp',
-      dataCriacao: agora,
-      criadoEm: FieldValue.serverTimestamp(),
-      atualizadoEm: FieldValue.serverTimestamp(),
-    });
-    contatoId = novoContato.id;
-  }
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                          <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 tabular-nums">
+                            <Calendar size={12} className="shrink-0" />
+                            {tarefa.dataVencimento
+                              ? `${formatarDataVencimento(tarefa.dataVencimento)}${
+                                  tarefa.horaVencimento ? ` às ${tarefa.horaVencimento}` : ''
+                                }`
+                              : 'Sem data definida'}
+                          </span>
 
-  let negocioId = sessaoAtual?.ultimoNegocioId || null;
+                          <span
+                            className={`px-2 py-0.5 rounded-full font-semibold border text-[10px] tabular-nums ${alertaData.badgeClass}`}
+                          >
+                            {alertaData.label}
+                          </span>
+                        </div>
 
-  if (interesseFinal && !ehSaudacaoOuAgradecimento(interesseFinal)) {
-    const itemPedido = normalizarItemComCatalogo(
-      {
-        produto: interesseFinal,
-        quantidade,
-        dataSolicitacao: agoraIso,
-      },
-      catalogoProdutos,
-      0,
-      'whatsapp'
-    );
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                          <button
+                            type="button"
+                            onClick={() => abrirRenovarData(tarefa)}
+                            className="text-[11px] font-semibold text-slate-600 hover:text-emerald-700 dark:text-slate-300 dark:hover:text-emerald-300 bg-slate-100/80 hover:bg-emerald-50 dark:bg-slate-800/80 dark:hover:bg-emerald-500/15 px-2 py-1 rounded-md inline-flex items-center gap-1 transition-colors"
+                            title="Renovar ou alterar data de vencimento"
+                          >
+                            <CalendarClock size={12} /> Renovar data
+                          </button>
 
-    let negocioAbertoRef = null;
-    let negAntigoData = null;
+                          <button
+                            type="button"
+                            onClick={() => toggleConcluida(tarefa)}
+                            className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1"
+                          >
+                            {tarefa.concluida ? (
+                              <>
+                                <RotateCcw size={12} /> Reabrir
+                              </>
+                            ) : (
+                              <>
+                                Concluir <ArrowRight size={12} />
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <div className="flex gap-1.5 bg-white dark:bg-[#0b192c] border border-slate-200/90 dark:border-slate-800 p-1 rounded-xl w-fit shadow-2xs">
+            {['todas', 'pendentes', 'concluidas'].map((aba) => (
+              <button
+                key={aba}
+                type="button"
+                onClick={() => setFiltroLista(aba)}
+                className={`px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all capitalize ${
+                  filtroLista === aba
+                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30'
+                    : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {aba}
+              </button>
+            ))}
+          </div>
 
-    if (negocioId) {
-      const negSnap = await db.collection('negocios').doc(negocioId).get();
-      if (negSnap.exists) {
-        const negData = negSnap.data();
-        const statusAtual = String(negData.status || negData.etapa || '').toLowerCase();
-        if (!statusAtual.includes('ganh') && !statusAtual.includes('perd')) {
-          negocioAbertoRef = negSnap.ref;
-          negAntigoData = negData;
-        }
-      }
-    }
+          {tarefasListaFiltrada.length === 0 ? (
+            <div className="text-center py-12 bg-white dark:bg-[#0b192c] rounded-xl border border-slate-200/90 dark:border-slate-800">
+              <div className="w-14 h-14 bg-emerald-50 dark:bg-emerald-500/15 rounded-full flex items-center justify-center mx-auto mb-3 text-emerald-600 dark:text-emerald-400">
+                <CheckSquare size={26} />
+              </div>
+              <h3 className="text-base font-bold !text-slate-900 dark:!text-white mb-1">
+                Nenhuma tarefa encontrada
+              </h3>
+              <p className="!text-slate-500 dark:!text-slate-400 text-xs sm:text-sm">
+                Crie uma nova tarefa ou mude o filtro acima.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {tarefasListaFiltrada.map((tarefa) => {
+                const alertaData = getEstiloAlertaPorData(tarefa);
+                return (
+                  <div
+                    key={tarefa.id}
+                    className={`group flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-white dark:bg-[#0b192c] border ${
+                      alertaData.cardBorderClass
+                    } rounded-xl transition-all ${
+                      tarefa.concluida
+                        ? 'opacity-70'
+                        : 'hover:border-emerald-400/70 dark:hover:border-emerald-500/40'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3.5 flex-1 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => toggleConcluida(tarefa)}
+                        className={`mt-0.5 shrink-0 transition-colors ${
+                          tarefa.concluida
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-slate-300 dark:text-slate-600 hover:text-emerald-500'
+                        }`}
+                      >
+                        {tarefa.concluida ? <CheckSquare size={20} /> : <Square size={20} />}
+                      </button>
 
-    if (negocioAbertoRef && negAntigoData) {
-      const pedidosAtuais = Array.isArray(negAntigoData.pedidos)
-        ? negAntigoData.pedidos.map((p, idx) =>
-            normalizarItemComCatalogo(p, catalogoProdutos, idx, 'whatsapp')
-          )
-        : [];
-      const pedidosAtualizados = [...pedidosAtuais, itemPedido];
-      const valorTotalAtualizado = pedidosAtualizados.reduce(
-        (acc, p) => acc + toNumeroSeguro(p.subtotal, 0),
-        0
-      );
-      const obsAnteriorStr =
-        typeof negAntigoData.observacoes === 'string' ? negAntigoData.observacoes : '';
-      const novaObsStr = [obsAnteriorStr, `WhatsApp: ${textoOriginal}`]
-        .filter(Boolean)
-        .slice(-3)
-        .join(' | ');
+                      <div className="flex flex-col min-w-0 gap-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`text-sm font-semibold break-words transition-colors ${
+                              tarefa.concluida
+                                ? 'line-through !text-slate-400 dark:!text-slate-500'
+                                : '!text-slate-900 dark:!text-white'
+                            }`}
+                          >
+                            {tarefa.titulo}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full font-semibold border text-[10px] tabular-nums ${alertaData.badgeClass}`}
+                          >
+                            {alertaData.label}
+                          </span>
+                        </div>
 
-      await negocioAbertoRef.update({
-        titulo: `${itemPedido.nome} - ${nomeFinal}`,
-        observacoes: novaObsStr,
-        pedidos: pedidosAtualizados,
-        produtos: pedidosAtualizados,
-        valor: valorTotalAtualizado,
-        valorTotal: valorTotalAtualizado,
-        atualizadoEm: FieldValue.serverTimestamp(),
-      });
-    } else {
-      const valorInicial = toNumeroSeguro(itemPedido.subtotal, 0);
-      const novoNegocio = await db.collection('negocios').add({
-        empresaId,
-        titulo: `${itemPedido.nome} - ${nomeFinal}`,
-        contatoId,
-        contato: nomeFinal,
-        contatoNome: nomeFinal,
-        telefone: telefoneFinal,
-        status: 'prospeccao',
-        etapa: 'Novo Lead',
-        valor: valorInicial,
-        valorTotal: valorInicial,
-        origem: 'whatsapp',
-        pedidos: [itemPedido],
-        produtos: [itemPedido],
-        observacoes: `Mensagem original: "${textoOriginal}"`,
-        descricao: `Mensagem original: "${textoOriginal}"`,
-        dataCriacao: agora,
-        atualizadoEm: FieldValue.serverTimestamp(),
-      });
-      negocioId = novoNegocio.id;
+                        {tarefa.observacoes && (
+                          <p className="text-xs text-slate-600 dark:text-slate-300 break-words">
+                            {tarefa.observacoes}
+                          </p>
+                        )}
 
-      await db.collection('solicitacoes_compra').add({
-        empresaId,
-        contatoId,
-        negocioId,
-        contatoNome: nomeFinal,
-        clienteNome: nomeFinal,
-        produto: `${itemPedido.quantidade}x ${itemPedido.nome}`,
-        telefone: telefoneFinal,
-        tipoSolicitacao: 'primeiro_negocio',
-        origem: 'whatsapp',
-        itens: [itemPedido],
-        valorEstimado: valorInicial,
-        lida: false,
-        criadoEm: FieldValue.serverTimestamp(),
-      });
-    }
-  }
+                        {tarefa.dataVencimento && (
+                          <span className="text-xs !text-slate-500 dark:!text-slate-400 flex items-center gap-1 tabular-nums">
+                            <Calendar size={12} /> Vence em:{' '}
+                            {formatarDataVencimento(tarefa.dataVencimento)}
+                            {tarefa.horaVencimento ? ` às ${tarefa.horaVencimento}` : ''}
+                          </span>
+                        )}
+                      </div>
+                    </div>
 
-  return { contatoId, negocioId, nomeFinal, telefoneFinal, interesseFinal };
-}
+                    <div className="flex items-center justify-end gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => abrirRenovarData(tarefa)}
+                        className="px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-emerald-700 dark:text-slate-300 dark:hover:text-emerald-300 bg-slate-100/80 hover:bg-emerald-50 dark:bg-slate-800/80 dark:hover:bg-emerald-500/15 rounded-lg inline-flex items-center gap-1 transition-colors"
+                      >
+                        <CalendarClock size={13} /> Renovar data
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleEditar(tarefa)}
+                        className="p-2 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-500/10 transition-colors"
+                      >
+                        <Pencil size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeletar(tarefa.id)}
+                        className="p-2 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded-lg hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
-async function tentarResponderWhatsApp(para, texto) {
-  if (!WHATSAPP_TOKEN || !PHONE_NUMBER_ID) {
-    console.error('❌ Variáveis ausentes para envio WhatsApp:', {
-      temToken: Boolean(WHATSAPP_TOKEN),
-      temPhoneNumberId: Boolean(PHONE_NUMBER_ID),
-      para,
-    });
-    return;
-  }
+      {/* Modal de Criação/Edição */}
+      <Modal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        title={tarefaEditando ? 'Editar Tarefa' : 'Nova Tarefa'}
+      >
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-wider !text-slate-600 dark:!text-slate-300 mb-1.5">
+              O que precisa ser feito? *
+            </label>
+            <input
+              type="text"
+              value={titulo}
+              onChange={(e) => setTitulo(e.target.value)}
+              className="w-full px-3.5 py-2 text-sm border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900/80 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all"
+              required
+              placeholder="Ex: Ligar para o cliente"
+            />
+          </div>
 
-  if (!para || !texto) {
-    console.error('❌ Destinatário ou texto vazio para envio WhatsApp:', {
-      para,
-      temTexto: Boolean(texto),
-    });
-    return;
-  }
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider !text-slate-600 dark:!text-slate-300 mb-1.5">
+                Data (Opcional)
+              </label>
+              <input
+                type="date"
+                value={dataVencimento}
+                onChange={(e) => setDataVencimento(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900/80 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all"
+              />
+            </div>
 
-  try {
-    console.log('📤 Enviando resposta para Meta Graph API:', {
-      phoneNumberId: PHONE_NUMBER_ID,
-      to: para,
-      tamanhoTexto: texto.length,
-    });
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider !text-slate-600 dark:!text-slate-300 mb-1.5">
+                Hora (Opcional)
+              </label>
+              <input
+                type="time"
+                value={horaVencimento}
+                onChange={(e) => setHoraVencimento(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900/80 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all"
+              />
+            </div>
 
-    const resp = await fetch(
-      `https://graph.facebook.com/v25.0/${PHONE_NUMBER_ID}/messages`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${WHATSAPP_TOKEN}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          messaging_product: 'whatsapp',
-          to: para,
-          type: 'text',
-          text: { body: texto },
-        }),
-      }
-    );
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider !text-slate-600 dark:!text-slate-300 mb-1.5">
+                Lembrete
+              </label>
+              <select
+                value={lembreteMinutos}
+                onChange={(e) => setLembreteMinutos(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900/80 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all"
+              >
+                <option value="0">Na hora</option>
+                <option value="15">15 min antes</option>
+                <option value="60">1 hora antes</option>
+                <option value="1440">1 dia antes</option>
+              </select>
+            </div>
+          </div>
 
-    const corpoResposta = await resp.text();
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-wider !text-slate-600 dark:!text-slate-300 mb-1.5">
+              Observações (Opcional)
+            </label>
+            <textarea
+              rows={3}
+              value={observacoes}
+              onChange={(e) => setObservacoes(e.target.value)}
+              className="w-full px-3.5 py-2 text-sm border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900/80 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all resize-y"
+              placeholder="Detalhes importantes, contexto da ligação, próximos passos..."
+            />
+          </div>
 
-    if (!resp.ok) {
-      console.error(
-        `❌ Falha ao enviar mensagem WhatsApp (HTTP ${resp.status}):`,
-        corpoResposta
-      );
-      return;
-    }
+          <div className="flex justify-end gap-3 pt-4 border-t border-slate-200/80 dark:border-slate-800 mt-4">
+            <button
+              type="button"
+              onClick={() => setIsModalOpen(false)}
+              className="px-4 py-2 text-sm font-medium !text-slate-600 hover:bg-slate-100 rounded-lg dark:!text-slate-300 dark:hover:bg-slate-800 transition-colors"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={salvando}
+              className="px-4 py-2 text-sm bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 rounded-lg font-semibold transition-colors disabled:opacity-60"
+            >
+              {salvando ? 'Salvando...' : tarefaEditando ? 'Atualizar' : 'Salvar'}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
-    console.log('✅ Resposta enviada com sucesso pela Meta:', corpoResposta);
-  } catch (err) {
-    console.error('❌ Exceção de rede ao tentar responder WhatsApp:', err.message);
-  }
-}
+      {/* Modal Rápido para Renovar Data e Hora */}
+      <Modal
+        isOpen={!!tarefaRenovando}
+        onClose={() => setTarefaRenovando(null)}
+        title="Renovar Data da Tarefa"
+      >
+        <form onSubmit={confirmarRenovacaoData} className="space-y-4">
+          <div className="rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800 p-3">
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">Tarefa</p>
+            <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
+              {tarefaRenovando?.titulo}
+            </p>
+          </div>
 
-export default async function handler(req, res) {
-  if (req.method === 'GET') {
-    const mode = req.query['hub.mode'];
-    const token = req.query['hub.verify_token'];
-    const challenge = req.query['hub.challenge'];
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setNovaDataRenovacao(obterDataISOComOffset(0))}
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-emerald-400 transition-colors"
+            >
+              Hoje
+            </button>
+            <button
+              type="button"
+              onClick={() => setNovaDataRenovacao(obterDataISOComOffset(1))}
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-emerald-400 transition-colors"
+            >
+              Amanhã
+            </button>
+            <button
+              type="button"
+              onClick={() => setNovaDataRenovacao(obterDataISOComOffset(7))}
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-emerald-400 transition-colors"
+            >
+              +7 dias
+            </button>
+          </div>
 
-    if (mode === 'subscribe' && token === VERIFY_TOKEN) {
-      return res.status(200).send(challenge);
-    }
-    return res.status(403).send('Forbidden');
-  }
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider !text-slate-600 dark:!text-slate-300 mb-1.5">
+                Nova Data de Vencimento
+              </label>
+              <input
+                type="date"
+                value={novaDataRenovacao}
+                onChange={(e) => setNovaDataRenovacao(e.target.value)}
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900/80 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all"
+              />
+            </div>
 
-  if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method Not Allowed' });
-  }
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider !text-slate-600 dark:!text-slate-300 mb-1.5">
+                Nova Hora (Opcional)
+              </label>
+              <input
+                type="time"
+                value={novaHoraRenovacao}
+                onChange={(e) => setNovaHoraRenovacao(e.target.value)}
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900/80 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all"
+              />
+            </div>
+          </div>
 
-  try {
-    const body = req.body;
-    const value = body?.entry?.[0]?.changes?.[0]?.value;
-    const message = value?.messages?.[0];
+          <div className="flex justify-end gap-3 pt-4 border-t border-slate-200/80 dark:border-slate-800 mt-4">
+            <button
+              type="button"
+              onClick={() => setTarefaRenovando(null)}
+              className="px-4 py-2 text-sm font-medium !text-slate-600 hover:bg-slate-100 rounded-lg dark:!text-slate-300 dark:hover:bg-slate-800 transition-colors"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={salvandoRenovacao}
+              className="px-4 py-2 text-sm bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 rounded-lg font-semibold transition-colors disabled:opacity-60"
+            >
+              {salvandoRenovacao ? 'Salvando...' : 'Salvar Nova Data'}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
-    if (!message) {
-      const statusEvento = value?.statuses?.[0];
-      console.log('ℹ️ Evento recebido sem message:', {
-        temStatus: Boolean(statusEvento),
-        status: statusEvento?.status || null,
-        erroStatus: statusEvento?.errors?.[0] || null,
-      });
-      return res.status(200).json({ status: 'ignored_event' });
-    }
-
-    const messageId = message.id || '';
-    const remetenteWa = message.from;
-    const telefoneNorm = normalizarTelefone(remetenteWa);
-    const nomePerfilWa = value?.contacts?.[0]?.profile?.name || '';
-    const textoMensagem =
-      message.text?.body ||
-      message.button?.text ||
-      message.interactive?.button_reply?.title ||
-      '';
-
-    console.log('📩 Mensagem recebida no webhook:', {
-      messageId,
-      remetenteWa,
-      telefoneNorm,
-      tipo: message.type,
-      texto: textoMensagem,
-    });
-
-    if (!textoMensagem.trim()) {
-      return res.status(200).json({ status: 'empty_message' });
-    }
-
-    const sessaoRef = db.collection('whatsapp_sessoes').doc(telefoneNorm);
-    const sessaoSnap = await sessaoRef.get();
-    const sessaoAtual = sessaoSnap.exists ? sessaoSnap.data() : {};
-
-    if (messageId && sessaoAtual.ultimoMessageId === messageId) {
-      return res.status(200).json({ status: 'duplicated_message' });
-    }
-
-    const empresaId = DEFAULT_EMPRESA_ID;
-    let contatoExistente = null;
-    const contatoSnap = await db
-      .collection('contatos')
-      .where('empresaId', '==', empresaId)
-      .where('telefone', '==', telefoneNorm)
-      .limit(1)
-      .get();
-
-    if (!contatoSnap.empty) {
-      contatoExistente = { id: contatoSnap.docs[0].id, ...contatoSnap.docs[0].data() };
-    }
-
-    const produtos = await buscarProdutosEmpresa(empresaId);
-    const historicoAtual = Array.isArray(sessaoAtual.historico)
-      ? sessaoAtual.historico
-      : [];
-
-    const dadosExtraidos = await extrairDadosLead({
-      textoMensagem,
-      nomePerfilWa,
-      telefoneRemetente: telefoneNorm,
-      produtos,
-      contatoExistente,
-      historico: historicoAtual,
-    });
-
-    const resultadoLead = await gerarOuAtualizarLeadNoCRM({
-      empresaId,
-      dados: dadosExtraidos,
-      textoOriginal: textoMensagem,
-      remetenteWa: telefoneNorm,
-      sessaoAtual,
-      catalogoProdutos: produtos,
-    });
-
-    const respostaFinal = dadosExtraidos.respostaCurta;
-    const agoraIso = new Date().toISOString();
-
-    await sessaoRef.set(
-      {
-        empresaId,
-        ultimoMessageId: messageId,
-        nome: resultadoLead.nomeFinal,
-        telefone: resultadoLead.telefoneFinal,
-        interesse: resultadoLead.interesseFinal || sessaoAtual.interesse || '',
-        contatoId: resultadoLead.contatoId,
-        ultimoNegocioId: resultadoLead.negocioId,
-        provedorUltimaIA: dadosExtraidos.provedorIA || 'groq',
-        atualizadoEm: FieldValue.serverTimestamp(),
-        historico: [
-          ...historicoAtual.slice(-10),
-          { role: 'user', text: textoMensagem, timestamp: agoraIso },
-          ...(respostaFinal
-            ? [{ role: 'assistant', text: respostaFinal, timestamp: agoraIso }]
-            : []),
-        ],
-      },
-      { merge: true }
-    );
-
-    await tentarResponderWhatsApp(remetenteWa, respostaFinal);
-
-    return res.status(200).json({
-      status: 'processado',
-      lead: resultadoLead,
-    });
-  } catch (error) {
-    console.error('❌ Erro ao processar webhook WhatsApp:', error);
-    return res.status(200).json({ status: 'erro_tratado', error: error.message });
-  }
+      <ConfirmModal
+        isOpen={isConfirmOpen}
+        onClose={() => setIsConfirmOpen(false)}
+        onConfirm={confirmarDelecao}
+        message="Tem certeza que deseja excluir esta tarefa?"
+      />
+    </div>
+  );
 }
