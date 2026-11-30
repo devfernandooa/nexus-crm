@@ -109,3 +109,12 @@ Ao cruzar todos os documentos históricos do repositório (`PROJECT_STATE.md`, `
   * Motor de gatilhos configuráveis pelo `admin` (ex.: *"Negócio parado há 3 dias em Proposta -> criar tarefa automática para o vendedor responsável"* ou *"Cliente sem compra há 60 dias -> criar oportunidade de recompra"*).
 * **Módulo Financeiro Pós-Venda & Forecast Ponderado:**
   * Desdobramento de negócios ganhos em parcelas (`A Receber`, `Pago`, `Inadimplente`), alertas de renovação e cálculo de receita prevista ponderada pela probabilidade de fechamento de cada etapa do funil.
+
+
+  ## [1.2.0] - 2026-11-30
+
+### Adicionado
+- **Controle de status de membros na Gestão de Equipe (`Equipe.jsx`, `equipeService.js`):** botão sempre visível para ativar ou inativar membros (com bloqueio para auto-desativação) e ações rápidas para copiar ou reenviar convites pendentes.
+- **Bloqueio de acesso e solicitação de desbloqueio (`RotaProtegida.jsx`, `ContaBloqueada.jsx`, `ModalContaBloqueada.jsx`):** redirecionamento automático para `/conta-bloqueada` quando `dadosUsuario.ativo === false`, exibindo modal informativo e registro na coleção `solicitacoesDesbloqueio`.
+- **Painel de solicitações para administradores (`Equipe.jsx`, `equipeService.js`):** listagem em tempo real de pedidos de desbloqueio pendentes da empresa com ações de **Aprovar e Ativar** ou **Recusar**.
+- **Regras de segurança do Firestore (`firestore.rules`):** permissões da coleção `solicitacoesDesbloqueio` e validação de conta ativa (`isAtivo()`) nas coleções operacionais.
