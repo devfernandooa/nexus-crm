@@ -27,7 +27,7 @@ const DADOS_EMPRESA = {
   razaoSocial: 'Agrotec Produtos e serviços Agropecuarios EIRELI',
   nomeFantasia: 'Agrotec Agropecuária',
   cnpj: '18.452.910/0001-64',
-  telefone: '(75) 3622-4810',
+  telefone: '(75)3622-4810',
   email: 'contato@agrotecagro.com.br',
   cidade: 'Feira de Santana',
   estado: 'BA',
@@ -48,28 +48,28 @@ const EQUIPE = [
     email: 'devfernandooar@gmail.com',
     role: 'admin',
     cargo: 'Administrador',
-    telefone: '(75) 99100-1001',
+    telefone: '(75)99100-1001',
   },
   {
     nome: 'Rafael Mendes',
     email: 'rafael.vendedor@agrotecagro.com.br',
     role: 'vendedor',
     cargo: 'Consultor de Vendas',
-    telefone: '(75) 99100-1002',
+    telefone: '(75)99100-1002',
   },
   {
     nome: 'Camila Rocha',
     email: 'camila.vendedor@agrotecagro.com.br',
     role: 'vendedor',
     cargo: 'Consultora Comercial',
-    telefone: '(75) 99100-1003',
+    telefone: '(75)99100-1003',
   },
   {
     nome: 'Thiago Nogueira',
     email: 'thiago.vendedor@agrotecagro.com.br',
     role: 'vendedor',
     cargo: 'Representante Agro',
-    telefone: '(75) 99100-1004',
+    telefone: '(75)99100-1004',
   },
 ];
 
@@ -119,6 +119,12 @@ const FAZENDAS_REGIOES = [
   'Fazenda Ouro Branco - Ipirá/BA',
   'Sítio Monte Alegre - Alagoinhas/BA',
 ];
+
+function formatarTelefone9Digitos(ddd, numero8Digitos) {
+  const limpo = String(numero8Digitos).replace(/\D/g, '').slice(-8).padStart(8, '0');
+  const celular9 = `9${limpo}`;
+  return `(${ddd})${celular9.slice(0, 5)}-${celular9.slice(5)}`;
+}
 
 async function limparColecao(nomeColecao, filtrarEmpresa = false) {
   const colRef = db.collection(nomeColecao);
@@ -228,7 +234,7 @@ async function seed() {
   for (let i = 0; i < 30; i++) {
     const vendedor = vendedores[i % vendedores.length];
     const nomeLead = NOMES_LEADS[i];
-    const tel = `(75) 988${String(1000 + i).padStart(4, '0')}`;
+    const tel = formatarTelefone9Digitos('75', `88${String(1000 + i).padStart(6, '0')}`);
     const email = `lead${i + 1}.${nomeLead.toLowerCase().split(' ')[0]}@agroteste.com.br`;
 
     await db.collection('contatos').add({
@@ -251,7 +257,7 @@ async function seed() {
   for (let i = 0; i < 30; i++) {
     const vendedor = vendedores[i % vendedores.length];
     const nomeCliente = NOMES_CLIENTES[i];
-    const tel = `(75) 997${String(2000 + i).padStart(4, '0')}`;
+    const tel = formatarTelefone9Digitos('75', `97${String(2000 + i).padStart(6, '0')}`);
     const email = `cliente${i + 1}.${nomeCliente.toLowerCase().split(' ')[0]}@fazendaagro.com.br`;
     const empresaFazenda = FAZENDAS_REGIOES[i % FAZENDAS_REGIOES.length];
 

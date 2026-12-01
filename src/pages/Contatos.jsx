@@ -1,5 +1,5 @@
-import { useState, useEffect, useMemo } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { useSearchParams, useLocation } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
 import {
   escutarContatos,
@@ -7,6 +7,7 @@ import {
   atualizarContato,
   deletarContato,
   assumirAtendimentoContato,
+  normalizarTelefoneSemDDI,
 } from '@/services/contatoService';
 import Modal from '@/components/ui/Modal';
 import ConfirmModal from '@/components/ui/ConfirmModal';
@@ -26,8 +27,66 @@ import {
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react';
+import { FaWhatsapp } from 'react-icons/fa';
 
 const ITENS_POR_PAGINA = 10;
+
+
+function limparObservacoes(observacoes) {
+  return String(observacoes || '')
+    .replace(/^Interesse via WhatsApp:\s*/i, '')
+    .trim();
+}
+
+function resumirObservacoes(observacoes, limite = 22) {
+  const texto = limparObservacoes(observacoes);
+  if (!texto) return '-';
+  if (texto.length <= limite) return texto;
+  return `${texto.slice(0, limite).trimEnd()}...`;
+}
+function resumirEmpresa(empresa, limite = 14) {
+  const texto = String(empresa || '').trim();
+  if (!texto) return '-';
+  if (texto.length <= limite) return texto;
+  return `${texto.slice(0, limite).trimEnd()}...`;
+}
+
+function resumirEmail(email, limite = 15) {
+  const texto = String(email || '').trim();
+  if (!texto) return '-';
+  const parteLocal = texto.split('@')[0] || texto;
+  if (parteLocal.length <= limite) return parteLocal;
+  return `${parteLocal.slice(0, limite).trimEnd()}...`;
+}
+
+function formatarTelefoneExibicao(telefone) {
+  const limpo = normalizarTelefoneSemDDI(telefone);
+  if (!limpo) return '';
+
+  if (limpo.length >= 11) {
+    const ddd = limpo.slice(0, 2);
+    const parte1 = limpo.slice(2, 7);
+    const parte2 = limpo.slice(7, 11);
+    return `(${ddd})${parte1}-${parte2}`;
+  }
+
+  if (limpo.length === 10) {
+    const ddd = limpo.slice(0, 2);
+    const parte1 = limpo.slice(2, 6);
+    const parte2 = limpo.slice(6, 10);
+    return `(${ddd})${parte1}-${parte2}`;
+  }
+
+  return limpo;
+}
+
+function gerarLinkWhatsApp(telefone, nome) {
+  const limpo = normalizarTelefoneSemDDI(telefone);
+  if (!limpo || limpo.length < 10) return null;
+  const numeroComDdi = limpo.startsWith('55') ? limpo : `55${limpo}`;
+  const texto = encodeURIComponent(`Olá${nome ? `, ${nome}` : ''}! Tudo bem?`);
+  return `https://wa.me/${numeroComDdi}?text=${texto}`;
+}
 
 function classificarContato(contato) {
   const candidatos = [
@@ -53,39 +112,56 @@ function classificarContato(contato) {
   return ehCliente ? 'cliente' : 'lead';
 }
 
+function obterTimestampContato(contato) {
+  const bruto =
+    contato?.criadoEm ??
+    contato?.createdAt ??
+    contato?.criado_em ??
+    contato?.created_at ??
+    contato?.dataCriacao ??
+    contato?.timestamp;
+
+  if (!bruto) {
+    return obterVisualStatusContato(contato).ehNovoLead ? Date.now() : 0;
+  }
+  if (typeof bruto?.toMillis === 'function') return bruto.toMillis();
+  if (typeof bruto?.seconds === 'number') {
+    return bruto.seconds * 1000 + Math.floor((bruto.nanoseconds || 0) / 1e6);
+  }
+  if (bruto instanceof Date) return bruto.getTime();
+  if (typeof bruto === 'number') return bruto;
+
+  const parsed = new Date(bruto).getTime();
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
 function obterVisualStatusContato(contato) {
   const categoria = classificarContato(contato);
   const status = String(contato?.status || '').trim().toLowerCase();
 
-  // 1. Cliente: sem flag de lead ao lado do nome, pill verde na coluna Status
+  // 1. Cliente
   if (categoria === 'cliente') {
     return {
       ehCliente: true,
       ehNovoLead: false,
-      mostrarFlagLead: false,
-      labelFlag: '',
-      classeFlag: '',
       labelStatus: 'Cliente',
       classeStatus:
         'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-500/30',
     };
   }
 
-  // 2. Em Atendimento: flag âmbar no mesmo local ao lado do nome
+  // 2. Em Atendimento
   if (status === 'em atendimento' || status === 'em_atendimento') {
     return {
       ehCliente: false,
       ehNovoLead: false,
-      mostrarFlagLead: true,
-      labelFlag: 'Em Atendimento',
-      classeFlag:
-        'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30',
       labelStatus: 'Em Atendimento',
-      classeStatus: '',
+      classeStatus:
+        'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30',
     };
   }
 
-  // 3. Novo Lead: flag vermelha pulsante no mesmo local
+  // 3. Novo Lead
   const ehNovo =
     status === '' ||
     status === 'novo' ||
@@ -96,31 +172,30 @@ function obterVisualStatusContato(contato) {
     return {
       ehCliente: false,
       ehNovoLead: true,
-      mostrarFlagLead: true,
-      labelFlag: 'Novo Lead',
-      classeFlag:
-        'bg-red-50 text-red-700 border-red-200 dark:bg-red-500/15 dark:text-red-300 dark:border-red-500/30',
       labelStatus: 'Novo Lead',
-      classeStatus: '',
+      classeStatus:
+        'bg-red-50 text-red-700 border-red-200 dark:bg-red-500/15 dark:text-red-300 dark:border-red-500/30',
     };
   }
 
-  // 4. Outros status de lead em andamento
+  // 4. Lead / outros status em andamento
+  const label =
+    status === 'lead' || status === 'leads' ? 'Lead' : contato.status || 'Lead';
+
   return {
     ehCliente: false,
     ehNovoLead: false,
-    mostrarFlagLead: true,
-    labelFlag: contato.status || 'Lead',
-    classeFlag:
+    labelStatus: label,
+    classeStatus:
       'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30',
-    labelStatus: contato.status || 'Lead',
-    classeStatus: '',
   };
 }
 
 export default function Contatos() {
   const { dadosUsuario } = useAuth();
-  const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
+
   const ehAdmin = ['admin', 'administrador'].includes(
     String(dadosUsuario?.role || dadosUsuario?.cargo || dadosUsuario?.perfil || '')
       .trim()
@@ -151,6 +226,19 @@ export default function Contatos() {
   const [salvando, setSalvando] = useState(false);
   const [assumindoId, setAssumindoId] = useState(null);
 
+  // Referências e destaque para navegação via notificação de novo lead
+  const rowRefs = useRef(new Map());
+  const [leadDestacadoId, setLeadDestacadoId] = useState(null);
+  const leadAlvoId = searchParams.get('leadId') || location.state?.leadId || null;
+
+  const setRowRef = useCallback((id, elemento) => {
+    if (elemento) {
+      rowRefs.current.set(id, elemento);
+    } else {
+      rowRefs.current.delete(id);
+    }
+  }, []);
+
   async function handleAssumirAtendimento(contato) {
     if (!contato?.id || assumindoId) return;
     setAssumindoId(contato.id);
@@ -169,6 +257,14 @@ export default function Contatos() {
     setFiltro(tipo);
     setPaginaAtual(1);
   }, [searchParams]);
+
+  // Garante que o lead recém-clicado na notificação fique visível na aba Leads
+  useEffect(() => {
+    if (!leadAlvoId) return;
+    setFiltro('leads');
+    setBusca('');
+    setPaginaAtual(1);
+  }, [leadAlvoId]);
 
   // Volta para a página 1 ao trocar filtro ou termo de busca
   useEffect(() => {
@@ -203,33 +299,80 @@ export default function Contatos() {
     };
   }, [contatos]);
 
-  // Lógica de Filtragem (Busca + Aba)
+  // Lógica de Filtragem e Ordenação (mais recentes primeiro)
   const contatosFiltrados = useMemo(() => {
     const termo = busca.trim().toLowerCase();
 
-    return contatos.filter((c) => {
-      const categoria = classificarContato(c);
+    return contatos
+      .filter((c) => {
+        const categoria = classificarContato(c);
 
-      let passaNaAba = true;
-      if (filtro === 'leads') passaNaAba = categoria === 'lead';
-      if (filtro === 'clientes') passaNaAba = categoria === 'cliente';
+        let passaNaAba = true;
+        if (filtro === 'leads') passaNaAba = categoria === 'lead';
+        if (filtro === 'clientes') passaNaAba = categoria === 'cliente';
 
-      if (!passaNaAba) return false;
-      if (!termo) return true;
+        if (!passaNaAba) return false;
+        if (!termo) return true;
 
-      return (
-        c.nome?.toLowerCase().includes(termo) ||
-        c.email?.toLowerCase().includes(termo) ||
-        c.empresa?.toLowerCase().includes(termo) ||
-        c.cargo?.toLowerCase().includes(termo) ||
-        c.telefone?.toLowerCase().includes(termo) ||
-        c.observacoes?.toLowerCase().includes(termo)
-      );
-    });
+        const telefoneLimpo = normalizarTelefoneSemDDI(c.telefone);
+
+        return (
+          c.nome?.toLowerCase().includes(termo) ||
+          c.email?.toLowerCase().includes(termo) ||
+          c.empresa?.toLowerCase().includes(termo) ||
+          c.cargo?.toLowerCase().includes(termo) ||
+          c.telefone?.toLowerCase().includes(termo) ||
+          telefoneLimpo.includes(termo.replace(/\D/g, '') || termo) ||
+          c.observacoes?.toLowerCase().includes(termo)
+        );
+      })
+      .sort((a, b) => obterTimestampContato(b) - obterTimestampContato(a));
   }, [contatos, filtro, busca]);
 
   const totalPaginas = Math.max(1, Math.ceil(contatosFiltrados.length / ITENS_POR_PAGINA));
   const paginaSegura = Math.min(paginaAtual, totalPaginas);
+
+  // Rola até a linha do lead assim que a lista filtrada/paginada renderizar
+  useEffect(() => {
+    if (!leadAlvoId || loading) return;
+
+    const indiceNoFiltrado = contatosFiltrados.findIndex((c) => c.id === leadAlvoId);
+    if (indiceNoFiltrado === -1) return;
+
+    const paginaDoLead = Math.floor(indiceNoFiltrado / ITENS_POR_PAGINA) + 1;
+    if (paginaDoLead !== paginaSegura) {
+      setPaginaAtual(paginaDoLead);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      const elemento = rowRefs.current.get(leadAlvoId);
+      if (!elemento) return;
+
+      elemento.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+
+      setLeadDestacadoId(leadAlvoId);
+
+      if (searchParams.get('leadId')) {
+        const proximosParams = new URLSearchParams(searchParams);
+        proximosParams.delete('leadId');
+        setSearchParams(proximosParams, { replace: true });
+      }
+    }, 120);
+
+    return () => clearTimeout(timer);
+  }, [leadAlvoId, loading, contatosFiltrados, paginaSegura, searchParams, setSearchParams]);
+
+  useEffect(() => {
+    if (!leadDestacadoId) return;
+    const timeout = setTimeout(() => {
+      setLeadDestacadoId(null);
+    }, 3500);
+    return () => clearTimeout(timeout);
+  }, [leadDestacadoId]);
 
   const contatosPaginados = useMemo(() => {
     const inicio = (paginaSegura - 1) * ITENS_POR_PAGINA;
@@ -260,7 +403,7 @@ export default function Contatos() {
     setContatoEditando(contato.id);
     setNome(contato.nome || '');
     setEmail(contato.email || '');
-    setTelefone(contato.telefone || '');
+    setTelefone(normalizarTelefoneSemDDI(contato.telefone || ''));
     setStatus(classificarContato(contato) === 'cliente' ? 'Cliente' : contato.status || 'Novo');
     setCargo(contato.cargo || '');
     setEmpresa(contato.empresa || '');
@@ -290,7 +433,7 @@ export default function Contatos() {
     const dados = {
       nome,
       email,
-      telefone,
+      telefone: normalizarTelefoneSemDDI(telefone),
       status,
       ...(status === 'Cliente' ? { tipo: 'cliente' } : { tipo: 'lead' }),
       cargo,
@@ -468,11 +611,17 @@ export default function Contatos() {
                       !visual.ehCliente &&
                       statusAtual !== 'em atendimento' &&
                       statusAtual !== 'em_atendimento';
+                    const telefoneFormatado = formatarTelefoneExibicao(contato.telefone);
+                    const linkWhatsApp = gerarLinkWhatsApp(contato.telefone, contato.nome);
 
                     return (
                       <tr
                         key={contato.id}
-                        className="hover:bg-emerald-50/35 dark:hover:bg-slate-800/40 transition-colors group"
+                        ref={(el) => setRowRef(contato.id, el)}
+                        className={`transition-all duration-500 ${leadDestacadoId === contato.id
+                          ? 'bg-emerald-50/90 dark:bg-emerald-500/15 ring-2 ring-inset ring-emerald-500'
+                          : 'hover:bg-emerald-50/35 dark:hover:bg-slate-800/40'
+                          } group`}
                       >
                         <td className="px-5 py-3">
                           <div className="flex items-center gap-3">
@@ -480,24 +629,9 @@ export default function Contatos() {
                               {contato.nome?.charAt(0).toUpperCase() || '?'}
                             </div>
                             <div className="min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <p className="text-sm font-semibold !text-slate-900 dark:!text-white truncate">
-                                  {contato.nome}
-                                </p>
-                                {visual.mostrarFlagLead && (
-                                  <span
-                                    className={`inline-flex items-center gap-1.5 text-[10px] font-bold px-2 py-0.5 rounded-full border shrink-0 ${visual.classeFlag}`}
-                                  >
-                                    {visual.ehNovoLead && (
-                                      <span className="relative flex h-2 w-2">
-                                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-75" />
-                                        <span className="relative inline-flex rounded-full h-2 w-2 bg-red-600" />
-                                      </span>
-                                    )}
-                                    {visual.labelFlag}
-                                  </span>
-                                )}
-                              </div>
+                              <p className="text-sm font-semibold !text-slate-900 dark:!text-white truncate">
+                                {contato.nome}
+                              </p>
                               <p className="text-xs !text-slate-500 dark:!text-slate-400 truncate">
                                 {contato.cargo || 'Sem cargo'}
                               </p>
@@ -511,37 +645,90 @@ export default function Contatos() {
                           </div>
                         </td>
 
-                        <td className="px-5 py-3 text-sm !text-slate-600 dark:!text-slate-300">
-                          {contato.empresa || '-'}
+                        <td className="px-5 py-3 text-sm !text-slate-600 dark:!text-slate-300 whitespace-nowrap">
+                          {contato.empresa ? (
+                            <div className="relative inline-flex items-center group/tooltip">
+                              <span className="cursor-default">{resumirEmpresa(contato.empresa, 14)}</span>
+                              <div
+                                role="tooltip"
+                                className="pointer-events-none opacity-0 group-hover/tooltip:opacity-100 transition-opacity duration-150 absolute bottom-full left-0 mb-2 z-30 w-max max-w-xs px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900 text-white dark:bg-slate-800 dark:text-slate-100 border border-slate-700/80 shadow-lg whitespace-normal break-words"
+                              >
+                                {contato.empresa}
+                              </div>
+                            </div>
+                          ) : (
+                            '-'
+                          )}
                         </td>
 
-                        <td className="px-5 py-3 text-sm !text-slate-600 dark:!text-slate-300">
-                          {contato.email || '-'}
+                        <td className="px-5 py-3 text-sm !text-slate-600 dark:!text-slate-300 whitespace-nowrap">
+                          {contato.email ? (
+                            <div className="relative inline-flex items-center group/tooltip">
+                              <span className="cursor-default">{resumirEmail(contato.email, 15)}</span>
+                              <div
+                                role="tooltip"
+                                className="pointer-events-none opacity-0 group-hover/tooltip:opacity-100 transition-opacity duration-150 absolute bottom-full left-0 mb-2 z-30 w-max max-w-xs px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900 text-white dark:bg-slate-800 dark:text-slate-100 border border-slate-700/80 shadow-lg whitespace-nowrap"
+                              >
+                                {contato.email}
+                              </div>
+                            </div>
+                          ) : (
+                            '-'
+                          )}
                         </td>
 
                         <td className="px-5 py-3 text-sm !text-slate-600 dark:!text-slate-300 tabular-nums">
-                          {contato.telefone || '-'}
+                          {telefoneFormatado ? (
+                            <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                              <span>{telefoneFormatado}</span>
+                              {linkWhatsApp && (
+                                <a
+                                  href={linkWhatsApp}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={`Chamar ${contato.nome || 'contato'} no WhatsApp`}
+                                  aria-label={`Chamar ${contato.nome || 'contato'} no WhatsApp`}
+                                  className="inline-flex items-center justify-center w-6 h-6 rounded-md text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:text-emerald-300 dark:hover:bg-emerald-500/15 transition-colors"
+                                >
+                                  <FaWhatsapp size={15} />
+                                </a>
+                              )}
+                            </div>
+                          ) : (
+                            '-'
+                          )}
                         </td>
 
-                        <td
-                          className="px-5 py-3 text-sm !text-slate-600 dark:!text-slate-300 max-w-xs"
-                          title={contato.observacoes || ''}
-                        >
-                          <p className="line-clamp-2">
-                            {contato.observacoes
-                              ? contato.observacoes.replace(/^Interesse via WhatsApp:\s*/i, '')
-                              : '-'}
-                          </p>
+                        <td className="px-5 py-3 text-sm !text-slate-600 dark:!text-slate-300 whitespace-nowrap">
+                          {limparObservacoes(contato.observacoes) ? (
+                            <div className="relative inline-flex items-center group/tooltip">
+                              <span className="cursor-default">
+                                {resumirObservacoes(contato.observacoes, 22)}
+                              </span>
+                              <div
+                                role="tooltip"
+                                className="pointer-events-none opacity-0 group-hover/tooltip:opacity-100 transition-opacity duration-150 absolute top-full left-0 mt-2 z-30 w-max max-w-xs px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900 text-white dark:bg-slate-800 dark:text-slate-100 border border-slate-700/80 shadow-lg whitespace-normal break-words"
+                              >
+                                {limparObservacoes(contato.observacoes)}
+                              </div>
+                            </div>
+                          ) : (
+                            '-'
+                          )}
                         </td>
 
                         <td className="px-5 py-3">
-                          {visual.ehCliente && (
-                            <span
-                              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${visual.classeStatus}`}
-                            >
-                              {visual.labelStatus}
-                            </span>
-                          )}
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${visual.classeStatus}`}
+                          >
+                            {visual.ehNovoLead && (
+                              <span className="relative flex h-2 w-2">
+                                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-75" />
+                                <span className="relative inline-flex rounded-full h-2 w-2 bg-red-600" />
+                              </span>
+                            )}
+                            {visual.labelStatus}
+                          </span>
                         </td>
 
                         <td className="px-5 py-3 text-right">
@@ -594,33 +781,27 @@ export default function Contatos() {
                   !visual.ehCliente &&
                   statusAtual !== 'em atendimento' &&
                   statusAtual !== 'em_atendimento';
+                const telefoneFormatado = formatarTelefoneExibicao(contato.telefone);
+                const linkWhatsApp = gerarLinkWhatsApp(contato.telefone, contato.nome);
 
                 return (
-                  <div key={contato.id} className="p-4 flex flex-col gap-2">
+                  <div
+                    key={contato.id}
+                    ref={(el) => setRowRef(contato.id, el)}
+                    className={`p-4 flex flex-col gap-2 transition-all duration-500 ${leadDestacadoId === contato.id
+                      ? 'bg-emerald-50/90 dark:bg-emerald-500/15 ring-2 ring-inset ring-emerald-500'
+                      : ''
+                      }`}
+                  >
                     <div className="flex justify-between items-start gap-2">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div className="w-9 h-9 rounded-full bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200/70 dark:border-emerald-500/25 text-emerald-700 dark:text-emerald-300 font-bold text-xs flex items-center justify-center shrink-0">
                           {contato.nome?.charAt(0).toUpperCase() || '?'}
                         </div>
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <h3 className="font-bold text-sm !text-slate-900 dark:!text-white truncate">
-                              {contato.nome}
-                            </h3>
-                            {visual.mostrarFlagLead && (
-                              <span
-                                className={`inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full border shrink-0 ${visual.classeFlag}`}
-                              >
-                                {visual.ehNovoLead && (
-                                  <span className="relative flex h-1.5 w-1.5">
-                                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-75" />
-                                    <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-red-600" />
-                                  </span>
-                                )}
-                                {visual.labelFlag}
-                              </span>
-                            )}
-                          </div>
+                          <h3 className="font-bold text-sm !text-slate-900 dark:!text-white truncate">
+                            {contato.nome}
+                          </h3>
                           <p className="text-xs !text-slate-500 dark:!text-slate-400 truncate flex items-center gap-1">
                             <Building2 size={11} className="shrink-0" />
                             <span>
@@ -636,13 +817,17 @@ export default function Contatos() {
                         </div>
                       </div>
 
-                      {visual.ehCliente && (
-                        <span
-                          className={`text-[10px] font-semibold px-2.5 py-0.5 rounded-full border shrink-0 ${visual.classeStatus}`}
-                        >
-                          {visual.labelStatus}
-                        </span>
-                      )}
+                      <span
+                        className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2.5 py-0.5 rounded-full border shrink-0 ${visual.classeStatus}`}
+                      >
+                        {visual.ehNovoLead && (
+                          <span className="relative flex h-1.5 w-1.5">
+                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-75" />
+                            <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-red-600" />
+                          </span>
+                        )}
+                        {visual.labelStatus}
+                      </span>
                     </div>
 
                     <div className="space-y-1 pt-1 text-xs !text-slate-600 dark:!text-slate-300">
@@ -650,11 +835,25 @@ export default function Contatos() {
                         <Mail size={12} className="text-slate-400 shrink-0" />
                         <span className="truncate">{contato.email || '-'}</span>
                       </p>
-                      {contato.telefone && (
-                        <p className="flex items-center gap-1.5 tabular-nums">
-                          <Phone size={12} className="text-slate-400 shrink-0" />
-                          <span>{contato.telefone}</span>
-                        </p>
+                      {telefoneFormatado && (
+                        <div className="flex items-center gap-1.5 tabular-nums">
+                          <span className="inline-flex items-center gap-1.5">
+                            <Phone size={12} className="text-slate-400 shrink-0" />
+                            <span>{telefoneFormatado}</span>
+                          </span>
+                          {linkWhatsApp && (
+                            <a
+                              href={linkWhatsApp}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={`Chamar ${contato.nome || 'contato'} no WhatsApp`}
+                              aria-label={`Chamar ${contato.nome || 'contato'} no WhatsApp`}
+                              className="inline-flex items-center justify-center w-6 h-6 rounded-md text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:text-emerald-300 dark:hover:bg-emerald-500/15 transition-colors"
+                            >
+                              <FaWhatsapp size={14} />
+                            </a>
+                          )}
+                        </div>
                       )}
                     </div>
 
@@ -778,13 +977,13 @@ export default function Contatos() {
                 />
               </div>
               <div>
-                <label className={labelClass}>Telefone</label>
+                <label className={labelClass}>Telefone (DDD + Número, sem 55)</label>
                 <input
                   type="text"
                   value={telefone}
-                  onChange={(e) => setTelefone(e.target.value)}
+                  onChange={(e) => setTelefone(normalizarTelefoneSemDDI(e.target.value))}
                   className={inputClass}
-                  placeholder="(75) 99999-9999"
+                  placeholder="75999999999"
                 />
               </div>
               <div>

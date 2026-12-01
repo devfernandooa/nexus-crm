@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useState, useEffect } from 'react';
+import { createContext, useState, useEffect, useMemo } from 'react';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { auth, db } from '@/firebase-config';
 import { doc, onSnapshot } from 'firebase/firestore';
@@ -8,6 +8,12 @@ import toast from 'react-hot-toast';
 
 export const AuthContext = createContext({});
 
+function verificarCadastroEmpresaCompleto(empresa) {
+  if (!empresa) return true;
+  if (empresa.cadastroCompleto === true) return true;
+  return Boolean(empresa.cnpj && empresa.formaPagamento);
+}
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [dadosUsuario, setDadosUsuario] = useState(null);
@@ -15,7 +21,6 @@ export function AuthProvider({ children }) {
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  // 1. Escuta o estado de autenticação e lê o Custom Claim superAdmin
   useEffect(() => {
     let active = true;
 
@@ -51,7 +56,6 @@ export function AuthProvider({ children }) {
     };
   }, []);
 
-  // 2. Escuta o documento do usuário em tempo real (COM TRATAMENTO DE ERRO)
   useEffect(() => {
     if (!user) return;
 
@@ -83,7 +87,6 @@ export function AuthProvider({ children }) {
     };
   }, [user]);
 
-  // 3. Escuta o documento da empresa em tempo real
   useEffect(() => {
     if (!dadosUsuario?.empresaId) return;
 
@@ -103,7 +106,6 @@ export function AuthProvider({ children }) {
     return () => unsubscribeEmpresa();
   }, [dadosUsuario?.empresaId]);
 
-  // Função de logout
   const handleLogout = async (isInatividade = false) => {
     try {
       await signOut(auth);
@@ -120,15 +122,28 @@ export function AuthProvider({ children }) {
 
   useInactivityLogout(() => handleLogout(true), 30 * 60 * 1000);
 
+  const cadastroEmpresaCompleto = useMemo(
+    () => verificarCadastroEmpresaCompleto(dadosEmpresa),
+    [dadosEmpresa]
+  );
+
   if (loading) {
     return <div className="flex h-screen items-center justify-center">Carregando sessão...</div>;
   }
 
- return (
-  <AuthContext.Provider
-    value={{ user, dadosUsuario, dadosEmpresa, isSuperAdmin, loading, handleLogout }}
-  >
-    {children}
-  </AuthContext.Provider>
-);
+  return (
+    <AuthContext.Provider
+      value={{
+        user,
+        dadosUsuario,
+        dadosEmpresa,
+        cadastroEmpresaCompleto,
+        isSuperAdmin,
+        loading,
+        handleLogout,
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
 }
