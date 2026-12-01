@@ -16,6 +16,15 @@ const EMPRESA_PADRAO =
   import.meta.env.VITE_DEFAULT_EMPRESA_ID ||
   'agrotec-produtos-servicos-agropecuarios';
 
+export function normalizarTelefoneSemDDI(telefone) {
+  if (!telefone) return '';
+  let digitos = String(telefone).replace(/\D/g, '');
+  if (digitos.startsWith('55') && (digitos.length === 12 || digitos.length === 13)) {
+    digitos = digitos.slice(2);
+  }
+  return digitos;
+}
+
 export function escutarContatos(empresaId, callback) {
   const alvo = empresaId || EMPRESA_PADRAO;
   const q = query(collection(db, 'contatos'), where('empresaId', '==', alvo));
@@ -28,12 +37,17 @@ export function escutarContatos(empresaId, callback) {
 export async function adicionarContato(dados, empresaId) {
   try {
     const alvo = empresaId || EMPRESA_PADRAO;
-    const docRef = await addDoc(collection(db, 'contatos'), {
+    const payload = {
       ...dados,
+      ...(dados.telefone !== undefined
+        ? { telefone: normalizarTelefoneSemDDI(dados.telefone) }
+        : {}),
       empresaId: alvo,
       criadoEm: serverTimestamp(),
       atualizadoEm: serverTimestamp(),
-    });
+    };
+
+    const docRef = await addDoc(collection(db, 'contatos'), payload);
     return { sucesso: true, id: docRef.id };
   } catch (erro) {
     console.error('Erro ao criar contato:', erro);
@@ -46,10 +60,15 @@ export async function atualizarContato(id, dados) {
     if (!id) {
       return { sucesso: false, erro: 'ID do contato inválido.' };
     }
-    await updateDoc(doc(db, 'contatos', id), {
+    const payload = {
       ...dados,
+      ...(dados.telefone !== undefined
+        ? { telefone: normalizarTelefoneSemDDI(dados.telefone) }
+        : {}),
       atualizadoEm: serverTimestamp(),
-    });
+    };
+
+    await updateDoc(doc(db, 'contatos', id), payload);
     return { sucesso: true };
   } catch (erro) {
     console.error('Erro ao atualizar contato:', erro);
@@ -120,7 +139,7 @@ export async function assumirAtendimentoContato(contato, usuario) {
         empresaId,
         contatoId: contato.id,
         contatoNome: contato.nome || 'Lead',
-        contatoTelefone: contato.telefone || '',
+        contatoTelefone: normalizarTelefoneSemDDI(contato.telefone || ''),
         contatoEmail: contato.email || '',
         titulo: `Atendimento — ${contato.nome || 'Lead'}`,
         tipoNegocio: 'primeiro_negocio',
