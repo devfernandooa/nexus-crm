@@ -1,10 +1,11 @@
 {
-  "version": "1.3.0",
-  "data": "2026-12-01T13:58:11.847Z",
+ {
+  "version": "1.4.0",
+  "data": "2026-12-01T19:40:31.503Z",
   "obrigatoria": false,
   "destaques": [
-    "Lembretes com horário e escala de cores por prazo em Minhas Tarefas",
-    "Isolamento individual de tarefas por usuário",
-    "Melhorias de performance e segurança"
+    "Central de Ajuda com passo a passo operacional, regras do sistema e FAQ expandido",
+    "Quadro Kanban drag-and-drop e lembretes com horário em Minhas Tarefas"
   ]
+
 }
