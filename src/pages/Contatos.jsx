@@ -700,22 +700,22 @@ export default function Contatos() {
                         </td>
 
                         <td className="px-5 py-3 text-sm !text-slate-600 dark:!text-slate-300 whitespace-nowrap">
-  {limparObservacoes(contato.observacoes) ? (
-    <div className="relative inline-flex items-center group/tooltip">
-      <span className="cursor-default">
-        {resumirObservacoes(contato.observacoes, 22)}
-      </span>
-      <div
-        role="tooltip"
-        className="pointer-events-none opacity-0 group-hover/tooltip:opacity-100 transition-opacity duration-150 absolute top-full left-0 mt-2 z-30 w-max max-w-xs px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900 text-white dark:bg-slate-800 dark:text-slate-100 border border-slate-700/80 shadow-lg whitespace-normal break-words"
-      >
-        {limparObservacoes(contato.observacoes)}
-      </div>
-    </div>
-  ) : (
-    '-'
-  )}
-</td>
+                          {limparObservacoes(contato.observacoes) ? (
+                            <div className="relative inline-flex items-center group/tooltip">
+                              <span className="cursor-default">
+                                {resumirObservacoes(contato.observacoes, 22)}
+                              </span>
+                              <div
+                                role="tooltip"
+                                className="pointer-events-none opacity-0 group-hover/tooltip:opacity-100 transition-opacity duration-150 absolute top-full left-0 mt-2 z-30 w-max max-w-xs px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900 text-white dark:bg-slate-800 dark:text-slate-100 border border-slate-700/80 shadow-lg whitespace-normal break-words"
+                              >
+                                {limparObservacoes(contato.observacoes)}
+                              </div>
+                            </div>
+                          ) : (
+                            '-'
+                          )}
+                        </td>
 
                         <td className="px-5 py-3">
                           <span
