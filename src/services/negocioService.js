@@ -87,8 +87,20 @@ export async function adicionarNegocio(dados, empresaId) {
   try {
     const pedidosFormatados = normalizarPedidos(dados.produtos, dados.pedidos);
     const totalPedidos = pedidosFormatados.reduce((acc, item) => acc + Number(item.subtotal || 0), 0);
+
+    const formaPagamento = String(dados.formaPagamento || 'cartao').toLowerCase();
+    const valorBruto =
+      Number(dados.valorBruto) > 0 ? Number(dados.valorBruto) : Number(dados.valor) || totalPedidos;
+    const descontoPixPercentual =
+      formaPagamento === 'pix' ? Math.max(0, Number(dados.descontoPixPercentual) || 0) : 0;
+    const valorDesconto =
+      formaPagamento === 'pix'
+        ? Number((dados.valorDesconto ?? valorBruto * (descontoPixPercentual / 100)).toFixed(2))
+        : 0;
     const valorFinal =
-      Number(dados.valor) > 0 ? Number(dados.valor) : totalPedidos;
+      Number(dados.valor) >= 0 && dados.valor !== '' && dados.valor !== undefined
+        ? Number(dados.valor)
+        : Math.max(0, Number((valorBruto - valorDesconto).toFixed(2)));
 
     const tipoNegocio =
       dados.tipoNegocio || (dados.contatoExistente ? 'recompra' : 'primeiro_negocio');
@@ -99,8 +111,12 @@ export async function adicionarNegocio(dados, empresaId) {
       empresaId,
       tipoNegocio,
       pedidos: pedidosFormatados,
+      formaPagamento,
+      valorBruto,
+      descontoPixPercentual,
+      valorDesconto,
       valor: valorFinal,
-      valorTotal: totalPedidos || valorFinal,
+      valorTotal: totalPedidos || valorBruto,
       dataCriacao: serverTimestamp(),
       atualizadoEm: serverTimestamp(),
     });
@@ -127,8 +143,13 @@ export async function atualizarNegocio(id, dados) {
       ? pedidosFormatados.reduce((acc, item) => acc + Number(item.subtotal || 0), 0)
       : undefined;
 
+    const formaPagamento = dados.formaPagamento
+      ? String(dados.formaPagamento).toLowerCase()
+      : undefined;
+
     const payload = {
       ...dados,
+      ...(formaPagamento ? { formaPagamento } : {}),
       ...(pedidosFormatados ? { pedidos: pedidosFormatados } : {}),
       ...(totalPedidos !== undefined ? { valorTotal: totalPedidos } : {}),
       atualizadoEm: serverTimestamp(),
