@@ -6,48 +6,39 @@ service cloud.firestore {
     // FUNÇÕES AUXILIARES DE AUTENTICAÇÃO E PERFIL
     // =========================================================================
 
-    // Verifica se o usuário está autenticado
     function isAuthenticated() {
       return request.auth != null;
     }
 
-    // Verifica se é Super Admin via Custom Claim no token JWT
     function isSuperAdmin() {
       return isAuthenticated() && request.auth.token.superAdmin == true;
     }
 
-    // Busca o documento do usuário logado na coleção 'usuarios'
     function getUserDoc() {
       return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data;
     }
 
-    // Verifica se o documento do usuário logado existe
     function userDocExists() {
       return isAuthenticated() &&
         exists(/databases/$(database)/documents/usuarios/$(request.auth.uid));
     }
 
-    // Verifica se a conta está ativa (considera ativo quando o campo é true ou não está definido como false)
     function isAtivo() {
       return isSuperAdmin() || (userDocExists() && getUserDoc().ativo != false);
     }
 
-    // Retorna o empresaId do usuário logado
     function getEmpresaId() {
       return getUserDoc().empresaId;
     }
 
-    // Retorna o role do usuário logado normalizado em minúsculo
     function getRole() {
       return getUserDoc().role.lower();
     }
 
-    // Verifica se o usuário pertence à empresa informada e está ativo
     function isSameEmpresa(empresaId) {
       return isAuthenticated() && isAtivo() && getEmpresaId() == empresaId;
     }
 
-    // Verifica se o usuário é admin da empresa informada e está ativo
     function isEmpresaAdmin(empresaId) {
       return isSameEmpresa(empresaId) && getRole() == 'admin';
     }
@@ -56,13 +47,8 @@ service cloud.firestore {
     // EMPRESAS
     // =========================================================================
     match /empresas/{empresaId} {
-      // Leitura: Super Admin ou membro ativo da mesma empresa
       allow read: if isSuperAdmin() || isSameEmpresa(empresaId);
-
-      // Criação: qualquer usuário autenticado ao cadastrar empresa
       allow create: if isAuthenticated();
-
-      // Atualização e exclusão: Super Admin ou admin ativo da empresa
       allow update, delete: if isSuperAdmin() || isEmpresaAdmin(empresaId);
     }
 
@@ -70,7 +56,6 @@ service cloud.firestore {
     // USUÁRIOS
     // =========================================================================
     match /usuarios/{userId} {
-      // Leitura: próprio usuário (mesmo inativo, para ver status), admin ativo da empresa ou Super Admin
       allow read: if isSuperAdmin() || (
         isAuthenticated() && (
           request.auth.uid == userId ||
@@ -78,10 +63,8 @@ service cloud.firestore {
         )
       );
 
-      // Criação: Super Admin ou próprio usuário autenticado inicializando seu documento
       allow create: if isSuperAdmin() || (isAuthenticated() && request.auth.uid == userId);
 
-      // Atualização: Super Admin, admin ativo da empresa, ou próprio usuário ativo sem alterar role/empresaId/ativo
       allow update: if isSuperAdmin() || (
         isAuthenticated() && (
           (isAtivo() && getRole() == 'admin' && getEmpresaId() == resource.data.empresaId) ||
@@ -93,7 +76,6 @@ service cloud.firestore {
         )
       );
 
-      // Exclusão: Super Admin ou admin ativo da mesma empresa
       allow delete: if isSuperAdmin() || (
         isAtivo() && getRole() == 'admin' && getEmpresaId() == resource.data.empresaId
       );
@@ -103,10 +85,8 @@ service cloud.firestore {
     // CONVITES
     // =========================================================================
     match /convites/{conviteId} {
-      // Leitura pública para validação de convite no cadastro
       allow read: if true;
 
-      // Escrita: Super Admin ou admin ativo da empresa do convite
       allow create, update: if isSuperAdmin() || (
         isAuthenticated() &&
         isAtivo() &&
@@ -126,7 +106,6 @@ service cloud.firestore {
     // SOLICITAÇÕES DE DESBLOQUEIO DE CONTA
     // =========================================================================
     match /solicitacoesDesbloqueio/{docId} {
-      // Leitura: próprio usuário (mesmo inativo) ou admin ativo da mesma empresa
       allow read: if isSuperAdmin() || (
         isAuthenticated() && (
           resource.data.usuarioId == request.auth.uid ||
@@ -134,14 +113,12 @@ service cloud.firestore {
         )
       );
 
-      // Criação: usuário autenticado (mesmo inativo) abrindo solicitação pendente para si mesmo
       allow create: if isAuthenticated() &&
         request.resource.data.usuarioId == request.auth.uid &&
         request.resource.data.status == 'pendente' &&
         request.resource.data.empresaId is string &&
         request.resource.data.empresaId.size() > 0;
 
-      // Atualização e exclusão: Super Admin ou admin ativo da mesma empresa
       allow update, delete: if isSuperAdmin() || isEmpresaAdmin(resource.data.empresaId);
     }
 
@@ -180,16 +157,14 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // DADOS OPERACIONAIS — NEGÓCIOS
+    // DADOS OPERACIONAIS — NEGÓCIOS E SUBCOLEÇÃO DE ATIVIDADES
     // =========================================================================
     match /negocios/{docId} {
-      // Leitura: equipe ativa da mesma empresa
       allow read: if isSuperAdmin() || (
         isSameEmpresa(resource.data.empresaId) &&
         getRole() in ['admin', 'vendedor', 'leitor']
       );
 
-      // Criação: admin cria na empresa; vendedor cria atribuindo a si mesmo
       allow create: if isSuperAdmin() || (
         isSameEmpresa(request.resource.data.empresaId) && (
           getRole() == 'admin' ||
@@ -202,7 +177,6 @@ service cloud.firestore {
         )
       );
 
-      // Edição: admin edita na empresa; vendedor edita apenas os próprios negócios
       allow update: if isSuperAdmin() || (
         isSameEmpresa(resource.data.empresaId) &&
         isSameEmpresa(request.resource.data.empresaId) && (
@@ -215,7 +189,6 @@ service cloud.firestore {
         )
       );
 
-      // Exclusão: admin exclui na empresa; vendedor exclui apenas os próprios negócios
       allow delete: if isSuperAdmin() || (
         isSameEmpresa(resource.data.empresaId) && (
           getRole() == 'admin' ||
@@ -225,6 +198,27 @@ service cloud.firestore {
           )
         )
       );
+
+      match /atividades/{atividadeId} {
+        allow read: if isSuperAdmin() || (
+          isSameEmpresa(get(/databases/$(database)/documents/negocios/$(docId)).data.empresaId) &&
+          getRole() in ['admin', 'vendedor', 'leitor']
+        );
+
+        allow create: if isSuperAdmin() || (
+          isSameEmpresa(request.resource.data.empresaId) &&
+          isSameEmpresa(get(/databases/$(database)/documents/negocios/$(docId)).data.empresaId) &&
+          request.resource.data.autorId == request.auth.uid &&
+          getRole() in ['admin', 'vendedor']
+        );
+
+        allow update, delete: if isSuperAdmin() || (
+          isSameEmpresa(resource.data.empresaId) && (
+            getRole() == 'admin' ||
+            (getRole() == 'vendedor' && resource.data.autorId == request.auth.uid)
+          )
+        );
+      }
     }
 
     // =========================================================================
