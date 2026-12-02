@@ -55,13 +55,17 @@ service cloud.firestore {
     // =========================================================================
     // USUÁRIOS
     // =========================================================================
-    match /usuarios/{userId} {
+  match /usuarios/{userId} {
       allow read: if isSuperAdmin() || (
         isAuthenticated() && (
           request.auth.uid == userId ||
           (isAtivo() && getRole() == 'admin' && getEmpresaId() == resource.data.empresaId)
         )
       );
+
+      allow create: if isSuperAdmin() ||
+        (isAuthenticated() && request.auth.uid == userId) ||
+        (isSameEmpresa(request.resource.data.empresaId) && getRole() == 'admin');
 
       allow create: if isSuperAdmin() || (isAuthenticated() && request.auth.uid == userId);
 
@@ -306,5 +310,7 @@ service cloud.firestore {
     match /audit_logs/{docId} {
       allow create, read: if isSuperAdmin();
     }
+
+    
   }
 }

@@ -28,6 +28,8 @@ import {
   User,
   Filter,
   FileDown,
+  Search,
+  X,
 } from 'lucide-react';
 import { DragDropContext } from '@hello-pangea/dnd';
 import ListView from '@/features/negocios/ListView';
@@ -116,7 +118,8 @@ export default function Negocios() {
     handleCloseDetails,
   } = useNegociosKanban(dadosUsuario?.empresaId, roleAtual, uidAtual);
 
-  // Filtro por produto / serviço mais vendido
+  // Busca por texto e filtro por produto / serviço mais vendido
+  const [buscaTexto, setBuscaTexto] = useState('');
   const [filtroProduto, setFiltroProduto] = useState('todos');
 
   const { rankingProdutos, chavesMaisVendidos } = useMemo(() => {
@@ -146,29 +149,56 @@ export default function Negocios() {
     return { rankingProdutos: ranking, chavesMaisVendidos: topChaves };
   }, [negocios]);
 
+  const temFiltroAtivo = filtroProduto !== 'todos' || buscaTexto.trim() !== '';
+
   const negociosFiltrados = useMemo(() => {
-    if (filtroProduto === 'todos') return negocios;
+    const termo = buscaTexto.trim().toLowerCase();
 
     return negocios.filter((negocio) => {
       const itens = extrairItensDoNegocio(negocio);
-      if (!itens.length) return false;
 
-      if (filtroProduto === 'mais-vendidos') {
-        return itens.some((item) => chavesMaisVendidos.has(item.chave));
+      if (filtroProduto !== 'todos') {
+        if (!itens.length) return false;
+        if (filtroProduto === 'mais-vendidos') {
+          if (!itens.some((item) => chavesMaisVendidos.has(item.chave))) return false;
+        } else if (!itens.some((item) => item.chave === filtroProduto)) {
+          return false;
+        }
       }
 
-      return itens.some((item) => item.chave === filtroProduto);
+      if (termo) {
+        const tituloStr = String(negocio.titulo || '').toLowerCase();
+        const contatoStr = String(negocio.contato || '').toLowerCase();
+        const responsavelStr = String(
+          negocio.responsavelNome || negocio.vendedorNome || ''
+        ).toLowerCase();
+        const telefoneStr = String(negocio.telefone || '').toLowerCase();
+        const emailStr = String(negocio.email || '').toLowerCase();
+        const produtosStr = itens.map((i) => i.nome.toLowerCase()).join(' ');
+
+        const corresponde =
+          tituloStr.includes(termo) ||
+          contatoStr.includes(termo) ||
+          responsavelStr.includes(termo) ||
+          telefoneStr.includes(termo) ||
+          emailStr.includes(termo) ||
+          produtosStr.includes(termo);
+
+        if (!corresponde) return false;
+      }
+
+      return true;
     });
-  }, [negocios, filtroProduto, chavesMaisVendidos]);
+  }, [negocios, filtroProduto, buscaTexto, chavesMaisVendidos]);
 
   const colunasFiltradas = useMemo(() => {
-    if (filtroProduto === 'todos') return colunas;
+    if (!temFiltroAtivo) return colunas;
     const idsPermitidos = new Set(negociosFiltrados.map((n) => n.id));
     return colunas.map((col) => ({
       ...col,
       cards: (col.cards || []).filter((card) => idsPermitidos.has(card.id)),
     }));
-  }, [colunas, negociosFiltrados, filtroProduto]);
+  }, [colunas, negociosFiltrados, temFiltroAtivo]);
 
   const [produtosDisponiveis, setProdutosDisponiveis] = useState([]);
   const [contatosCadastrados, setContatosCadastrados] = useState([]);
@@ -373,7 +403,11 @@ export default function Negocios() {
     setFormaPagamento(String(n.formaPagamento || 'cartao').toLowerCase());
     setDescontoPixPercentual(n.descontoPixPercentual ?? 5);
     setStatus(n.status || 'Aberto');
-    setResponsavelId(n.responsavelId || uidAtual);
+
+    const idResp = n.responsavelId || n.vendedorId || '';
+    const vendEncontrado = vendedores.find((v) => v.id === idResp || v.uid === idResp);
+    setResponsavelId(vendEncontrado ? vendEncontrado.uid || vendEncontrado.id : idResp || uidAtual);
+
     setContatoSelecionadoId(n.contatoId || '');
     setContato(n.contato || '');
     setTelefone(n.telefone || '');
@@ -456,6 +490,8 @@ export default function Negocios() {
         pedidos: produtosSelecionados,
         responsavelId: responsavelIdFinal,
         responsavelNome: responsavelNomeFinal,
+        vendedorId: responsavelIdFinal,
+        vendedorNome: responsavelNomeFinal,
         ...(contatoId ? { contatoId } : {}),
       };
 
@@ -496,9 +532,16 @@ export default function Negocios() {
               <h1 className="text-lg sm:text-xl font-bold !text-slate-900 dark:!text-white leading-tight truncate m-0">
                 Negócios
               </h1>
-              <span className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                Arraste os cards ou use as setas para avançar etapas
-              </span>
+              <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                <span className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                  Arraste os cards ou use as setas para avançar etapas
+                </span>
+                <span className="text-slate-300 dark:text-slate-700">•</span>
+                <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                  {negociosFiltrados.length}{' '}
+                  {negociosFiltrados.length === 1 ? 'negócio no funil' : 'negócios no funil'}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -549,9 +592,9 @@ export default function Negocios() {
           </div>
         </div>
 
-        {/* KPIs + Filtro por Produto / Serviço Mais Vendido */}
+        {/* KPIs + Busca + Filtro por Produto / Serviço */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 flex-1 max-w-2xl">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 flex-1 min-w-[280px] max-w-2xl">
             <KPICard
               title="Em Aberto"
               value={formatarMoeda(kpiData.totalAberto)}
@@ -572,8 +615,35 @@ export default function Negocios() {
             />
           </div>
 
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2.5 flex-wrap flex-1 justify-end min-w-[260px]">
+            {/* Campo de Busca Rápida */}
+            <div className="relative flex-1 min-w-[200px] max-w-sm">
+              <Search
+                size={14}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+              />
+              <input
+                type="text"
+                value={buscaTexto}
+                onChange={(e) => setBuscaTexto(e.target.value)}
+                placeholder="Buscar negócio, cliente, vendedor..."
+                aria-label="Buscar negócios"
+                className="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-colors"
+              />
+              {buscaTexto && (
+                <button
+                  type="button"
+                  onClick={() => setBuscaTexto('')}
+                  aria-label="Limpar busca"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded"
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+
+            {/* Filtro por Produto / Serviço */}
+            <div className="flex items-center gap-1.5 shrink-0">
               <Filter size={14} className="text-slate-400 shrink-0" />
               <select
                 value={filtroProduto}
@@ -592,11 +662,6 @@ export default function Negocios() {
                 ))}
               </select>
             </div>
-
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-              {negociosFiltrados.length}{' '}
-              {negociosFiltrados.length === 1 ? 'negócio no funil' : 'negócios no funil'}
-            </span>
           </div>
         </div>
       </div>
@@ -609,7 +674,7 @@ export default function Negocios() {
           </div>
         ) : viewMode === 'kanban' ? (
           <DragDropContext
-            onDragEnd={isLeitor || filtroProduto !== 'todos' ? () => { } : handleDragEnd}
+            onDragEnd={isLeitor || temFiltroAtivo ? () => { } : handleDragEnd}
           >
             <div className="flex flex-col md:flex-row w-full min-h-full items-stretch">
               {colunasFiltradas.map((coluna, index) => (
@@ -674,7 +739,8 @@ export default function Negocios() {
                     valor: resumoFinanceiro.final,
                     observacoes,
                     responsavelNome:
-                      vendedores.find((v) => v.id === responsavelId)?.nome ||
+                      vendedores.find((v) => v.id === responsavelId || v.uid === responsavelId)
+                        ?.nome ||
                       dadosUsuario?.nome ||
                       'Vendedor',
                   },
@@ -832,11 +898,15 @@ export default function Negocios() {
                 onChange={(e) => setResponsavelId(e.target.value)}
                 className={modalInputClass}
               >
-                {vendedores.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.nome} ({v.role})
-                  </option>
-                ))}
+                <option value="">Selecione um responsável...</option>
+                {vendedores.map((v) => {
+                  const valorOpcao = v.uid || v.id;
+                  return (
+                    <option key={v.id} value={valorOpcao}>
+                      {v.nome || v.email} ({v.role})
+                    </option>
+                  );
+                })}
               </select>
             </div>
           )}
