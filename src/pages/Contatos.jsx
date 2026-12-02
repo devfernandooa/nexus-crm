@@ -1,5 +1,7 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useSearchParams, useLocation } from 'react-router-dom';
+import ModalImportarContatosCsv from '@/features/negocios/ModalImportarContatosCsv';
+import { FileSpreadsheet } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import {
   escutarContatos,
@@ -282,6 +284,96 @@ export default function Contatos() {
   const [leadDestacadoId, setLeadDestacadoId] = useState(null);
   const leadAlvoId = searchParams.get('leadId') || location.state?.leadId || null;
 
+  const [isImportCsvOpen, setIsImportCsvOpen] = useState(false);
+
+  async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) {
+    let criados = 0;
+    let atualizados = 0;
+    let ignorados = 0;
+    let erros = 0;
+
+    for (const item of linhasSelecionadas) {
+      if (item.contatoExistente) {
+        if (modoDuplicado === 'ignorar') {
+          ignorados += 1;
+          continue;
+        }
+
+        const existente = item.contatoExistente;
+        const payload = item.payload;
+
+        const jaEhCliente =
+          String(existente.tipo || '').trim().toLowerCase() === 'cliente' ||
+          String(existente.status || '').trim().toLowerCase() === 'cliente';
+
+        const enderecoDetalhadoMesclado = {
+          ...(existente.enderecoDetalhado || {}),
+          ...Object.fromEntries(
+            Object.entries(payload.enderecoDetalhado || {}).filter(([, v]) => Boolean(v))
+          ),
+        };
+
+        const dadosMerge = {
+          nome: payload.nome || existente.nome || '',
+          email: payload.email || existente.email || '',
+          telefone: payload.telefone || existente.telefone || '',
+          telefoneFormatado: payload.telefoneFormatado || existente.telefoneFormatado || '',
+          cargo: payload.cargo || existente.cargo || '',
+          empresa: payload.empresa || existente.empresa || '',
+          tipoPessoa: payload.tipoPessoa || existente.tipoPessoa || 'PF',
+          cpf: payload.cpf || existente.cpf || '',
+          cnpj: payload.cnpj || existente.cnpj || '',
+          documento: payload.documento || existente.documento || '',
+          documentoDigitos: payload.documentoDigitos || existente.documentoDigitos || '',
+          razaoSocial: payload.razaoSocial || existente.razaoSocial || '',
+          nomeFantasia: payload.nomeFantasia || existente.nomeFantasia || '',
+          vendedorResponsavelId:
+            payload.vendedorResponsavelId || existente.vendedorResponsavelId || '',
+          vendedorResponsavelNome:
+            payload.vendedorResponsavelNome || existente.vendedorResponsavelNome || '',
+          meioContato: payload.meioContato || existente.meioContato || 'Outro',
+          etiquetaMeioContato:
+            payload.etiquetaMeioContato || existente.etiquetaMeioContato || 'Outro',
+          endereco: payload.endereco || existente.endereco || '',
+          enderecoDetalhado: enderecoDetalhadoMesclado,
+          status: jaEhCliente ? 'Cliente' : payload.status || existente.status || 'Novo',
+          tipo: jaEhCliente
+            ? 'cliente'
+            : (payload.status || existente.status || '').toLowerCase() === 'cliente'
+              ? 'cliente'
+              : 'lead',
+          observacoes: [existente.observacoes, payload.observacoes]
+            .filter((v, i, arr) => v && arr.indexOf(v) === i)
+            .join(' • '),
+        };
+
+        const resAtt = await atualizarContato(existente.id, dadosMerge);
+        if (resAtt?.sucesso) atualizados += 1;
+        else erros += 1;
+      } else {
+        const resAdd = await adicionarContato(item.payload, dadosUsuario.empresaId);
+        if (resAdd?.sucesso) criados += 1;
+        else erros += 1;
+      }
+    }
+
+    if (criados > 0 || atualizados > 0) {
+      toast.success(
+        `Importação concluída: ${criados} criado(s), ${atualizados} atualizado(s)${ignorados > 0 ? `, ${ignorados} ignorado(s)` : ''}.`
+      );
+      setIsImportCsvOpen(false);
+    } else if (erros > 0) {
+      toast.error('Ocorreram erros ao importar os contatos.');
+    } else {
+      toast(
+        ignorados > 0
+          ? `${ignorados} contato(s) já existia(m) e foi(ram) ignorado(s).`
+          : 'Nenhum contato novo foi importado.',
+        { icon: 'ℹ️' }
+      );
+    }
+  }
+
   const setRowRef = useCallback((id, elemento) => {
     if (elemento) {
       rowRefs.current.set(id, elemento);
@@ -444,6 +536,7 @@ export default function Contatos() {
   function abrirModalCriar() {
     setContatoParaEditar(null);
     setIsModalOpen(true);
+    //console.log('clicou novo contato', isModalOpen);
   }
 
   function handleEditar(contato) {
@@ -487,13 +580,23 @@ export default function Contatos() {
         title="Contatos"
         subtitle="Gerencie os leads e clientes da sua empresa."
         action={
-          <button
-            type="button"
-            onClick={abrirModalCriar}
-            className="bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors w-full md:w-auto justify-center shadow-2xs mr-1"
-          >
-            <Plus size={16} /> Novo Contato
-          </button>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full md:w-auto mr-1">
+            <button
+              type="button"
+              onClick={() => setIsImportCsvOpen(true)}
+              className="bg-white dark:bg-[#0b192c] hover:bg-slate-50 dark:hover:bg-slate-800/70 text-slate-700 dark:text-slate-200 border border-slate-200/90 dark:border-slate-700 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors w-full sm:w-auto justify-center shadow-2xs"
+            >
+              <FileSpreadsheet size={16} /> Importar CSV
+            </button>
+
+            <button
+              type="button"
+              onClick={abrirModalCriar}
+              className="bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors w-full sm:w-auto justify-center shadow-2xs"
+            >
+              <Plus size={16} /> Novo Contato
+            </button>
+          </div>
         }
       />
 
@@ -983,6 +1086,14 @@ export default function Contatos() {
         )}
       </div>
 
+      <ModalImportarContatosCsv
+        isOpen={isImportCsvOpen}
+        onClose={() => setIsImportCsvOpen(false)}
+        contatosExistentes={contatos}
+        empresaId={dadosUsuario?.empresaId}
+        uidAtual={uidAtual}
+        onImportarLote={handleImportarContatosCsv}
+      />
       <ModalContatoForm
         isOpen={isModalOpen}
         onClose={() => {
@@ -994,7 +1105,6 @@ export default function Contatos() {
         uidAtual={uidAtual}
         onSalvar={handleSalvarContato}
       />
-
       <ConfirmModal
         isOpen={isConfirmOpen}
         onClose={() => setIsConfirmOpen(false)}
