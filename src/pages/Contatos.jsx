@@ -1,9 +1,7 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useSearchParams, useLocation } from 'react-router-dom';
 import ModalImportarContatosCsv from '@/features/negocios/ModalImportarContatosCsv';
-import { FileSpreadsheet } from 'lucide-react';
 import ModalImportarContatosPdf from '@/features/negocios/ModalImportarContatosPdf';
-import { FileText } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import {
   escutarContatos,
@@ -31,10 +29,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Tag,
+  FileSpreadsheet,
+  FileText,
 } from 'lucide-react';
 import { FaWhatsapp } from 'react-icons/fa';
 
-const ITENS_POR_PAGINA = 10;
+const OPCOES_ITENS_POR_PAGINA = [10, 25, 50, 100];
 
 function somenteDigitos(valor = '') {
   return String(valor || '').replace(/\D/g, '');
@@ -137,14 +137,7 @@ function resumirObservacoes(observacoes, limite = 22) {
   return `${texto.slice(0, limite).trimEnd()}...`;
 }
 
-function resumirEmpresa(empresa, limite = 14) {
-  const texto = String(empresa || '').trim();
-  if (!texto) return '-';
-  if (texto.length <= limite) return texto;
-  return `${texto.slice(0, limite).trimEnd()}...`;
-}
-
-function resumirEmail(email, limite = 15) {
+function resumirEmail(email, limite = 20) {
   const texto = String(email || '').trim();
   if (!texto) return '-';
   const parteLocal = texto.split('@')[0] || texto;
@@ -259,11 +252,64 @@ function obterVisualStatusContato(contato) {
   };
 }
 
+function clienteTemNovoPedido(contato = {}) {
+  if (classificarContato(contato) !== 'cliente') return false;
+  return Boolean(
+    contato.novoPedidoCliente ||
+    contato.recompraPendente ||
+    contato.solicitouNovaCompra ||
+    String(contato.flagAlerta || '').toLowerCase() === 'novo_pedido'
+  );
+}
+
+function tocarAlertaNovoPedido() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const agora = ctx.currentTime;
+
+    [880, 1174.66].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, agora + idx * 0.14);
+      gain.gain.setValueAtTime(0.08, agora + idx * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.0001, agora + idx * 0.14 + 0.18);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(agora + idx * 0.14);
+      osc.stop(agora + idx * 0.14 + 0.19);
+    });
+  } catch {
+    // Ignora bloqueio de autoplay do navegador se não houve interação prévia
+  }
+}
+
+function obterTimestampNovoPedido(contato) {
+  const bruto =
+    contato?.novoPedidoEm ??
+    contato?.ultimaInteracaoEm ??
+    contato?.atualizadoEm ??
+    contato?.updatedAt;
+
+  if (!bruto) return obterTimestampContato(contato);
+  if (typeof bruto?.toMillis === 'function') return bruto.toMillis();
+  if (typeof bruto?.seconds === 'number') {
+    return bruto.seconds * 1000 + Math.floor((bruto.nanoseconds || 0) / 1e6);
+  }
+  if (bruto instanceof Date) return bruto.getTime();
+  if (typeof bruto === 'number') return bruto;
+
+  const parsed = new Date(bruto).getTime();
+  return Number.isNaN(parsed) ? obterTimestampContato(contato) : parsed;
+}
+
 export default function Contatos() {
   const { dadosUsuario, user } = useAuth();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [isImportPdfOpen, setIsImportPdfOpen] = useState(false);
+
   const ehAdmin = ['admin', 'administrador'].includes(
     String(dadosUsuario?.role || dadosUsuario?.cargo || dadosUsuario?.perfil || '')
       .trim()
@@ -274,21 +320,23 @@ export default function Contatos() {
   const [contatos, setContatos] = useState([]);
   const [loading, setLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isImportCsvOpen, setIsImportCsvOpen] = useState(false);
+  const [isImportPdfOpen, setIsImportPdfOpen] = useState(false);
   const [contatoParaEditar, setContatoParaEditar] = useState(null);
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const [idParaDeletar, setIdParaDeletar] = useState(null);
   const [busca, setBusca] = useState('');
   const [paginaAtual, setPaginaAtual] = useState(1);
+  const [itensPorPagina, setItensPorPagina] = useState(10);
   const [filtro, setFiltro] = useState(searchParams.get('tipo') || 'todos');
   const [assumindoId, setAssumindoId] = useState(null);
 
   const rowRefs = useRef(new Map());
+  const idsNovoPedidoConhecidosRef = useRef(null);
   const [leadDestacadoId, setLeadDestacadoId] = useState(null);
   const leadAlvoId = searchParams.get('leadId') || location.state?.leadId || null;
 
-  const [isImportCsvOpen, setIsImportCsvOpen] = useState(false);
-
-async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) {
+  async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) {
     let criados = 0;
     let atualizados = 0;
     let ignorados = 0;
@@ -404,6 +452,7 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
       );
     }
   }
+
   const setRowRef = useCallback((id, elemento) => {
     if (elemento) {
       rowRefs.current.set(id, elemento);
@@ -439,7 +488,7 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
 
   useEffect(() => {
     setPaginaAtual(1);
-  }, [filtro, busca]);
+  }, [itensPorPagina, filtro, busca]);
 
   useEffect(() => {
     if (!dadosUsuario?.empresaId) return;
@@ -449,6 +498,36 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
     });
     return () => unsubscribe();
   }, [dadosUsuario?.empresaId]);
+
+  useEffect(() => {
+    if (loading) return;
+
+    const idsAtivos = new Set(
+      contatos.filter((c) => clienteTemNovoPedido(c)).map((c) => c.id)
+    );
+
+    if (idsNovoPedidoConhecidosRef.current === null) {
+      idsNovoPedidoConhecidosRef.current = idsAtivos;
+      return;
+    }
+
+    let houveNovoAlerta = false;
+    for (const id of idsAtivos) {
+      if (!idsNovoPedidoConhecidosRef.current.has(id)) {
+        houveNovoAlerta = true;
+        break;
+      }
+    }
+
+    idsNovoPedidoConhecidosRef.current = idsAtivos;
+
+    if (houveNovoAlerta) {
+      tocarAlertaNovoPedido();
+      toast('Cliente solicitou novo produto/serviço!', {
+        icon: '🔔',
+      });
+    }
+  }, [contatos, loading]);
 
   const contadores = useMemo(() => {
     let clientes = 0;
@@ -475,10 +554,15 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
     return contatos
       .filter((c) => {
         const categoria = classificarContato(c);
+        const temNovoPedido = clienteTemNovoPedido(c);
 
         let passaNaAba = true;
-        if (filtro === 'leads') passaNaAba = categoria === 'lead';
-        if (filtro === 'clientes') passaNaAba = categoria === 'cliente';
+        if (filtro === 'leads') {
+          passaNaAba = categoria === 'lead';
+        }
+        if (filtro === 'clientes') {
+          passaNaAba = categoria === 'cliente';
+        }
 
         if (!passaNaAba) return false;
         if (!termo) return true;
@@ -501,13 +585,31 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
           etiqueta.toLowerCase().includes(termo) ||
           c.vendedorResponsavelNome?.toLowerCase().includes(termo) ||
           c.endereco?.toLowerCase().includes(termo) ||
-          c.observacoes?.toLowerCase().includes(termo)
+          c.observacoes?.toLowerCase().includes(termo) ||
+          (temNovoPedido &&
+            ('novo pedido'.includes(termo) ||
+              'recompra'.includes(termo) ||
+              'nova compra'.includes(termo)))
         );
       })
-      .sort((a, b) => obterTimestampContato(b) - obterTimestampContato(a));
+      .sort((a, b) => {
+        const aPrioridade = clienteTemNovoPedido(a) ? 1 : 0;
+        const bPrioridade = clienteTemNovoPedido(b) ? 1 : 0;
+        if (aPrioridade !== bPrioridade) return bPrioridade - aPrioridade;
+
+        if (aPrioridade === 1 && bPrioridade === 1) {
+          const tsPedidoA = obterTimestampNovoPedido(a);
+          const tsPedidoB = obterTimestampNovoPedido(b);
+          if (tsPedidoA !== tsPedidoB) return tsPedidoB - tsPedidoA;
+        }
+
+        const tsA = obterTimestampContato(a);
+        const tsB = obterTimestampContato(b);
+        return tsB - tsA;
+      });
   }, [contatos, filtro, busca]);
 
-  const totalPaginas = Math.max(1, Math.ceil(contatosFiltrados.length / ITENS_POR_PAGINA));
+  const totalPaginas = Math.max(1, Math.ceil(contatosFiltrados.length / itensPorPagina));
   const paginaSegura = Math.min(paginaAtual, totalPaginas);
 
   useEffect(() => {
@@ -516,7 +618,7 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
     const indiceNoFiltrado = contatosFiltrados.findIndex((c) => c.id === leadAlvoId);
     if (indiceNoFiltrado === -1) return;
 
-    const paginaDoLead = Math.floor(indiceNoFiltrado / ITENS_POR_PAGINA) + 1;
+    const paginaDoLead = Math.floor(indiceNoFiltrado / itensPorPagina) + 1;
     if (paginaDoLead !== paginaSegura) {
       setPaginaAtual(paginaDoLead);
       return;
@@ -541,7 +643,7 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
     }, 120);
 
     return () => clearTimeout(timer);
-  }, [leadAlvoId, loading, contatosFiltrados, paginaSegura, searchParams, setSearchParams]);
+  }, [leadAlvoId, loading, contatosFiltrados, itensPorPagina, paginaSegura, searchParams, setSearchParams]);
 
   useEffect(() => {
     if (!leadDestacadoId) return;
@@ -552,21 +654,20 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
   }, [leadDestacadoId]);
 
   const contatosPaginados = useMemo(() => {
-    const inicio = (paginaSegura - 1) * ITENS_POR_PAGINA;
-    return contatosFiltrados.slice(inicio, inicio + ITENS_POR_PAGINA);
-  }, [contatosFiltrados, paginaSegura]);
+    const inicio = (paginaSegura - 1) * itensPorPagina;
+    return contatosFiltrados.slice(inicio, inicio + itensPorPagina);
+  }, [contatosFiltrados, paginaSegura, itensPorPagina]);
 
   const indiceInicioExibido =
-    contatosFiltrados.length === 0 ? 0 : (paginaSegura - 1) * ITENS_POR_PAGINA + 1;
+    contatosFiltrados.length === 0 ? 0 : (paginaSegura - 1) * itensPorPagina + 1;
   const indiceFimExibido = Math.min(
-    paginaSegura * ITENS_POR_PAGINA,
+    paginaSegura * itensPorPagina,
     contatosFiltrados.length
   );
 
   function abrirModalCriar() {
     setContatoParaEditar(null);
     setIsModalOpen(true);
-    //console.log('clicou novo contato', isModalOpen);
   }
 
   function handleEditar(contato) {
@@ -619,7 +720,6 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
               <FileSpreadsheet size={16} /> Importar CSV
             </button>
 
-
             <button
               type="button"
               onClick={() => setIsImportPdfOpen(true)}
@@ -646,8 +746,8 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
             type="button"
             onClick={() => setFiltro('todos')}
             className={`flex-1 md:flex-none px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all inline-flex items-center justify-center gap-1.5 ${filtro === 'todos'
-              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
-              : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
+                : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
               }`}
           >
             <span>Todos</span>
@@ -658,8 +758,8 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
             type="button"
             onClick={() => setFiltro('leads')}
             className={`flex-1 md:flex-none px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all inline-flex items-center justify-center gap-1.5 ${filtro === 'leads'
-              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
-              : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
+                : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
               }`}
           >
             <span>Leads</span>
@@ -670,8 +770,8 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
             type="button"
             onClick={() => setFiltro('clientes')}
             className={`flex-1 md:flex-none px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all inline-flex items-center justify-center gap-1.5 ${filtro === 'clientes'
-              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
-              : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
+                : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
               }`}
           >
             <span>Clientes</span>
@@ -681,24 +781,24 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
 
         <div className="relative w-full md:w-80">
           <Search
-            className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500"
-            size={16}
+            className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500 pointer-events-none"
+            size={15}
           />
           <input
             type="text"
-            placeholder="Buscar por nome, CPF/CNPJ, canal..."
+            placeholder="Buscar por nome, CPF/CNPJ, canal, vendedor..."
             value={busca}
             onChange={(e) => setBusca(e.target.value)}
-            className="w-full pl-9 pr-9 py-2 text-sm bg-white dark:bg-[#0b192c] border border-slate-200/90 dark:border-slate-800 rounded-xl text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 shadow-2xs transition-all"
+            className="w-full h-9 pl-9 pr-8 text-xs sm:text-sm bg-white dark:bg-[#0b192c] border border-slate-200/90 dark:border-slate-800 rounded-xl text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 shadow-2xs transition-all"
           />
           {busca && (
             <button
               type="button"
               onClick={() => setBusca('')}
               aria-label="Limpar busca"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-md"
+              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-md transition-colors"
             >
-              <X size={14} />
+              <X size={13} />
             </button>
           )}
         </div>
@@ -739,33 +839,20 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
             <div className="hidden md:block overflow-x-auto flex-1">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="bg-slate-50/80 dark:bg-slate-900/65 border-b border-slate-200/80 dark:border-slate-800">
-                    <th className="px-5 py-3 text-[11px] font-bold tracking-wider !text-slate-500 dark:!text-slate-400 uppercase">
-                      Nome / Cargo
-                    </th>
-                    <th className="px-5 py-3 text-[11px] font-bold tracking-wider !text-slate-500 dark:!text-slate-400 uppercase">
-                      Empresa
-                    </th>
-                    <th className="px-5 py-3 text-[11px] font-bold tracking-wider !text-slate-500 dark:!text-slate-400 uppercase">
-                      E-mail
-                    </th>
-                    <th className="px-5 py-3 text-[11px] font-bold tracking-wider !text-slate-500 dark:!text-slate-400 uppercase">
-                      Telefone
-                    </th>
-                    <th className="px-5 py-3 text-[11px] font-bold tracking-wider !text-slate-500 dark:!text-slate-400 uppercase">
-                      Canal / Obs.
-                    </th>
-                    <th className="px-5 py-3 text-[11px] font-bold tracking-wider !text-slate-500 dark:!text-slate-400 uppercase">
-                      Status
-                    </th>
-                    <th className="px-5 py-3 text-[11px] font-bold tracking-wider !text-slate-500 dark:!text-slate-400 uppercase text-right">
-                      Ações
-                    </th>
+                  <tr className="bg-slate-50/80 dark:bg-slate-900/60 border-b border-slate-200/80 dark:border-slate-800 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <th className="py-3 px-4">NOME / CARGO</th>
+                    <th className="py-3 px-4">E-MAIL</th>
+                    <th className="py-3 px-4">TELEFONE</th>
+                    <th className="py-3 px-4">CANAL / OBS.</th>
+                    <th className="py-3 px-4">NOVO PEDIDO</th>
+                    <th className="py-3 px-4">STATUS</th>
+                    <th className="py-3 px-4 text-right">AÇÕES</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                   {contatosPaginados.map((contato) => {
                     const visual = obterVisualStatusContato(contato);
+                    const temNovoPedido = clienteTemNovoPedido(contato);
                     const statusAtual = String(contato.status || '').trim().toLowerCase();
                     const podeAssumir =
                       !visual.ehCliente &&
@@ -785,11 +872,13 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
                         key={contato.id}
                         ref={(el) => setRowRef(contato.id, el)}
                         className={`transition-all duration-500 ${leadDestacadoId === contato.id
-                          ? 'bg-emerald-50/90 dark:bg-emerald-500/15 ring-2 ring-inset ring-emerald-500'
-                          : 'hover:bg-emerald-50/35 dark:hover:bg-slate-800/40'
+                            ? 'bg-emerald-50/90 dark:bg-emerald-500/15 ring-2 ring-inset ring-emerald-500'
+                            : temNovoPedido
+                              ? 'bg-red-50/35 dark:bg-red-950/15 hover:bg-red-50/60 dark:hover:bg-red-950/25'
+                              : 'hover:bg-emerald-50/35 dark:hover:bg-slate-800/40'
                           } group`}
                       >
-                        <td className="px-5 py-3">
+                        <td className="px-4 py-3">
                           <div className="flex items-center gap-3">
                             <div className="w-8 h-8 rounded-full bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200/70 dark:border-emerald-500/25 text-emerald-700 dark:text-emerald-300 font-bold text-xs flex items-center justify-center shrink-0">
                               {contato.nome?.charAt(0).toUpperCase() || '?'}
@@ -802,7 +891,11 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
                                 {contato.cargo || 'Sem cargo'}
                                 {docExibicao ? ` • ${docExibicao}` : ''}
                               </p>
-
+                              {contato.empresa && (
+                                <p className="text-[11px] !text-slate-400 dark:!text-slate-500 truncate">
+                                  {contato.empresa}
+                                </p>
+                              )}
                               {ehAdmin && contato.vendedorResponsavelNome && (
                                 <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 truncate mt-0.5">
                                   Resp.: {contato.vendedorResponsavelNome}
@@ -812,27 +905,10 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
                           </div>
                         </td>
 
-                        <td className="px-5 py-3 text-sm !text-slate-600 dark:!text-slate-300 whitespace-nowrap">
-                          {contato.empresa ? (
-                            <div className="relative inline-flex items-center group/tooltip">
-                              <span className="cursor-default">{resumirEmpresa(contato.empresa, 14)}</span>
-                              <div
-                                role="tooltip"
-                                className="pointer-events-none opacity-0 group-hover/tooltip:opacity-100 transition-opacity duration-150 absolute bottom-full left-0 mb-2 z-30 w-max max-w-xs px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900 text-white dark:bg-slate-800 dark:text-slate-100 border border-slate-700/80 shadow-lg whitespace-normal break-words"
-                              >
-                                {contato.empresa}
-                                {contato.razaoSocial ? ` (${contato.razaoSocial})` : ''}
-                              </div>
-                            </div>
-                          ) : (
-                            '-'
-                          )}
-                        </td>
-
-                        <td className="px-5 py-3 text-sm !text-slate-600 dark:!text-slate-300 whitespace-nowrap">
+                        <td className="px-4 py-3 text-sm !text-slate-600 dark:!text-slate-300 whitespace-nowrap">
                           {contato.email ? (
                             <div className="relative inline-flex items-center group/tooltip">
-                              <span className="cursor-default">{resumirEmail(contato.email, 15)}</span>
+                              <span className="cursor-default">{resumirEmail(contato.email, 20)}</span>
                               <div
                                 role="tooltip"
                                 className="pointer-events-none opacity-0 group-hover/tooltip:opacity-100 transition-opacity duration-150 absolute bottom-full left-0 mb-2 z-30 w-max max-w-xs px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900 text-white dark:bg-slate-800 dark:text-slate-100 border border-slate-700/80 shadow-lg whitespace-nowrap"
@@ -845,7 +921,7 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
                           )}
                         </td>
 
-                        <td className="px-5 py-3 text-sm !text-slate-600 dark:!text-slate-300 tabular-nums">
+                        <td className="px-4 py-3 text-sm !text-slate-600 dark:!text-slate-300 tabular-nums">
                           {telefoneFormatado ? (
                             <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
                               <span>{telefoneFormatado}</span>
@@ -867,7 +943,7 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
                           )}
                         </td>
 
-                        <td className="px-5 py-3 text-sm !text-slate-600 dark:!text-slate-300">
+                        <td className="px-4 py-3 text-sm !text-slate-600 dark:!text-slate-300">
                           <div className="flex flex-col gap-1 items-start">
                             <span
                               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap ${classeEtiquetaCanal(etiqueta)}`}
@@ -892,7 +968,34 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
                           </div>
                         </td>
 
-                        <td className="px-5 py-3">
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          {temNovoPedido ? (
+                            <div className="inline-flex flex-col items-start gap-0.5">
+                              <span
+                                title={
+                                  contato.novoPedidoDescricao ||
+                                  'Cliente já cadastrado solicitou novo produto ou serviço'
+                                }
+                                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-red-50 text-red-700 border border-red-200 dark:bg-red-500/15 dark:text-red-300 dark:border-red-500/30"
+                              >
+                                <span className="relative flex h-2 w-2">
+                                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-75" />
+                                  <span className="relative inline-flex rounded-full h-2 w-2 bg-red-600 dark:bg-red-400" />
+                                </span>
+                                Novo Pedido
+                              </span>
+                              {contato.novoPedidoDescricao && (
+                                <span className="text-[11px] text-slate-500 dark:text-slate-400 max-w-[160px] truncate">
+                                  {contato.novoPedidoDescricao}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-xs text-slate-400 dark:text-slate-600">—</span>
+                          )}
+                        </td>
+
+                        <td className="px-4 py-3">
                           <span
                             className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${visual.classeStatus}`}
                           >
@@ -906,7 +1009,7 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
                           </span>
                         </td>
 
-                        <td className="px-5 py-3 text-right">
+                        <td className="px-4 py-3 text-right">
                           <div className="inline-flex items-center justify-end gap-1">
                             {podeAssumir && (
                               <button
@@ -951,6 +1054,7 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
             <div className="md:hidden flex flex-col divide-y divide-slate-100 dark:divide-slate-800/80">
               {contatosPaginados.map((contato) => {
                 const visual = obterVisualStatusContato(contato);
+                const temNovoPedido = clienteTemNovoPedido(contato);
                 const statusAtual = String(contato.status || '').trim().toLowerCase();
                 const podeAssumir =
                   !visual.ehCliente &&
@@ -966,8 +1070,10 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
                     key={contato.id}
                     ref={(el) => setRowRef(contato.id, el)}
                     className={`p-4 flex flex-col gap-2 transition-all duration-500 ${leadDestacadoId === contato.id
-                      ? 'bg-emerald-50/90 dark:bg-emerald-500/15 ring-2 ring-inset ring-emerald-500'
-                      : ''
+                        ? 'bg-emerald-50/90 dark:bg-emerald-500/15 ring-2 ring-inset ring-emerald-500'
+                        : temNovoPedido
+                          ? 'bg-red-50/35 dark:bg-red-950/15'
+                          : ''
                       }`}
                   >
                     <div className="flex justify-between items-start gap-2">
@@ -1006,6 +1112,15 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
                           )}
                           {visual.labelStatus}
                         </span>
+                        {temNovoPedido && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-red-50 text-red-700 border border-red-200 dark:bg-red-500/15 dark:text-red-300 dark:border-red-500/30">
+                            <span className="relative flex h-1.5 w-1.5">
+                              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-75" />
+                              <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-red-600" />
+                            </span>
+                            Novo Pedido
+                          </span>
+                        )}
                         <span
                           className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${classeEtiquetaCanal(etiqueta)}`}
                         >
@@ -1078,12 +1193,39 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
 
             {/* PAGINAÇÃO */}
             <div className="px-4 sm:px-5 py-3 bg-slate-50/70 dark:bg-slate-900/50 border-t border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3">
-              <p className="text-xs !text-slate-500 dark:!text-slate-400 tabular-nums">
-                Mostrando <span className="font-semibold text-slate-700 dark:text-slate-200">{indiceInicioExibido}</span>–
-                <span className="font-semibold text-slate-700 dark:text-slate-200">{indiceFimExibido}</span> de{' '}
-                <span className="font-semibold text-slate-700 dark:text-slate-200">{contatosFiltrados.length}</span>{' '}
-                contato{contatosFiltrados.length === 1 ? '' : 's'}
-              </p>
+              <div className="flex flex-wrap items-center gap-3">
+                <p className="text-xs !text-slate-500 dark:!text-slate-400 tabular-nums">
+                  Mostrando{' '}
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">
+                    {indiceInicioExibido}
+                  </span>
+                  –
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">
+                    {indiceFimExibido}
+                  </span>{' '}
+                  de{' '}
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">
+                    {contatosFiltrados.length}
+                  </span>{' '}
+                  contato{contatosFiltrados.length === 1 ? '' : 's'}
+                </p>
+
+                <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                  <label htmlFor="select-itens-pagina">Exibir:</label>
+                  <select
+                    id="select-itens-pagina"
+                    value={itensPorPagina}
+                    onChange={(e) => setItensPorPagina(Number(e.target.value))}
+                    className="h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0b192c] text-slate-800 dark:text-slate-200 font-semibold text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  >
+                    {OPCOES_ITENS_POR_PAGINA.map((qtd) => (
+                      <option key={qtd} value={qtd}>
+                        {qtd}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
 
               <div className="flex items-center gap-1.5">
                 <button
@@ -1102,8 +1244,8 @@ async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) 
                       type="button"
                       onClick={() => setPaginaAtual(numPag)}
                       className={`min-w-[30px] h-[30px] px-2 text-xs font-semibold rounded-lg border transition-colors tabular-nums ${numPag === paginaSegura
-                        ? 'bg-emerald-600 text-white border-emerald-600 dark:bg-emerald-500 dark:text-slate-950 dark:border-emerald-500'
-                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                          ? 'bg-emerald-600 text-white border-emerald-600 dark:bg-emerald-500 dark:text-slate-950 dark:border-emerald-500'
+                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
                         }`}
                     >
                       {numPag}
