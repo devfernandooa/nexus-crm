@@ -2,6 +2,8 @@ import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useSearchParams, useLocation } from 'react-router-dom';
 import ModalImportarContatosCsv from '@/features/negocios/ModalImportarContatosCsv';
 import { FileSpreadsheet } from 'lucide-react';
+import ModalImportarContatosPdf from '@/features/negocios/ModalImportarContatosPdf';
+import { FileText } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import {
   escutarContatos,
@@ -261,7 +263,7 @@ export default function Contatos() {
   const { dadosUsuario, user } = useAuth();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
-
+  const [isImportPdfOpen, setIsImportPdfOpen] = useState(false);
   const ehAdmin = ['admin', 'administrador'].includes(
     String(dadosUsuario?.role || dadosUsuario?.cargo || dadosUsuario?.perfil || '')
       .trim()
@@ -286,21 +288,41 @@ export default function Contatos() {
 
   const [isImportCsvOpen, setIsImportCsvOpen] = useState(false);
 
-  async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) {
+async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) {
     let criados = 0;
     let atualizados = 0;
     let ignorados = 0;
     let erros = 0;
+    const chavesJaProcessadas = new Set();
 
     for (const item of linhasSelecionadas) {
+      const payload = item.payload || {};
+      const chaveNome = String(payload.nome || '')
+        .trim()
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ');
+
+      const chaveUnica =
+        payload.telefone ||
+        payload.email?.trim().toLowerCase() ||
+        payload.documentoDigitos ||
+        (chaveNome ? `nome:${chaveNome}` : '');
+
+      if (chaveUnica && chavesJaProcessadas.has(chaveUnica)) {
+        ignorados += 1;
+        continue;
+      }
+
       if (item.contatoExistente) {
         if (modoDuplicado === 'ignorar') {
+          if (chaveUnica) chavesJaProcessadas.add(chaveUnica);
           ignorados += 1;
           continue;
         }
 
         const existente = item.contatoExistente;
-        const payload = item.payload;
 
         const jaEhCliente =
           String(existente.tipo || '').trim().toLowerCase() === 'cliente' ||
@@ -348,12 +370,20 @@ export default function Contatos() {
         };
 
         const resAtt = await atualizarContato(existente.id, dadosMerge);
-        if (resAtt?.sucesso) atualizados += 1;
-        else erros += 1;
+        if (resAtt?.sucesso) {
+          if (chaveUnica) chavesJaProcessadas.add(chaveUnica);
+          atualizados += 1;
+        } else {
+          erros += 1;
+        }
       } else {
-        const resAdd = await adicionarContato(item.payload, dadosUsuario.empresaId);
-        if (resAdd?.sucesso) criados += 1;
-        else erros += 1;
+        const resAdd = await adicionarContato(payload, dadosUsuario.empresaId);
+        if (resAdd?.sucesso) {
+          if (chaveUnica) chavesJaProcessadas.add(chaveUnica);
+          criados += 1;
+        } else {
+          erros += 1;
+        }
       }
     }
 
@@ -362,6 +392,7 @@ export default function Contatos() {
         `Importação concluída: ${criados} criado(s), ${atualizados} atualizado(s)${ignorados > 0 ? `, ${ignorados} ignorado(s)` : ''}.`
       );
       setIsImportCsvOpen(false);
+      setIsImportPdfOpen(false);
     } else if (erros > 0) {
       toast.error('Ocorreram erros ao importar os contatos.');
     } else {
@@ -373,7 +404,6 @@ export default function Contatos() {
       );
     }
   }
-
   const setRowRef = useCallback((id, elemento) => {
     if (elemento) {
       rowRefs.current.set(id, elemento);
@@ -587,6 +617,15 @@ export default function Contatos() {
               className="bg-white dark:bg-[#0b192c] hover:bg-slate-50 dark:hover:bg-slate-800/70 text-slate-700 dark:text-slate-200 border border-slate-200/90 dark:border-slate-700 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors w-full sm:w-auto justify-center shadow-2xs"
             >
               <FileSpreadsheet size={16} /> Importar CSV
+            </button>
+
+
+            <button
+              type="button"
+              onClick={() => setIsImportPdfOpen(true)}
+              className="bg-white dark:bg-[#0b192c] hover:bg-slate-50 dark:hover:bg-slate-800/70 text-slate-700 dark:text-slate-200 border border-slate-200/90 dark:border-slate-700 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors w-full sm:w-auto justify-center shadow-2xs"
+            >
+              <FileText size={16} /> Importar PDF
             </button>
 
             <button
@@ -1089,6 +1128,14 @@ export default function Contatos() {
       <ModalImportarContatosCsv
         isOpen={isImportCsvOpen}
         onClose={() => setIsImportCsvOpen(false)}
+        contatosExistentes={contatos}
+        empresaId={dadosUsuario?.empresaId}
+        uidAtual={uidAtual}
+        onImportarLote={handleImportarContatosCsv}
+      />
+      <ModalImportarContatosPdf
+        isOpen={isImportPdfOpen}
+        onClose={() => setIsImportPdfOpen(false)}
         contatosExistentes={contatos}
         empresaId={dadosUsuario?.empresaId}
         uidAtual={uidAtual}
