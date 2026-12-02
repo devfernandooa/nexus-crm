@@ -102,14 +102,14 @@ export async function adicionarNegocio(dados, empresaId) {
         ? Number(dados.valor)
         : Math.max(0, Number((valorBruto - valorDesconto).toFixed(2)));
 
-    const tipoNegocio =
-      dados.tipoNegocio || (dados.contatoExistente ? 'recompra' : 'primeiro_negocio');
-
+    const tipoNegocio = dados.tipoNegocio || (dados.contatoExistente ? 'recompra' : 'primeiro_negocio');
+    const ordemInicial = typeof dados.ordem === 'number' && !Number.isNaN(dados.ordem) ? dados.ordem : Date.now();
     const ref = collection(db, 'negocios');
     const docRef = await addDoc(ref, {
       ...dados,
       empresaId,
       tipoNegocio,
+      ordem: ordemInicial,
       pedidos: pedidosFormatados,
       formaPagamento,
       valorBruto,
@@ -120,7 +120,6 @@ export async function adicionarNegocio(dados, empresaId) {
       dataCriacao: serverTimestamp(),
       atualizadoEm: serverTimestamp(),
     });
-
     if (ehEtapaGanha(dados.status) && dados.contatoId) {
       await promoverContatoParaCliente(dados.contatoId, pedidosFormatados, valorFinal);
     }

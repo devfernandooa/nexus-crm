@@ -608,7 +608,9 @@ export default function Negocios() {
             <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-emerald-600 dark:border-emerald-400" />
           </div>
         ) : viewMode === 'kanban' ? (
-          <DragDropContext onDragEnd={isLeitor ? () => {} : handleDragEnd}>
+          <DragDropContext
+            onDragEnd={isLeitor || filtroProduto !== 'todos' ? () => { } : handleDragEnd}
+          >
             <div className="flex flex-col md:flex-row w-full min-h-full items-stretch">
               {colunasFiltradas.map((coluna, index) => (
                 <KanbanColumn
