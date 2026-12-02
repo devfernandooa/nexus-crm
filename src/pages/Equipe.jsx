@@ -10,6 +10,8 @@ import {
     cancelarConvite,
     atualizarDadosMembro,
     alternarStatusMembro,
+    buscarNegociosPorResponsavel,
+    redistribuirNegociosResponsavel,
     removerMembroEquipe,
     escutarSolicitacoesDesbloqueio,
     aprovarSolicitacaoDesbloqueio,
@@ -40,6 +42,7 @@ import {
     UserCheck,
     UserX,
     ShieldAlert,
+    ArrowRightLeft,
 } from 'lucide-react';
 
 function formatarRole(role) {
@@ -60,6 +63,7 @@ export default function Equipe() {
     const [alternandoId, setAlternandoId] = useState(null);
     const [reenviandoId, setReenviandoId] = useState(null);
     const [processandoSolicitacaoId, setProcessandoSolicitacaoId] = useState(null);
+    const [verificandoVinculosId, setVerificandoVinculosId] = useState(null);
 
     // Nome da Equipe
     const [nomeEquipe, setNomeEquipe] = useState('');
@@ -95,6 +99,16 @@ export default function Equipe() {
         role: 'vendedor',
     });
     const [salvandoEdicao, setSalvandoEdicao] = useState(false);
+
+    // Modal Redistribuição Obrigatória antes de Remover
+    const [redistribuicaoModal, setRedistribuicaoModal] = useState({
+        aberto: false,
+        membroOrigem: null,
+        negocios: [],
+        novoResponsavelId: '',
+        removerAposRedistribuir: true,
+        salvando: false,
+    });
 
     // Modal Confirmação (Membro ou Convite)
     const [confirmacao, setConfirmacao] = useState({
@@ -179,6 +193,16 @@ export default function Equipe() {
         () => membros.filter((m) => String(m.role || '').toLowerCase() === 'admin').length,
         [membros]
     );
+
+    const candidatosRedistribuicao = useMemo(() => {
+        const origemId = redistribuicaoModal.membroOrigem?.id;
+        return membros.filter(
+            (m) =>
+                m.id !== origemId &&
+                m.ativo !== false &&
+                ['admin', 'vendedor'].includes(String(m.role || '').toLowerCase())
+        );
+    }, [membros, redistribuicaoModal.membroOrigem]);
 
     async function handleSalvarNomeEquipe(e) {
         e?.preventDefault?.();
@@ -343,9 +367,37 @@ export default function Equipe() {
         setSalvandoEdicao(false);
     }
 
-    function solicitarRemoverMembro(membro) {
+    async function solicitarRemoverMembro(membro) {
         if (membro.id === dadosUsuario?.uid) {
             toast.error('Você não pode remover a sua própria conta da equipe.');
+            return;
+        }
+
+        setVerificandoVinculosId(membro.id);
+        const consulta = await buscarNegociosPorResponsavel(dadosUsuario?.empresaId, membro.id);
+        setVerificandoVinculosId(null);
+
+        if (!consulta.sucesso) {
+            toast.error(consulta.erro || 'Erro ao verificar negócios vinculados ao membro.');
+            return;
+        }
+
+        if (consulta.negocios.length > 0) {
+            const primeiroCandidato = membros.find(
+                (m) =>
+                    m.id !== membro.id &&
+                    m.ativo !== false &&
+                    ['admin', 'vendedor'].includes(String(m.role || '').toLowerCase())
+            );
+
+            setRedistribuicaoModal({
+                aberto: true,
+                membroOrigem: membro,
+                negocios: consulta.negocios,
+                novoResponsavelId: primeiroCandidato?.id || '',
+                removerAposRedistribuir: true,
+                salvando: false,
+            });
             return;
         }
 
@@ -359,15 +411,63 @@ export default function Equipe() {
         });
     }
 
+    async function handleConfirmarRedistribuicao(e) {
+        e.preventDefault();
+        const origem = redistribuicaoModal.membroOrigem;
+        if (!origem?.id || !dadosUsuario?.empresaId) return;
+
+        const destino = membros.find((m) => m.id === redistribuicaoModal.novoResponsavelId);
+        if (!destino) {
+            toast.error('Selecione um membro ativo para receber os negócios.');
+            return;
+        }
+
+        setRedistribuicaoModal((prev) => ({ ...prev, salvando: true }));
+
+        const resDist = await redistribuirNegociosResponsavel(
+            dadosUsuario.empresaId,
+            origem.id,
+            destino
+        );
+
+        if (!resDist.sucesso) {
+            toast.error(resDist.erro || 'Erro ao redistribuir negócios.');
+            setRedistribuicaoModal((prev) => ({ ...prev, salvando: false }));
+            return;
+        }
+
+        toast.success(
+            `${resDist.quantidade} negócio(s) transferido(s) para ${destino.nome || destino.email}!`
+        );
+
+        if (redistribuicaoModal.removerAposRedistribuir) {
+            const resRem = await removerMembroEquipe(origem.id, dadosUsuario.empresaId);
+            if (resRem.sucesso) {
+                toast.success('Membro removido da equipe após a redistribuição!');
+            } else {
+                toast.error(resRem.erro || 'Negócios redistribuídos, mas não foi possível remover.');
+            }
+        }
+
+        setRedistribuicaoModal({
+            aberto: false,
+            membroOrigem: null,
+            negocios: [],
+            novoResponsavelId: '',
+            removerAposRedistribuir: true,
+            salvando: false,
+        });
+    }
+
     async function handleConfirmarAcao() {
         if (!confirmacao.id || !confirmacao.tipo) return;
 
         if (confirmacao.tipo === 'membro') {
-            const resultado = await removerMembroEquipe(confirmacao.id);
+            const resultado = await removerMembroEquipe(confirmacao.id, dadosUsuario?.empresaId);
             if (resultado.sucesso) {
                 toast.success('Membro removido da equipe!');
             } else {
-                toast.error('Erro ao remover membro.');
+                toast.error(resultado.erro || 'Erro ao remover membro.');
             }
         } else if (confirmacao.tipo === 'convite') {
             const resultado = await cancelarConvite(confirmacao.id);
@@ -687,8 +787,9 @@ export default function Equipe() {
                                                 </button>
                                                 <button
                                                     type="button"
+                                                    disabled={verificandoVinculosId === membro.id}
                                                     onClick={() => solicitarRemoverMembro(membro)}
-                                                    className="p-1.5 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded-lg hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors"
+                                                    className="p-1.5 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded-lg hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors disabled:opacity-50"
                                                     title="Remover membro"
                                                 >
                                                     <Trash2 size={14} />
@@ -1030,6 +1131,108 @@ export default function Equipe() {
                             className="px-4 py-2 text-xs sm:text-sm bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 rounded-lg font-semibold disabled:opacity-60 transition-colors"
                         >
                             {salvandoEdicao ? 'Salvando...' : 'Salvar Alterações'}
+                        </button>
+                    </div>
+                </form>
+            </Modal>
+
+            {/* Modal: Redistribuição Obrigatória de Negócios */}
+            <Modal
+                isOpen={redistribuicaoModal.aberto}
+                onClose={() =>
+                    !redistribuicaoModal.salvando &&
+                    setRedistribuicaoModal((prev) => ({ ...prev, aberto: false }))
+                }
+                title="Redistribuir Negócios Antes de Remover"
+                icon={<ArrowRightLeft size={18} />}
+            >
+                <form onSubmit={handleConfirmarRedistribuicao} className="space-y-4">
+                    <div className="rounded-lg border border-amber-200 dark:border-amber-500/30 bg-amber-50/80 dark:bg-amber-500/10 p-3 text-xs sm:text-sm text-amber-950 dark:text-amber-200">
+                        <strong>{redistribuicaoModal.membroOrigem?.nome || redistribuicaoModal.membroOrigem?.email}</strong> possui{' '}
+                        <strong>{redistribuicaoModal.negocios.length}</strong> negócio(s) vinculado(s).
+                        Para não deixar negócios órfãos, transfira esses cards para outro membro ativo antes da remoção.
+                    </div>
+
+                    <div>
+                        <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                            Novo Responsável pelos Negócios *
+                        </label>
+                        <select
+                            value={redistribuicaoModal.novoResponsavelId}
+                            onChange={(e) =>
+                                setRedistribuicaoModal((prev) => ({
+                                    ...prev,
+                                    novoResponsavelId: e.target.value,
+                                }))
+                            }
+                            className={inputClass}
+                            required
+                        >
+                            <option value="">Selecione um membro ativo...</option>
+                            {candidatosRedistribuicao.map((cand) => (
+                                <option key={cand.id} value={cand.id}>
+                                    {cand.nome || cand.email} ({formatarRole(cand.role)})
+                                </option>
+                            ))}
+                        </select>
+                        {candidatosRedistribuicao.length === 0 && (
+                            <p className="text-xs text-red-600 dark:text-red-400 mt-1">
+                                Não há outro membro ativo disponível na equipe para receber os negócios.
+                            </p>
+                        )}
+                    </div>
+
+                    <div className="max-h-32 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                        {redistribuicaoModal.negocios.map((neg) => (
+                            <div key={neg.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                                <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                                    {neg.titulo || 'Negócio sem título'}
+                                </span>
+                                <span className="text-[11px] text-slate-500 shrink-0 uppercase">
+                                    {neg.status || 'Aberto'}
+                                </span>
+                            </div>
+                        ))}
+                    </div>
+
+                    <label className="inline-flex items-center gap-2 text-xs sm:text-sm text-slate-700 dark:text-slate-300 cursor-pointer">
+                        <input
+                            type="checkbox"
+                            checked={redistribuicaoModal.removerAposRedistribuir}
+                            onChange={(e) =>
+                                setRedistribuicaoModal((prev) => ({
+                                    ...prev,
+                                    removerAposRedistribuir: e.target.checked,
+                                }))
+                            }
+                            className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        />
+                        <span>Remover o membro automaticamente após redistribuir os negócios</span>
+                    </label>
+
+                    <div className="flex justify-end gap-2.5 pt-2">
+                        <button
+                            type="button"
+                            disabled={redistribuicaoModal.salvando}
+                            onClick={() =>
+                                setRedistribuicaoModal((prev) => ({ ...prev, aberto: false }))
+                            }
+                            className="px-4 py-2 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
+                        >
+                            Cancelar
+                        </button>
+                        <button
+                            type="submit"
+                            disabled={
+                                redistribuicaoModal.salvando ||
+                                !redistribuicaoModal.novoResponsavelId ||
+                                candidatosRedistribuicao.length === 0
+                            }
+                            className="px-4 py-2 text-xs sm:text-sm bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 rounded-lg font-semibold disabled:opacity-60 transition-colors"
+                        >
+                            {redistribuicaoModal.salvando
+                                ? 'Redistribuindo...'
+                                : 'Redistribuir e Confirmar'}
                         </button>
                     </div>
                 </form>
