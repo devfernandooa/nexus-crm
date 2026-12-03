@@ -1,3 +1,16 @@
+/**
+ * @fileoverview Página principal de gestão de Contatos (Leads e Clientes) do Nexus Hub.
+ *
+ * Responsabilidades principais:
+ * - Listar, filtrar (Todos, Leads, Clientes) e paginar os contatos da empresa em tempo real.
+ * - Destacar visualmente leads novos (`Novo Lead`) e clientes com solicitações de recompra
+ *   (`Novo Pedido`), emitindo alerta sonoro e toast quando surge nova demanda.
+ * - Permitir criação, edição, exclusão, assunção de atendimento e importação em lote via CSV ou PDF,
+ *   preservando o status/perfil de cliente em contatos já convertidos.
+ *
+ * @module pages/Contatos
+ */
+
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useSearchParams, useLocation } from 'react-router-dom';
 import ModalImportarContatosCsv from '@/features/negocios/ModalImportarContatosCsv';
@@ -34,12 +47,28 @@ import {
 } from 'lucide-react';
 import { FaWhatsapp } from 'react-icons/fa';
 
+/**
+ * Opções disponíveis para quantidade de registros por página na tabela.
+ * @type {number[]}
+ */
 const OPCOES_ITENS_POR_PAGINA = [10, 25, 50, 100];
 
+/**
+ * Remove todos os caracteres não numéricos de uma string.
+ *
+ * @param {string} [valor=''] - Texto contendo dígitos e máscaras.
+ * @returns {string} Sequência contendo apenas dígitos.
+ */
 function somenteDigitos(valor = '') {
   return String(valor || '').replace(/\D/g, '');
 }
 
+/**
+ * Aplica máscara padrão de CPF (`000.000.000-00`).
+ *
+ * @param {string} [valor=''] - CPF bruto ou parcialmente formatado.
+ * @returns {string} CPF formatado.
+ */
 function formatarCpf(valor = '') {
   const d = somenteDigitos(valor).slice(0, 11);
   return d
@@ -48,6 +77,12 @@ function formatarCpf(valor = '') {
     .replace(/(\d{3})(\d{1,2})$/, '$1-$2');
 }
 
+/**
+ * Aplica máscara padrão de CNPJ (`00.000.000/0000-00`).
+ *
+ * @param {string} [valor=''] - CNPJ bruto ou parcialmente formatado.
+ * @returns {string} CNPJ formatado.
+ */
 function formatarCnpj(valor = '') {
   const d = somenteDigitos(valor).slice(0, 14);
   return d
@@ -57,10 +92,23 @@ function formatarCnpj(valor = '') {
     .replace(/(\d{4})(\d{1,2})$/, '$1-$2');
 }
 
+/**
+ * Formata CPF ou CNPJ de acordo com o tipo de pessoa (`PF` ou `PJ`).
+ *
+ * @param {string} [valor=''] - Documento numérico ou mascarado.
+ * @param {'PF'|'PJ'} [tipoPessoa='PF'] - Tipo de cadastro fiscal.
+ * @returns {string} Documento formatado.
+ */
 function formatarDocumentoPorTipo(valor = '', tipoPessoa = 'PF') {
   return tipoPessoa === 'PJ' ? formatarCnpj(valor) : formatarCpf(valor);
 }
 
+/**
+ * Formata números de telefone brasileiros (10 ou 11 dígitos) removendo DDI `55` quando presente.
+ *
+ * @param {string} telefone - Número bruto ou com DDI.
+ * @returns {string} Telefone no formato `(DD) 99999-9999` ou `(DD) 9999-9999`.
+ */
 function formatarTelefoneExibicao(telefone) {
   let limpo = somenteDigitos(telefone);
   if ((limpo.length === 12 || limpo.length === 13) && limpo.startsWith('55')) {
@@ -78,6 +126,12 @@ function formatarTelefoneExibicao(telefone) {
   return limpo;
 }
 
+/**
+ * Infere a etiqueta do canal de origem do contato (`WhatsApp`, `Instagram`, `Telegram` ou `Outro`).
+ *
+ * @param {Object} [dados={}] - Documento do contato.
+ * @returns {'WhatsApp'|'Instagram'|'Telegram'|'Outro'} Rótulo normalizado do canal.
+ */
 function detectarEtiquetaMeioContato(dados = {}) {
   const meioExplicito = String(dados.meioContato || dados.canal || dados.origem || '')
     .trim()
@@ -111,6 +165,12 @@ function detectarEtiquetaMeioContato(dados = {}) {
   return 'Outro';
 }
 
+/**
+ * Retorna as classes Tailwind correspondentes à badge do canal de contato.
+ *
+ * @param {string} etiqueta - Nome do canal (`WhatsApp`, `Instagram`, `Telegram`, `Outro`).
+ * @returns {string} Classes CSS.
+ */
 function classeEtiquetaCanal(etiqueta) {
   switch (etiqueta) {
     case 'WhatsApp':
@@ -124,12 +184,25 @@ function classeEtiquetaCanal(etiqueta) {
   }
 }
 
+/**
+ * Remove prefixos automáticos de origem WhatsApp das observações para exibição limpa.
+ *
+ * @param {string} observacoes - Texto bruto das observações.
+ * @returns {string}
+ */
 function limparObservacoes(observacoes) {
   return String(observacoes || '')
     .replace(/^Interesse via WhatsApp:\s*/i, '')
     .trim();
 }
 
+/**
+ * Trunca o texto de observações para caber na célula da tabela com tooltip completo.
+ *
+ * @param {string} observacoes - Texto das observações.
+ * @param {number} [limite=22] - Quantidade máxima de caracteres antes de truncar.
+ * @returns {string}
+ */
 function resumirObservacoes(observacoes, limite = 22) {
   const texto = limparObservacoes(observacoes);
   if (!texto) return '-';
@@ -137,6 +210,13 @@ function resumirObservacoes(observacoes, limite = 22) {
   return `${texto.slice(0, limite).trimEnd()}...`;
 }
 
+/**
+ * Resume endereços de e-mail exibindo a parte local truncada na tabela.
+ *
+ * @param {string} email - Endereço de e-mail completo.
+ * @param {number} [limite=20] - Limite de caracteres.
+ * @returns {string}
+ */
 function resumirEmail(email, limite = 20) {
   const texto = String(email || '').trim();
   if (!texto) return '-';
@@ -145,6 +225,13 @@ function resumirEmail(email, limite = 20) {
   return `${parteLocal.slice(0, limite).trimEnd()}...`;
 }
 
+/**
+ * Gera link `https://wa.me/...` com mensagem inicial personalizada para o contato.
+ *
+ * @param {string} telefone - Telefone do contato.
+ * @param {string} nome - Nome do contato para saudação.
+ * @returns {string|null} URL válida do WhatsApp ou `null` se o número for inválido.
+ */
 function gerarLinkWhatsApp(telefone, nome) {
   const limpo = normalizarTelefoneSemDDI(telefone);
   if (!limpo || limpo.length < 10) return null;
@@ -153,6 +240,12 @@ function gerarLinkWhatsApp(telefone, nome) {
   return `https://wa.me/${numeroComDdi}?text=${texto}`;
 }
 
+/**
+ * Classifica o registro entre `'cliente'` e `'lead'` avaliando múltiplos campos legados e atuais.
+ *
+ * @param {Object} contato - Documento do contato.
+ * @returns {'cliente'|'lead'}
+ */
 function classificarContato(contato) {
   const candidatos = [
     contato?.tipo,
@@ -177,6 +270,12 @@ function classificarContato(contato) {
   return ehCliente ? 'cliente' : 'lead';
 }
 
+/**
+ * Extrai o timestamp em milissegundos de criação do contato para ordenação cronológica.
+ *
+ * @param {Object} contato - Documento do contato.
+ * @returns {number} Timestamp em milissegundos.
+ */
 function obterTimestampContato(contato) {
   const bruto =
     contato?.criadoEm ??
@@ -200,6 +299,12 @@ function obterTimestampContato(contato) {
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
+/**
+ * Resolve metadados visuais (rótulo, classes e flags) para a badge de status do contato.
+ *
+ * @param {Object} contato - Documento do contato.
+ * @returns {{ehCliente: boolean, ehNovoLead: boolean, labelStatus: string, classeStatus: string}}
+ */
 function obterVisualStatusContato(contato) {
   const categoria = classificarContato(contato);
   const status = String(contato?.status || '').trim().toLowerCase();
@@ -252,17 +357,29 @@ function obterVisualStatusContato(contato) {
   };
 }
 
+/**
+ * Indica se um contato classificado como cliente possui sinalização pendente de novo pedido/recompra.
+ *
+ * @param {Object} [contato={}] - Documento do contato.
+ * @returns {boolean}
+ */
 function clienteTemNovoPedido(contato = {}) {
   if (classificarContato(contato) !== 'cliente') return false;
 
   return Boolean(
     contato.novoPedidoCliente ||
-    contato.recompraPendente ||
-    contato.solicitouNovaCompra ||
-    String(contato.flagAlerta || '').toLowerCase() === 'novo_pedido' ||
-    contato.novoPedidoEm
+      contato.recompraPendente ||
+      contato.solicitouNovaCompra ||
+      String(contato.flagAlerta || '').toLowerCase() === 'novo_pedido' ||
+      contato.novoPedidoEm
   );
 }
+
+/**
+ * Emite um alerta sonoro curto via Web Audio API quando chega um novo pedido de cliente.
+ *
+ * @returns {void}
+ */
 function tocarAlertaNovoPedido() {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -287,6 +404,12 @@ function tocarAlertaNovoPedido() {
   }
 }
 
+/**
+ * Obtém o timestamp em milissegundos da última sinalização de novo pedido para ordenação prioritária.
+ *
+ * @param {Object} contato - Documento do contato.
+ * @returns {number} Timestamp em milissegundos.
+ */
 function obterTimestampNovoPedido(contato) {
   const bruto =
     contato?.novoPedidoEm ??
@@ -306,6 +429,11 @@ function obterTimestampNovoPedido(contato) {
   return Number.isNaN(parsed) ? obterTimestampContato(contato) : parsed;
 }
 
+/**
+ * Componente principal da página de Contatos (Leads e Clientes).
+ *
+ * @returns {JSX.Element}
+ */
 export default function Contatos() {
   const { dadosUsuario, user } = useAuth();
   const location = useLocation();
@@ -337,6 +465,15 @@ export default function Contatos() {
   const [leadDestacadoId, setLeadDestacadoId] = useState(null);
   const leadAlvoId = searchParams.get('leadId') || location.state?.leadId || null;
 
+  /**
+   * Processa a importação em lote de contatos (via CSV ou PDF), deduplicando por telefone,
+   * e-mail, documento ou nome e preservando o status `Cliente` em registros já convertidos.
+   *
+   * @async
+   * @param {Array<Object>} linhasSelecionadas - Itens validados para importação.
+   * @param {{modoDuplicado: 'atualizar'|'ignorar'}} opcoes - Estratégia para registros existentes.
+   * @returns {Promise<void>}
+   */
   async function handleImportarContatosCsv(linhasSelecionadas, { modoDuplicado }) {
     let criados = 0;
     let atualizados = 0;
@@ -438,7 +575,9 @@ export default function Contatos() {
 
     if (criados > 0 || atualizados > 0) {
       toast.success(
-        `Importação concluída: ${criados} criado(s), ${atualizados} atualizado(s)${ignorados > 0 ? `, ${ignorados} ignorado(s)` : ''}.`
+        `Importação concluída: ${criados} criado(s), ${atualizados} atualizado(s)${
+          ignorados > 0 ? `, ${ignorados} ignorado(s)` : ''
+        }.`
       );
       setIsImportCsvOpen(false);
       setIsImportPdfOpen(false);
@@ -454,6 +593,9 @@ export default function Contatos() {
     }
   }
 
+  /**
+   * Armazena a referência DOM de cada linha/card de contato para scroll automático.
+   */
   const setRowRef = useCallback((id, elemento) => {
     if (elemento) {
       rowRefs.current.set(id, elemento);
@@ -462,6 +604,13 @@ export default function Contatos() {
     }
   }, []);
 
+  /**
+   * Atribui o atendimento de um lead ao usuário autenticado.
+   *
+   * @async
+   * @param {Object} contato - Lead a ser assumido.
+   * @returns {Promise<void>}
+   */
   async function handleAssumirAtendimento(contato) {
     if (!contato?.id || assumindoId) return;
     setAssumindoId(contato.id);
@@ -500,6 +649,7 @@ export default function Contatos() {
     return () => unsubscribe();
   }, [dadosUsuario?.empresaId]);
 
+  // Monitora novos pedidos de clientes em tempo real e dispara alerta sonoro/visual
   useEffect(() => {
     if (loading) return;
 
@@ -530,6 +680,9 @@ export default function Contatos() {
     }
   }, [contatos, loading]);
 
+  /**
+   * Contadores totais por categoria para exibição nas abas de filtro.
+   */
   const contadores = useMemo(() => {
     let clientes = 0;
     let leads = 0;
@@ -549,6 +702,9 @@ export default function Contatos() {
     };
   }, [contatos]);
 
+  /**
+   * Filtra e ordena os contatos priorizando clientes com `Novo Pedido` no topo.
+   */
   const contatosFiltrados = useMemo(() => {
     const termo = busca.trim().toLowerCase();
 
@@ -613,6 +769,7 @@ export default function Contatos() {
   const totalPaginas = Math.max(1, Math.ceil(contatosFiltrados.length / itensPorPagina));
   const paginaSegura = Math.min(paginaAtual, totalPaginas);
 
+  // Navega automaticamente até a página e linha do lead quando aberto via notificação/rota
   useEffect(() => {
     if (!leadAlvoId || loading) return;
 
@@ -644,7 +801,15 @@ export default function Contatos() {
     }, 120);
 
     return () => clearTimeout(timer);
-  }, [leadAlvoId, loading, contatosFiltrados, itensPorPagina, paginaSegura, searchParams, setSearchParams]);
+  }, [
+    leadAlvoId,
+    loading,
+    contatosFiltrados,
+    itensPorPagina,
+    paginaSegura,
+    searchParams,
+    setSearchParams,
+  ]);
 
   useEffect(() => {
     if (!leadDestacadoId) return;
@@ -666,21 +831,40 @@ export default function Contatos() {
     contatosFiltrados.length
   );
 
+  /**
+   * Abre o modal de formulário em branco para cadastrar um novo contato.
+   */
   function abrirModalCriar() {
     setContatoParaEditar(null);
     setIsModalOpen(true);
   }
 
+  /**
+   * Abre o modal de formulário preenchido para editar um contato existente.
+   *
+   * @param {Object} contato - Documento do contato.
+   */
   function handleEditar(contato) {
     setContatoParaEditar(contato);
     setIsModalOpen(true);
   }
 
+  /**
+   * Abre a confirmação de exclusão para o ID selecionado.
+   *
+   * @param {string} id - ID do documento em `contatos`.
+   */
   function handleDeletar(id) {
     setIdParaDeletar(id);
     setIsConfirmOpen(true);
   }
 
+  /**
+   * Executa a exclusão confirmada do contato no Firestore.
+   *
+   * @async
+   * @returns {Promise<void>}
+   */
   async function confirmarDelecao() {
     const resultado = await deletarContato(idParaDeletar);
     if (resultado.sucesso) {
@@ -691,6 +875,14 @@ export default function Contatos() {
     }
   }
 
+  /**
+   * Salva a criação ou atualização do contato via `contatoService`.
+   *
+   * @async
+   * @param {Object} dados - Payload do formulário.
+   * @param {boolean} ehEdicao - Indica se é atualização de registro existente.
+   * @returns {Promise<void>}
+   */
   async function handleSalvarContato(dados, ehEdicao) {
     const resultado = ehEdicao
       ? await atualizarContato(contatoParaEditar.id, dados)
@@ -746,10 +938,11 @@ export default function Contatos() {
           <button
             type="button"
             onClick={() => setFiltro('todos')}
-            className={`flex-1 md:flex-none px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all inline-flex items-center justify-center gap-1.5 ${filtro === 'todos'
-              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
-              : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
-              }`}
+            className={`flex-1 md:flex-none px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all inline-flex items-center justify-center gap-1.5 ${
+              filtro === 'todos'
+                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
+                : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
+            }`}
           >
             <span>Todos</span>
             <span className="text-[11px] opacity-75 tabular-nums">({contadores.todos})</span>
@@ -758,10 +951,11 @@ export default function Contatos() {
           <button
             type="button"
             onClick={() => setFiltro('leads')}
-            className={`flex-1 md:flex-none px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all inline-flex items-center justify-center gap-1.5 ${filtro === 'leads'
-              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
-              : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
-              }`}
+            className={`flex-1 md:flex-none px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all inline-flex items-center justify-center gap-1.5 ${
+              filtro === 'leads'
+                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
+                : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
+            }`}
           >
             <span>Leads</span>
             <span className="text-[11px] opacity-75 tabular-nums">({contadores.leads})</span>
@@ -770,10 +964,11 @@ export default function Contatos() {
           <button
             type="button"
             onClick={() => setFiltro('clientes')}
-            className={`flex-1 md:flex-none px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all inline-flex items-center justify-center gap-1.5 ${filtro === 'clientes'
-              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
-              : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
-              }`}
+            className={`flex-1 md:flex-none px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all inline-flex items-center justify-center gap-1.5 ${
+              filtro === 'clientes'
+                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
+                : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
+            }`}
           >
             <span>Clientes</span>
             <span className="text-[11px] opacity-75 tabular-nums">({contadores.clientes})</span>
@@ -872,12 +1067,13 @@ export default function Contatos() {
                       <tr
                         key={contato.id}
                         ref={(el) => setRowRef(contato.id, el)}
-                        className={`transition-all duration-500 ${leadDestacadoId === contato.id
-                          ? 'bg-emerald-50/90 dark:bg-emerald-500/15 ring-2 ring-inset ring-emerald-500'
-                          : temNovoPedido
-                            ? 'bg-red-50/35 dark:bg-red-950/15 hover:bg-red-50/60 dark:hover:bg-red-950/25'
-                            : 'hover:bg-emerald-50/35 dark:hover:bg-slate-800/40'
-                          } group`}
+                        className={`transition-all duration-500 ${
+                          leadDestacadoId === contato.id
+                            ? 'bg-emerald-50/90 dark:bg-emerald-500/15 ring-2 ring-inset ring-emerald-500'
+                            : temNovoPedido
+                              ? 'bg-red-50/35 dark:bg-red-950/15 hover:bg-red-50/60 dark:hover:bg-red-950/25'
+                              : 'hover:bg-emerald-50/35 dark:hover:bg-slate-800/40'
+                        } group`}
                       >
                         <td className="px-4 py-3">
                           <div className="flex items-center gap-3">
@@ -947,7 +1143,9 @@ export default function Contatos() {
                         <td className="px-4 py-3 text-sm !text-slate-600 dark:!text-slate-300">
                           <div className="flex flex-col gap-1 items-start">
                             <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap ${classeEtiquetaCanal(etiqueta)}`}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap ${classeEtiquetaCanal(
+                                etiqueta
+                              )}`}
                             >
                               <Tag size={10} />
                               {etiqueta}
@@ -1070,12 +1268,13 @@ export default function Contatos() {
                   <div
                     key={contato.id}
                     ref={(el) => setRowRef(contato.id, el)}
-                    className={`p-4 flex flex-col gap-2 transition-all duration-500 ${leadDestacadoId === contato.id
-                      ? 'bg-emerald-50/90 dark:bg-emerald-500/15 ring-2 ring-inset ring-emerald-500'
-                      : temNovoPedido
-                        ? 'bg-red-50/35 dark:bg-red-950/15'
-                        : ''
-                      }`}
+                    className={`p-4 flex flex-col gap-2 transition-all duration-500 ${
+                      leadDestacadoId === contato.id
+                        ? 'bg-emerald-50/90 dark:bg-emerald-500/15 ring-2 ring-inset ring-emerald-500'
+                        : temNovoPedido
+                          ? 'bg-red-50/35 dark:bg-red-950/15'
+                          : ''
+                    }`}
                   >
                     <div className="flex justify-between items-start gap-2">
                       <div className="flex items-center gap-2.5 min-w-0">
@@ -1123,7 +1322,9 @@ export default function Contatos() {
                           </span>
                         )}
                         <span
-                          className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${classeEtiquetaCanal(etiqueta)}`}
+                          className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${classeEtiquetaCanal(
+                            etiqueta
+                          )}`}
                         >
                           <Tag size={9} />
                           {etiqueta}
@@ -1244,10 +1445,11 @@ export default function Contatos() {
                       key={numPag}
                       type="button"
                       onClick={() => setPaginaAtual(numPag)}
-                      className={`min-w-[30px] h-[30px] px-2 text-xs font-semibold rounded-lg border transition-colors tabular-nums ${numPag === paginaSegura
-                        ? 'bg-emerald-600 text-white border-emerald-600 dark:bg-emerald-500 dark:text-slate-950 dark:border-emerald-500'
-                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
-                        }`}
+                      className={`min-w-[30px] h-[30px] px-2 text-xs font-semibold rounded-lg border transition-colors tabular-nums ${
+                        numPag === paginaSegura
+                          ? 'bg-emerald-600 text-white border-emerald-600 dark:bg-emerald-500 dark:text-slate-950 dark:border-emerald-500'
+                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
                     >
                       {numPag}
                     </button>
