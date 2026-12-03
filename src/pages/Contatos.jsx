@@ -254,14 +254,15 @@ function obterVisualStatusContato(contato) {
 
 function clienteTemNovoPedido(contato = {}) {
   if (classificarContato(contato) !== 'cliente') return false;
+
   return Boolean(
     contato.novoPedidoCliente ||
     contato.recompraPendente ||
     contato.solicitouNovaCompra ||
-    String(contato.flagAlerta || '').toLowerCase() === 'novo_pedido'
+    String(contato.flagAlerta || '').toLowerCase() === 'novo_pedido' ||
+    contato.novoPedidoEm
   );
 }
-
 function tocarAlertaNovoPedido() {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -746,8 +747,8 @@ export default function Contatos() {
             type="button"
             onClick={() => setFiltro('todos')}
             className={`flex-1 md:flex-none px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all inline-flex items-center justify-center gap-1.5 ${filtro === 'todos'
-                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
-                : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
+              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
+              : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
               }`}
           >
             <span>Todos</span>
@@ -758,8 +759,8 @@ export default function Contatos() {
             type="button"
             onClick={() => setFiltro('leads')}
             className={`flex-1 md:flex-none px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all inline-flex items-center justify-center gap-1.5 ${filtro === 'leads'
-                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
-                : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
+              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
+              : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
               }`}
           >
             <span>Leads</span>
@@ -770,8 +771,8 @@ export default function Contatos() {
             type="button"
             onClick={() => setFiltro('clientes')}
             className={`flex-1 md:flex-none px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all inline-flex items-center justify-center gap-1.5 ${filtro === 'clientes'
-                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
-                : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
+              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
+              : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
               }`}
           >
             <span>Clientes</span>
@@ -872,10 +873,10 @@ export default function Contatos() {
                         key={contato.id}
                         ref={(el) => setRowRef(contato.id, el)}
                         className={`transition-all duration-500 ${leadDestacadoId === contato.id
-                            ? 'bg-emerald-50/90 dark:bg-emerald-500/15 ring-2 ring-inset ring-emerald-500'
-                            : temNovoPedido
-                              ? 'bg-red-50/35 dark:bg-red-950/15 hover:bg-red-50/60 dark:hover:bg-red-950/25'
-                              : 'hover:bg-emerald-50/35 dark:hover:bg-slate-800/40'
+                          ? 'bg-emerald-50/90 dark:bg-emerald-500/15 ring-2 ring-inset ring-emerald-500'
+                          : temNovoPedido
+                            ? 'bg-red-50/35 dark:bg-red-950/15 hover:bg-red-50/60 dark:hover:bg-red-950/25'
+                            : 'hover:bg-emerald-50/35 dark:hover:bg-slate-800/40'
                           } group`}
                       >
                         <td className="px-4 py-3">
@@ -1070,10 +1071,10 @@ export default function Contatos() {
                     key={contato.id}
                     ref={(el) => setRowRef(contato.id, el)}
                     className={`p-4 flex flex-col gap-2 transition-all duration-500 ${leadDestacadoId === contato.id
-                        ? 'bg-emerald-50/90 dark:bg-emerald-500/15 ring-2 ring-inset ring-emerald-500'
-                        : temNovoPedido
-                          ? 'bg-red-50/35 dark:bg-red-950/15'
-                          : ''
+                      ? 'bg-emerald-50/90 dark:bg-emerald-500/15 ring-2 ring-inset ring-emerald-500'
+                      : temNovoPedido
+                        ? 'bg-red-50/35 dark:bg-red-950/15'
+                        : ''
                       }`}
                   >
                     <div className="flex justify-between items-start gap-2">
@@ -1244,8 +1245,8 @@ export default function Contatos() {
                       type="button"
                       onClick={() => setPaginaAtual(numPag)}
                       className={`min-w-[30px] h-[30px] px-2 text-xs font-semibold rounded-lg border transition-colors tabular-nums ${numPag === paginaSegura
-                          ? 'bg-emerald-600 text-white border-emerald-600 dark:bg-emerald-500 dark:text-slate-950 dark:border-emerald-500'
-                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        ? 'bg-emerald-600 text-white border-emerald-600 dark:bg-emerald-500 dark:text-slate-950 dark:border-emerald-500'
+                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
                         }`}
                     >
                       {numPag}

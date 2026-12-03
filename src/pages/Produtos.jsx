@@ -132,7 +132,9 @@ export default function Produtos() {
                 setIsConfirmOpen(false);
                 setIdParaDeletar(null);
             } else {
-                toast.error('Erro ao excluir item.');
+                toast.error(
+                    resultado.erro ? `Erro ao excluir item: ${resultado.erro}` : 'Erro ao excluir item.'
+                );
             }
         } finally {
             setExcluindo(false);
