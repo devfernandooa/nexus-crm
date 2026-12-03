@@ -3,7 +3,7 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // =========================================================================
-    // FUNÇÕES AUXILIARES DE AUTENTICAÇÃO E PERFIL
+    // [INICIO] FUNÇÕES AUXILIARES DE AUTENTICAÇÃO E PERFIL
     // =========================================================================
 
     function isAuthenticated() {
@@ -48,7 +48,11 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // EMPRESAS
+    // [FIM] FUNÇÕES AUXILIARES DE AUTENTICAÇÃO E PERFIL
+    // =========================================================================
+
+    // =========================================================================
+    // [INICIO] MÓDULO: EMPRESAS
     // =========================================================================
     match /empresas/{empresaId} {
       allow read: if isSuperAdmin() ||
@@ -63,9 +67,12 @@ service cloud.firestore {
         (isAuthenticated() && resource.data.get('ownerId', '') == request.auth.uid) ||
         (isAuthenticated() && resource.data.get('criadoPor', '') == request.auth.uid);
     }
+    // =========================================================================
+    // [FIM] MÓDULO: EMPRESAS
+    // =========================================================================
 
     // =========================================================================
-    // USUÁRIOS
+    // [INICIO] MÓDULO: USUÁRIOS
     // =========================================================================
     match /usuarios/{userId} {
       allow read: if isSuperAdmin() || (
@@ -100,9 +107,12 @@ service cloud.firestore {
         isAtivo() && getRole() == 'admin' && getEmpresaId() == resource.data.get('empresaId', '')
       );
     }
+    // =========================================================================
+    // [FIM] MÓDULO: USUÁRIOS
+    // =========================================================================
 
     // =========================================================================
-    // CONVITES
+    // [INICIO] MÓDULO: CONVITES
     // =========================================================================
     match /convites/{conviteId} {
       allow read: if true;
@@ -121,9 +131,12 @@ service cloud.firestore {
         getEmpresaId() == resource.data.get('empresaId', '')
       );
     }
+    // =========================================================================
+    // [FIM] MÓDULO: CONVITES
+    // =========================================================================
 
     // =========================================================================
-    // SOLICITAÇÕES DE DESBLOQUEIO DE CONTA
+    // [INICIO] MÓDULO: SOLICITAÇÕES DE DESBLOQUEIO DE CONTA
     // =========================================================================
     match /solicitacoesDesbloqueio/{docId} {
       allow read: if isSuperAdmin() || (
@@ -141,9 +154,12 @@ service cloud.firestore {
 
       allow update, delete: if isSuperAdmin() || isEmpresaAdmin(resource.data.get('empresaId', ''));
     }
+    // =========================================================================
+    // [FIM] MÓDULO: SOLICITAÇÕES DE DESBLOQUEIO DE CONTA
+    // =========================================================================
 
     // =========================================================================
-    // DADOS OPERACIONAIS — CONTATOS
+    // [INICIO] MÓDULO: CONTATOS
     // =========================================================================
     match /contatos/{docId} {
       allow read: if isSuperAdmin() || isSameEmpresa(resource.data.get('empresaId', ''));
@@ -158,9 +174,12 @@ service cloud.firestore {
         getRole() in ['admin', 'vendedor']
       );
     }
+    // =========================================================================
+    // [FIM] MÓDULO: CONTATOS
+    // =========================================================================
 
     // =========================================================================
-    // DADOS OPERACIONAIS — SOLICITAÇÕES DE COMPRA / RECOMPRA
+    // [INICIO] MÓDULO: SOLICITAÇÕES DE COMPRA / RECOMPRA
     // =========================================================================
     match /solicitacoes_compra/{docId} {
       allow read: if isSuperAdmin() || (
@@ -175,9 +194,12 @@ service cloud.firestore {
 
       allow delete: if isSuperAdmin() || isEmpresaAdmin(resource.data.get('empresaId', ''));
     }
+    // =========================================================================
+    // [FIM] MÓDULO: SOLICITAÇÕES DE COMPRA / RECOMPRA
+    // =========================================================================
 
     // =========================================================================
-    // DADOS OPERACIONAIS — NEGÓCIOS E SUBCOLEÇÃO DE ATIVIDADES
+    // [INICIO] MÓDULO: NEGÓCIOS E ATIVIDADES
     // =========================================================================
     match /negocios/{docId} {
       allow read: if isSuperAdmin() || (
@@ -219,6 +241,7 @@ service cloud.firestore {
         )
       );
 
+      // [INICIO] SUBCOLEÇÃO: ATIVIDADES DO NEGÓCIO
       match /atividades/{atividadeId} {
         allow read: if isSuperAdmin() || (
           isSameEmpresa(get(/databases/$(database)/documents/negocios/$(docId)).data.get('empresaId', '')) &&
@@ -235,14 +258,18 @@ service cloud.firestore {
         allow update, delete: if isSuperAdmin() || (
           isSameEmpresa(resource.data.get('empresaId', '')) && (
             getRole() == 'admin' ||
-            (getRole() == 'vendedor' && resource.data.autorId == request.auth.uid)
+            (getRole() == 'vendedor' && resource.data.get('autorId', '') == request.auth.uid)
           )
         );
       }
+      // [FIM] SUBCOLEÇÃO: ATIVIDADES DO NEGÓCIO
     }
+    // =========================================================================
+    // [FIM] MÓDULO: NEGÓCIOS E ATIVIDADES
+    // =========================================================================
 
     // =========================================================================
-    // DADOS OPERACIONAIS — TAREFAS
+    // [INICIO] MÓDULO: TAREFAS
     // =========================================================================
     match /tarefas/{docId} {
       allow create: if isSuperAdmin() || (
@@ -270,9 +297,12 @@ service cloud.firestore {
         getRole() in ['admin', 'vendedor']
       );
     }
+    // =========================================================================
+    // [FIM] MÓDULO: TAREFAS
+    // =========================================================================
 
     // =========================================================================
-    // DADOS OPERACIONAIS — PRODUTOS
+    // [INICIO] MÓDULO: PRODUTOS
     // =========================================================================
     match /produtos/{docId} {
       allow read: if isSuperAdmin() || isSameEmpresa(resource.data.get('empresaId', ''));
@@ -287,9 +317,12 @@ service cloud.firestore {
         getRole() in ['admin', 'vendedor']
       );
     }
+    // =========================================================================
+    // [FIM] MÓDULO: PRODUTOS
+    // =========================================================================
 
     // =========================================================================
-    // CHAMADOS DE SUPORTE
+    // [INICIO] MÓDULO: CHAMADOS DE SUPORTE
     // =========================================================================
     match /chamados/{docId} {
       allow create: if isSuperAdmin() || (
@@ -320,17 +353,36 @@ service cloud.firestore {
 
       allow delete: if isSuperAdmin() || isEmpresaAdmin(resource.data.get('empresaId', ''));
     }
+    // =========================================================================
+    // [FIM] MÓDULO: CHAMADOS DE SUPORTE
+    // =========================================================================
 
     // =========================================================================
-    // COLEÇÕES TÉCNICAS / WHATSAPP E AUDITORIA
+    // [INICIO] MÓDULO: WHATSAPP SESSÕES
     // =========================================================================
     match /whatsapp_sessoes/{docId} {
       allow read, write: if isSuperAdmin();
     }
+    // =========================================================================
+    // [FIM] MÓDULO: WHATSAPP SESSÕES
+    // =========================================================================
 
+    // =========================================================================
+    // [INICIO] MÓDULO: AUDITORIA (AUDIT_LOGS)
+    // =========================================================================
     match /audit_logs/{docId} {
-      allow create, read: if isSuperAdmin();
+      allow read: if isSuperAdmin() || isEmpresaAdmin(resource.data.get('empresaId', ''));
+
+      allow create: if isSuperAdmin() || (
+        isSameEmpresa(request.resource.data.get('empresaId', '')) &&
+        getRole() in ['admin', 'vendedor', 'leitor']
+      );
+
+      allow update, delete: if false;
     }
+    // =========================================================================
+    // [FIM] MÓDULO: AUDITORIA (AUDIT_LOGS)
+    // =========================================================================
 
   }
 }

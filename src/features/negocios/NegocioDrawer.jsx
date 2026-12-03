@@ -322,6 +322,12 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
     };
   }, [isOpen, empresaId, negocioAtivo?.id, negocioAtivo?.contatoId]);
 
+  /**
+   * Formata datas simples (`YYYY-MM-DD`) ou timestamps para exibição em PT-BR.
+   *
+   * @param {any} iso - Data em formato ISO ou timestamp.
+   * @returns {string}
+   */
   const fmtDataSimples = (iso) => {
     if (!iso) return 'Sem prazo';
     if (typeof iso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(iso)) {
@@ -393,11 +399,25 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
     comprasAnteriores.length > 0 ||
     Boolean(diagnosticoPedido?.jaEhCliente);
 
+  /**
+   * Gera e baixa o comprovante PDF de um pedido/negócio.
+   *
+   * @param {Object} pedidoObj - Documento de negócio ou pedido.
+   * @returns {void}
+   */
   const handleBaixarPdfPedido = (pedidoObj) => {
     gerarComprovanteVendaPdf(pedidoObj, dadosUsuario?.empresaNome || 'Nexus Hub');
     toast.success('Comprovante PDF gerado!');
   };
 
+  /**
+   * Persiste a lista atualizada de produtos no Firestore recalculando valores e desconto PIX,
+   * repassando `dadosUsuario` para registrar a alteração na trilha de auditoria.
+   *
+   * @async
+   * @param {Array<Object>} novaLista - Lista atualizada de itens do negócio.
+   * @returns {Promise<void>}
+   */
   const persistirListaProdutos = async (novaLista) => {
     if (!negocioAtivo?.id || !podeEditarItens) return;
     setSalvandoProdutos(true);
@@ -427,7 +447,7 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
         valorTotal: Number(novoBruto.toFixed(2)),
       };
 
-      const res = await atualizarNegocio(negocioAtivo.id, atualizacaoCampos);
+      const res = await atualizarNegocio(negocioAtivo.id, atualizacaoCampos, dadosUsuario);
 
       if (res.sucesso) {
         setNegocioLocal((prev) => (prev ? { ...prev, ...atualizacaoCampos } : prev));
@@ -440,6 +460,13 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
     }
   };
 
+  /**
+   * Adiciona um produto/serviço selecionado do catálogo ao negócio atual.
+   *
+   * @async
+   * @param {import('react').FormEvent} e
+   * @returns {Promise<void>}
+   */
   const handleAdicionarProdutoRapido = async (e) => {
     e.preventDefault();
     if (!produtoParaAdicionarId) return;
@@ -496,6 +523,14 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
     await persistirListaProdutos(atualizados);
   };
 
+  /**
+   * Incrementa ou decrementa a quantidade de um item do negócio.
+   *
+   * @async
+   * @param {number} index - Índice do item na lista.
+   * @param {number} delta - Variação da quantidade (`1` ou `-1`).
+   * @returns {Promise<void>}
+   */
   const handleAlterarQuantidadeItem = async (index, delta) => {
     const itensAtuais =
       Array.isArray(negocioAtivo.produtos) && negocioAtivo.produtos.length > 0
@@ -530,6 +565,13 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
     await persistirListaProdutos(atualizados);
   };
 
+  /**
+   * Remove um item da lista de produtos do negócio.
+   *
+   * @async
+   * @param {number} index - Índice do item a ser removido.
+   * @returns {Promise<void>}
+   */
   const handleRemoverItem = async (index) => {
     const itensAtuais =
       Array.isArray(negocioAtivo.produtos) && negocioAtivo.produtos.length > 0
@@ -541,11 +583,23 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
     await persistirListaProdutos(atualizados);
   };
 
+  /**
+   * Encaminha o negócio atual para o modal de edição e fecha o drawer.
+   *
+   * @returns {void}
+   */
   const handleEditClick = () => {
     if (onEdit) onEdit(negocioAtivo);
     onClose();
   };
 
+  /**
+   * Registra uma nova atividade (nota, WhatsApp, ligação, reunião, e-mail) na timeline.
+   *
+   * @async
+   * @param {import('react').FormEvent} e
+   * @returns {Promise<void>}
+   */
   const handleRegistrarAtividade = async (e) => {
     e.preventDefault();
     if (!descricaoAtividade.trim()) return;
@@ -574,6 +628,13 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
     }
   };
 
+  /**
+   * Remove um registro de atividade da timeline do negócio.
+   *
+   * @async
+   * @param {string} atividadeId - ID da atividade.
+   * @returns {Promise<void>}
+   */
   const handleExcluirAtividade = async (atividadeId) => {
     const res = await deletarAtividadeNegocio(negocioAtivo.id, atividadeId);
     if (res.sucesso) {
@@ -583,6 +644,13 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
     }
   };
 
+  /**
+   * Cria uma tarefa de follow-up vinculada ao negócio atual.
+   *
+   * @async
+   * @param {import('react').FormEvent} e
+   * @returns {Promise<void>}
+   */
   const handleCriarTarefaNegocio = async (e) => {
     e.preventDefault();
     if (!tituloTarefa.trim()) return;
@@ -619,6 +687,13 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
     }
   };
 
+  /**
+   * Alterna o estado de conclusão de um follow-up vinculado.
+   *
+   * @async
+   * @param {Object} tarefa - Documento de tarefa.
+   * @returns {Promise<void>}
+   */
   const handleAlternarTarefa = async (tarefa) => {
     const res = await atualizarTarefa(tarefa.id, { concluida: !tarefa.concluida });
     if (res.sucesso) {
@@ -628,6 +703,13 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
     }
   };
 
+  /**
+   * Exclui um follow-up vinculado ao negócio.
+   *
+   * @async
+   * @param {string} tarefaId - ID da tarefa.
+   * @returns {Promise<void>}
+   */
   const handleExcluirTarefa = async (tarefaId) => {
     const res = await deletarTarefa(tarefaId);
     if (res.sucesso) {
@@ -637,6 +719,11 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
     }
   };
 
+  /**
+   * Renderiza o conteúdo correspondente à aba ativa do drawer.
+   *
+   * @returns {JSX.Element|null}
+   */
   const renderContent = () => {
     switch (activeTab) {
       case 'visao':
@@ -957,7 +1044,10 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
 
             <div className="flex items-center gap-1.5 border-b border-slate-200 dark:border-slate-800 pb-2.5">
               {[
-                { id: 'todas', label: `Tudo (${timelineUnificada.length + tarefasVinculadas.length})` },
+                {
+                  id: 'todas',
+                  label: `Tudo (${timelineUnificada.length + tarefasVinculadas.length})`,
+                },
                 { id: 'tarefas', label: `Follow-ups (${tarefasVinculadas.length})` },
                 { id: 'interacoes', label: `Histórico (${timelineUnificada.length})` },
               ].map((f) => (

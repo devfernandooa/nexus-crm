@@ -1,3 +1,14 @@
+/**
+ * @fileoverview Serviço de gerenciamento de Tarefas e Lembretes do Nexus Hub.
+ *
+ * Responsabilidades:
+ * - Criar, atualizar, excluir e escutar em tempo real as tarefas do usuário na coleção `tarefas`.
+ * - Calcular alertas e lembretes com base em data, hora de vencimento e antecedência configurada.
+ * - Registrar eventos imutáveis na trilha de auditoria (`modulo: 'tarefas'`) com snapshots `antes` / `depois`.
+ *
+ * @module services/tarefaService
+ */
+
 import { db } from '@/firebase-config';
 import {
   collection,
@@ -5,12 +16,22 @@ import {
   updateDoc,
   deleteDoc,
   doc,
+  getDoc,
   query,
   where,
   onSnapshot,
   serverTimestamp,
 } from 'firebase/firestore';
+import { registrarAuditoria } from '@/services/auditoriaService';
 
+const COLECAO_TAREFAS = 'tarefas';
+
+/**
+ * Converte a data e hora de vencimento de uma tarefa em timestamp numérico para ordenação.
+ *
+ * @param {Object} tarefa - Objeto da tarefa.
+ * @returns {number} Timestamp em milissegundos ou `Number.MAX_SAFE_INTEGER` se não houver vencimento.
+ */
 function obterTimestampVencimento(tarefa) {
   if (!tarefa?.dataVencimento) return Number.MAX_SAFE_INTEGER;
   const [ano, mes, dia] = String(tarefa.dataVencimento).split('-').map(Number);
@@ -28,36 +49,121 @@ function obterTimestampVencimento(tarefa) {
   return Number.isNaN(ts) ? Number.MAX_SAFE_INTEGER : ts;
 }
 
-export async function adicionarTarefa(dados, empresaId, usuarioId) {
+/**
+ * Cria uma nova tarefa para o usuário na empresa e registra o evento na auditoria.
+ *
+ * @async
+ * @param {Object} dados - Dados da tarefa (`titulo`, `descricao`, `dataVencimento`, `horaVencimento`, `prioridade`, `status`, etc.).
+ * @param {string} empresaId - ID da empresa proprietária.
+ * @param {string} usuarioId - ID do usuário responsável pela tarefa.
+ * @param {Object|null} [usuario=null] - Dados do usuário autenticado para auditoria.
+ * @returns {Promise<{sucesso: boolean, id?: string, erro?: string}>}
+ */
+export async function adicionarTarefa(dados, empresaId, usuarioId, usuario = null) {
   try {
     if (!empresaId || !usuarioId) {
       return { sucesso: false, erro: 'Usuário ou empresa não identificados.' };
     }
 
-    const ref = collection(db, 'tarefas');
-    await addDoc(ref, {
+    const statusInicial = dados?.status || (dados?.concluida ? 'concluida' : 'pendente');
+    const concluidaInicial = statusInicial === 'concluida' || Boolean(dados?.concluida);
+
+    const payloadBase = {
       ...dados,
-      concluida: false,
+      status: statusInicial,
+      concluida: concluidaInicial,
       empresaId,
       usuarioId,
       criadoPor: usuarioId,
+    };
+
+    const ref = collection(db, COLECAO_TAREFAS);
+    const docRef = await addDoc(ref, {
+      ...payloadBase,
       dataCriacao: serverTimestamp(),
       atualizadoEm: serverTimestamp(),
     });
-    return { sucesso: true };
+
+    const tituloTarefa = String(dados?.titulo || 'Tarefa').trim();
+    const autorAuditoria = usuario || { uid: usuarioId, empresaId };
+
+    await registrarAuditoria({
+      empresaId,
+      modulo: 'tarefas',
+      acao: 'criar',
+      entidadeId: docRef.id,
+      entidadeNome: tituloTarefa,
+      resumo: `Criou a tarefa "${tituloTarefa}".`,
+      usuario: autorAuditoria,
+      antes: null,
+      depois: { id: docRef.id, ...payloadBase },
+    });
+
+    return { sucesso: true, id: docRef.id };
   } catch (error) {
     console.error('Erro ao criar tarefa:', error);
     return { sucesso: false, erro: error.message };
   }
 }
 
-export async function atualizarTarefa(id, dados) {
+/**
+ * Atualiza uma tarefa existente e registra a alteração (status, conclusão, prazo ou campos) na auditoria.
+ *
+ * @async
+ * @param {string} id - ID do documento em `tarefas`.
+ * @param {Object} dados - Campos atualizados da tarefa.
+ * @param {Object|null} [usuario=null] - Dados do usuário autenticado para auditoria.
+ * @param {Object|null} [snapshotAnterior=null] - Snapshot opcional da tarefa antes da atualização.
+ * @returns {Promise<{sucesso: boolean, erro?: string}>}
+ */
+export async function atualizarTarefa(id, dados, usuario = null, snapshotAnterior = null) {
   try {
-    const ref = doc(db, 'tarefas', id);
+    if (!id) {
+      return { sucesso: false, erro: 'ID da tarefa não informado.' };
+    }
+
+    const ref = doc(db, COLECAO_TAREFAS, id);
+    let antes = snapshotAnterior;
+
+    if (!antes) {
+      const snapAtual = await getDoc(ref);
+      if (snapAtual.exists()) {
+        antes = { id: snapAtual.id, ...snapAtual.data() };
+      }
+    }
+
     await updateDoc(ref, {
       ...dados,
       atualizadoEm: serverTimestamp(),
     });
+
+    const empresaId = antes?.empresaId || dados?.empresaId || usuario?.empresaId;
+    const tituloTarefa = String(dados?.titulo || antes?.titulo || 'Tarefa').trim();
+    const depois = { ...(antes || {}), ...dados, id };
+
+    if (empresaId) {
+      let resumo = `Atualizou a tarefa "${tituloTarefa}".`;
+      if (antes && dados?.concluida !== undefined && Boolean(antes.concluida) !== Boolean(dados.concluida)) {
+        resumo = dados.concluida
+          ? `Concluiu a tarefa "${tituloTarefa}".`
+          : `Reabriu a tarefa "${tituloTarefa}".`;
+      } else if (antes && dados?.status && antes.status !== dados.status) {
+        resumo = `Moveu a tarefa "${tituloTarefa}" para "${dados.status}".`;
+      }
+
+      await registrarAuditoria({
+        empresaId,
+        modulo: 'tarefas',
+        acao: 'atualizar',
+        entidadeId: id,
+        entidadeNome: tituloTarefa,
+        resumo,
+        usuario,
+        antes,
+        depois,
+      });
+    }
+
     return { sucesso: true };
   } catch (error) {
     console.error('Erro ao atualizar tarefa:', error);
@@ -65,10 +171,50 @@ export async function atualizarTarefa(id, dados) {
   }
 }
 
-export async function deletarTarefa(id) {
+/**
+ * Exclui uma tarefa e registra a remoção na trilha de auditoria.
+ *
+ * @async
+ * @param {string} id - ID do documento em `tarefas`.
+ * @param {Object|null} [usuario=null] - Dados do usuário autenticado para auditoria.
+ * @param {Object|null} [snapshotAnterior=null] - Snapshot opcional da tarefa antes da exclusão.
+ * @returns {Promise<{sucesso: boolean, erro?: string}>}
+ */
+export async function deletarTarefa(id, usuario = null, snapshotAnterior = null) {
   try {
-    const ref = doc(db, 'tarefas', id);
+    if (!id) {
+      return { sucesso: false, erro: 'ID da tarefa não informado.' };
+    }
+
+    const ref = doc(db, COLECAO_TAREFAS, id);
+    let antes = snapshotAnterior;
+
+    if (!antes) {
+      const snapAtual = await getDoc(ref);
+      if (snapAtual.exists()) {
+        antes = { id: snapAtual.id, ...snapAtual.data() };
+      }
+    }
+
     await deleteDoc(ref);
+
+    const empresaId = antes?.empresaId || usuario?.empresaId;
+    const tituloTarefa = String(antes?.titulo || id).trim();
+
+    if (empresaId) {
+      await registrarAuditoria({
+        empresaId,
+        modulo: 'tarefas',
+        acao: 'excluir',
+        entidadeId: id,
+        entidadeNome: tituloTarefa,
+        resumo: `Excluiu a tarefa "${tituloTarefa}".`,
+        usuario,
+        antes,
+        depois: null,
+      });
+    }
+
     return { sucesso: true };
   } catch (error) {
     console.error('Erro ao deletar tarefa:', error);
@@ -79,11 +225,16 @@ export async function deletarTarefa(id) {
 /**
  * Escuta apenas as tarefas pertencentes ao `usuarioId` dentro da `empresaId`
  * (aplicando a mesma regra inclusive para usuários com role 'admin').
+ *
+ * @param {string} empresaId - ID da empresa no Firestore.
+ * @param {string} usuarioId - ID do usuário proprietário das tarefas.
+ * @param {(tarefas: Array<Object>) => void} callback - Função chamada com a lista atualizada.
+ * @returns {() => void} Função para encerrar a assinatura em tempo real.
  */
 export function escutarTarefas(empresaId, usuarioId, callback) {
   if (!empresaId || !usuarioId) return () => {};
 
-  const ref = collection(db, 'tarefas');
+  const ref = collection(db, COLECAO_TAREFAS);
   const q = query(
     ref,
     where('empresaId', '==', empresaId),
@@ -106,12 +257,15 @@ export function escutarTarefas(empresaId, usuarioId, callback) {
 /**
  * Constrói a lista de alertas/lembretes com base na data (e hora/antecedência)
  * para alimentar o sininho de notificações e os lembretes em tela.
+ *
+ * @param {Array<Object>} [tarefas=[]] - Lista de tarefas do usuário.
+ * @param {Date} [agoraDate=new Date()] - Data/hora de referência para avaliação.
+ * @returns {Array<Object>} Lista de objetos de alerta ordenados conforme avaliação.
  */
 export function construirAlertasTarefas(tarefas = [], agoraDate = new Date()) {
   const anoH = agoraDate.getFullYear();
   const mesH = String(agoraDate.getMonth() + 1).padStart(2, '0');
   const diaH = String(agoraDate.getDate()).padStart(2, '0');
-  const hojeISO = `${anoH}-${mesH}-${diaH}`;
   const agoraMs = agoraDate.getTime();
 
   const alertas = [];

@@ -20,6 +20,7 @@ import RotaAdmin from '@/components/RotaAdmin';
 import CentralDeAjuda from '@/pages/CentralDeAjuda';
 import ControleChamados from '@/pages/ControleChamados';
 import ContaBloqueada from '@/pages/ContaBloqueada';
+import Auditoria from '@/pages/Auditoria';
 
 function CentralDeAjudaRota() {
   const navigate = useNavigate();
@@ -59,6 +60,7 @@ export default function App() {
               <Route path="equipe" element={<RotaAdmin><Equipe /></RotaAdmin>} />
               <Route path="configuracoes" element={<RotaAdmin><Configuracoes /></RotaAdmin>} />
               <Route path="central-de-ajuda" element={<CentralDeAjudaRota />} />
+              <Route path="auditoria" element={<Auditoria />} />
               <Route path="chamados" element={<ControleChamados />} />
               
             </Route>
