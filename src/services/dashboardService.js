@@ -1,3 +1,14 @@
+/**
+ * @fileoverview Serviço de métricas, contatos recentes e meta mensal do Dashboard no Nexus Hub.
+ *
+ * Responsabilidades:
+ * - Agregar métricas em tempo real de contatos, negócios, tarefas e usuários da empresa.
+ * - Calcular comparativos percentuais mensais e progresso da meta mensal.
+ * - Atualizar a meta mensal da empresa e registrar o evento na auditoria (`modulo: 'dashboard'`).
+ *
+ * @module services/dashboardService
+ */
+
 import { db } from '@/firebase-config';
 import {
   collection,
@@ -5,11 +16,25 @@ import {
   query,
   where,
   getDocs,
+  getDoc,
   onSnapshot,
   updateDoc,
 } from 'firebase/firestore';
+import { registrarAuditoria } from '@/services/auditoriaService';
 import { identificarSituacaoNegocio } from '@/utils/negocioStatus';
 
+const COLECAO_EMPRESAS = 'empresas';
+const COLECAO_CONTATOS = 'contatos';
+const COLECAO_NEGOCIOS = 'negocios';
+const COLECAO_TAREFAS = 'tarefas';
+const COLECAO_USUARIOS = 'usuarios';
+
+/**
+ * Converte valores numéricos ou strings monetárias/numéricas em número finito.
+ *
+ * @param {number|string|null|undefined} valor
+ * @returns {number}
+ */
 function parseValorSeguro(valor) {
   if (typeof valor === 'number') {
     return Number.isFinite(valor) ? valor : 0;
@@ -26,6 +51,12 @@ function parseValorSeguro(valor) {
   return 0;
 }
 
+/**
+ * Converte Timestamps do Firestore, `Date` ou strings em instância válida de `Date`.
+ *
+ * @param {*} candidato
+ * @returns {Date|null}
+ */
 function extrairData(candidato) {
   if (!candidato) return null;
   if (typeof candidato.toDate === 'function') {
@@ -39,24 +70,59 @@ function extrairData(candidato) {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
+/**
+ * Formata uma data no padrão `AAAA-MM` para chave de meta mensal.
+ *
+ * @param {Date} [date=new Date()]
+ * @returns {string}
+ */
 function obterChaveAnoMes(date = new Date()) {
   const ano = date.getFullYear();
   const mes = String(date.getMonth() + 1).padStart(2, '0');
   return `${ano}-${mes}`;
 }
 
+/**
+ * Formata valor numérico em moeda `BRL` para resumos de auditoria.
+ *
+ * @param {number} valor
+ * @returns {string}
+ */
+function formatarMoedaAuditoria(valor) {
+  return new Intl.NumberFormat('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+  }).format(Number.isFinite(Number(valor)) ? Number(valor) : 0);
+}
+
+/**
+ * Verifica se uma data pertence ao ano e índice de mês (0-11) informados.
+ *
+ * @param {Date|null} date
+ * @param {number} ano
+ * @param {number} mesIndex
+ * @returns {boolean}
+ */
 function pertenceAoMes(date, ano, mesIndex) {
   if (!date) return false;
   return date.getFullYear() === ano && date.getMonth() === mesIndex;
 }
 
+/**
+ * Calcula variação percentual entre o período atual e o anterior.
+ *
+ * @param {number} atual
+ * @param {number} anterior
+ * @param {{ inverterSinal?: boolean }} [opcoes={}]
+ * @returns {{ variacaoPct: number, rotulo: string, status: 'positivo'|'negativo'|'neutro', atual: number, anterior: number }}
+ */
 function calcularComparativoPercentual(atual, anterior, { inverterSinal = false } = {}) {
   const numAtual = parseValorSeguro(atual);
   const numAnterior = parseValorSeguro(anterior);
 
   let variacaoPct = 0;
   let rotulo = '0% vs. mês anterior';
-  let status = 'neutro'; // 'positivo' | 'negativo' | 'neutro'
+  let status = 'neutro';
 
   if (numAnterior > 0) {
     variacaoPct = ((numAtual - numAnterior) / numAnterior) * 100;
@@ -83,7 +149,24 @@ function calcularComparativoPercentual(atual, anterior, { inverterSinal = false 
   };
 }
 
-export async function atualizarMetaMensalEmpresa(empresaId, novaMeta, dataRef = new Date()) {
+/**
+ * Atualiza a meta mensal da empresa no Firestore e registra o ajuste na auditoria.
+ *
+ * @async
+ * @param {string} empresaId - ID da empresa.
+ * @param {number|string} novaMeta - Novo valor da meta mensal.
+ * @param {Date} [dataRef=new Date()] - Data de referência para a chave `AAAA-MM`.
+ * @param {Object|null} [usuario=null] - Dados do usuário autenticado para auditoria.
+ * @param {number|string|null} [metaAnteriorInformada=null] - Meta anterior opcional já carregada na tela.
+ * @returns {Promise<{sucesso: boolean, meta?: number, chaveMes?: string, erro?: string}>}
+ */
+export async function atualizarMetaMensalEmpresa(
+  empresaId,
+  novaMeta,
+  dataRef = new Date(),
+  usuario = null,
+  metaAnteriorInformada = null
+) {
   const valorMeta = parseValorSeguro(novaMeta);
   if (!empresaId) {
     return { sucesso: false, erro: 'Empresa não identificada.' };
@@ -94,11 +177,48 @@ export async function atualizarMetaMensalEmpresa(empresaId, novaMeta, dataRef = 
 
   try {
     const chaveMes = obterChaveAnoMes(dataRef);
-    const empresaRef = doc(db, 'empresas', empresaId);
+    const empresaRef = doc(db, COLECAO_EMPRESAS, empresaId);
+
+    let metaAnteriorNum =
+      metaAnteriorInformada !== null && metaAnteriorInformada !== undefined
+        ? parseValorSeguro(metaAnteriorInformada)
+        : null;
+
+    if (metaAnteriorNum === null) {
+      const snap = await getDoc(empresaRef);
+      const dadosEmpresa = snap.exists() ? snap.data() : {};
+      metaAnteriorNum = parseValorSeguro(
+        dadosEmpresa?.metasMensais?.[chaveMes] ?? dadosEmpresa?.metaMensal ?? 10000
+      );
+    }
+
     await updateDoc(empresaRef, {
       metaMensal: valorMeta,
       [`metasMensais.${chaveMes}`]: valorMeta,
     });
+
+    const nomeEmpresa = String(
+      usuario?.nomeEmpresa || usuario?.empresaNome || empresaId
+    ).trim();
+
+    await registrarAuditoria({
+      empresaId,
+      modulo: 'dashboard',
+      acao: 'atualizar',
+      entidadeId: empresaId,
+      entidadeNome: `Meta Mensal (${chaveMes})`,
+      resumo: `Ajustou a meta mensal (${chaveMes}) de ${formatarMoedaAuditoria(metaAnteriorNum)} para ${formatarMoedaAuditoria(valorMeta)}.`,
+      usuario: usuario || { empresaId, nome: nomeEmpresa },
+      antes: {
+        chaveMes,
+        metaMensal: metaAnteriorNum,
+      },
+      depois: {
+        chaveMes,
+        metaMensal: valorMeta,
+      },
+    });
+
     return { sucesso: true, meta: valorMeta, chaveMes };
   } catch (error) {
     console.error('Erro ao atualizar meta mensal:', error);
@@ -106,13 +226,23 @@ export async function atualizarMetaMensalEmpresa(empresaId, novaMeta, dataRef = 
   }
 }
 
+/**
+ * Busca os 5 contatos mais recentes da empresa ordenados por data de criação.
+ *
+ * @async
+ * @param {string} empresaId - ID da empresa.
+ * @returns {Promise<Array<Object>>}
+ */
 export async function buscarContatosRecentes(empresaId) {
   try {
-    const contatosRef = collection(db, 'contatos');
+    const contatosRef = collection(db, COLECAO_CONTATOS);
     const q = query(contatosRef, where('empresaId', '==', empresaId));
     const snapshot = await getDocs(q);
 
-    const contatos = snapshot.docs.map((docItem) => ({ id: docItem.id, ...docItem.data() }));
+    const contatos = snapshot.docs.map((docItem) => ({
+      id: docItem.id,
+      ...docItem.data(),
+    }));
 
     contatos.sort((a, b) => {
       const dataA = extrairData(a.dataCriacao || a.criadoEm)?.getTime() || 0;
@@ -127,6 +257,13 @@ export async function buscarContatosRecentes(empresaId) {
   }
 }
 
+/**
+ * Escuta em tempo real os dados consolidados do Dashboard para a empresa informada.
+ *
+ * @param {string} empresaId - ID da empresa.
+ * @param {(resumo: Object) => void} callback - Função chamada sempre que alguma coleção mudar.
+ * @returns {() => void} Função para encerrar as assinaturas.
+ */
 export function escutarDadosDashboard(empresaId, callback) {
   if (!empresaId) return () => {};
 
@@ -188,10 +325,16 @@ export function escutarDadosDashboard(empresaId, callback) {
     });
 
     // Tarefas pendentes
-    const tarefasPendentesDocs = docsTarefas.filter((t) => !t.concluida && t.status !== 'concluida');
+    const tarefasPendentesDocs = docsTarefas.filter(
+      (t) => !t.concluida && t.status !== 'concluida'
+    );
     const tarefasPendentes = tarefasPendentesDocs.length;
     const tarefasPendMesAtual = tarefasPendentesDocs.filter((t) =>
-      pertenceAoMes(extrairData(t.dataCriacao || t.criadoEm || t.dataVencimento), anoAtual, mesAtual)
+      pertenceAoMes(
+        extrairData(t.dataCriacao || t.criadoEm || t.dataVencimento),
+        anoAtual,
+        mesAtual
+      )
     ).length;
     const tarefasPendMesAnterior = tarefasPendentesDocs.filter((t) =>
       pertenceAoMes(
@@ -203,11 +346,15 @@ export function escutarDadosDashboard(empresaId, callback) {
 
     // Meta mensal (por mês ou padrão da empresa; fallback 10000)
     const metaConfigurada = parseValorSeguro(
-      empresaDocData?.metasMensais?.[chaveMesAtual] ?? empresaDocData?.metaMensal ?? 10000
+      empresaDocData?.metasMensais?.[chaveMesAtual] ??
+        empresaDocData?.metaMensal ??
+        10000
     );
     const metaMensal = metaConfigurada > 0 ? metaConfigurada : 10000;
-    const receitaMetaAlcance = receitaGanhaMesAtual > 0 ? receitaGanhaMesAtual : receitaGanhaTotal;
-    const percentualMetaReal = metaMensal > 0 ? (receitaMetaAlcance / metaMensal) * 100 : 0;
+    const receitaMetaAlcance =
+      receitaGanhaMesAtual > 0 ? receitaGanhaMesAtual : receitaGanhaTotal;
+    const percentualMetaReal =
+      metaMensal > 0 ? (receitaMetaAlcance / metaMensal) * 100 : 0;
     const percentualMetaBarra = Math.max(0, Math.min(percentualMetaReal, 100));
 
     callback({
@@ -225,17 +372,25 @@ export function escutarDadosDashboard(empresaId, callback) {
       percentualMetaBarra,
       comparativos: {
         contatos: calcularComparativoPercentual(contatosMesAtual, contatosMesAnterior),
-        negociosAbertos: calcularComparativoPercentual(abertosMesAtual, abertosMesAnterior),
-        tarefasPendentes: calcularComparativoPercentual(tarefasPendMesAtual, tarefasPendMesAnterior, {
-          inverterSinal: true,
-        }),
-        receitaGanha: calcularComparativoPercentual(receitaGanhaMesAtual, receitaGanhaMesAnterior),
+        negociosAbertos: calcularComparativoPercentual(
+          abertosMesAtual,
+          abertosMesAnterior
+        ),
+        tarefasPendentes: calcularComparativoPercentual(
+          tarefasPendMesAtual,
+          tarefasPendMesAnterior,
+          { inverterSinal: true }
+        ),
+        receitaGanha: calcularComparativoPercentual(
+          receitaGanhaMesAtual,
+          receitaGanhaMesAnterior
+        ),
       },
     });
   };
 
   const unsubContatos = onSnapshot(
-    query(collection(db, 'contatos'), where('empresaId', '==', empresaId)),
+    query(collection(db, COLECAO_CONTATOS), where('empresaId', '==', empresaId)),
     (snap) => {
       docsContatos = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       emitirResumo();
@@ -243,7 +398,7 @@ export function escutarDadosDashboard(empresaId, callback) {
   );
 
   const unsubNegocios = onSnapshot(
-    query(collection(db, 'negocios'), where('empresaId', '==', empresaId)),
+    query(collection(db, COLECAO_NEGOCIOS), where('empresaId', '==', empresaId)),
     (snap) => {
       docsNegocios = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       emitirResumo();
@@ -251,7 +406,7 @@ export function escutarDadosDashboard(empresaId, callback) {
   );
 
   const unsubTarefas = onSnapshot(
-    query(collection(db, 'tarefas'), where('empresaId', '==', empresaId)),
+    query(collection(db, COLECAO_TAREFAS), where('empresaId', '==', empresaId)),
     (snap) => {
       docsTarefas = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       emitirResumo();
@@ -263,7 +418,7 @@ export function escutarDadosDashboard(empresaId, callback) {
   );
 
   const unsubUsuarios = onSnapshot(
-    query(collection(db, 'usuarios'), where('empresaId', '==', empresaId)),
+    query(collection(db, COLECAO_USUARIOS), where('empresaId', '==', empresaId)),
     (snap) => {
       totalUsuarios = Math.max(1, snap.size);
       emitirResumo();
@@ -275,7 +430,7 @@ export function escutarDadosDashboard(empresaId, callback) {
   );
 
   const unsubEmpresa = onSnapshot(
-    doc(db, 'empresas', empresaId),
+    doc(db, COLECAO_EMPRESAS, empresaId),
     (snap) => {
       empresaDocData = snap.exists() ? { id: snap.id, ...snap.data() } : null;
       emitirResumo();

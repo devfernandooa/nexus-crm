@@ -54,6 +54,20 @@ import { FaWhatsapp } from 'react-icons/fa';
 const OPCOES_ITENS_POR_PAGINA = [10, 25, 50, 100];
 
 /**
+ * Classes padrão para botões principais e secundários alinhados à altura `h-9` dos controles.
+ */
+const BOTAO_PRIMARIO_CLASS =
+  'h-9 px-3.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 ' +
+  'bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 ' +
+  'text-white dark:text-slate-950 transition-colors shadow-2xs shrink-0 cursor-pointer';
+
+const BOTAO_SECUNDARIO_CLASS =
+  'h-9 px-3.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 ' +
+  'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 ' +
+  'text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 ' +
+  'transition-colors shadow-2xs shrink-0 cursor-pointer';
+
+/**
  * Remove todos os caracteres não numéricos de uma string.
  *
  * @param {string} [valor=''] - Texto contendo dígitos e máscaras.
@@ -368,10 +382,10 @@ function clienteTemNovoPedido(contato = {}) {
 
   return Boolean(
     contato.novoPedidoCliente ||
-      contato.recompraPendente ||
-      contato.solicitouNovaCompra ||
-      String(contato.flagAlerta || '').toLowerCase() === 'novo_pedido' ||
-      contato.novoPedidoEm
+    contato.recompraPendente ||
+    contato.solicitouNovaCompra ||
+    String(contato.flagAlerta || '').toLowerCase() === 'novo_pedido' ||
+    contato.novoPedidoEm
   );
 }
 
@@ -555,7 +569,7 @@ export default function Contatos() {
             .join(' • '),
         };
 
-        const resAtt = await atualizarContato(existente.id, dadosMerge);
+        const resAtt = await atualizarContato(existente.id, dadosMerge, dadosUsuario);
         if (resAtt?.sucesso) {
           if (chaveUnica) chavesJaProcessadas.add(chaveUnica);
           atualizados += 1;
@@ -563,7 +577,7 @@ export default function Contatos() {
           erros += 1;
         }
       } else {
-        const resAdd = await adicionarContato(payload, dadosUsuario.empresaId);
+        const resAdd = await adicionarContato(payload, dadosUsuario.empresaId, dadosUsuario);
         if (resAdd?.sucesso) {
           if (chaveUnica) chavesJaProcessadas.add(chaveUnica);
           criados += 1;
@@ -594,7 +608,11 @@ export default function Contatos() {
   }
 
   /**
-   * Armazena a referência DOM de cada linha/card de contato para scroll automático.
+   * Armazena ou remove a referência DOM de cada linha/card de contato para scroll automático.
+   *
+   * @param {string} id - Identificador do contato.
+   * @param {HTMLElement|null} elemento - Elemento DOM da linha ou card.
+   * @returns {void}
    */
   const setRowRef = useCallback((id, elemento) => {
     if (elemento) {
@@ -866,7 +884,7 @@ export default function Contatos() {
    * @returns {Promise<void>}
    */
   async function confirmarDelecao() {
-    const resultado = await deletarContato(idParaDeletar);
+    const resultado = await deletarContato(idParaDeletar, dadosUsuario);
     if (resultado.sucesso) {
       toast.success('Contato excluído com sucesso!');
       setIsConfirmOpen(false);
@@ -876,17 +894,20 @@ export default function Contatos() {
   }
 
   /**
-   * Salva a criação ou atualização do contato via `contatoService`.
+   * Salva um novo contato ou atualiza um contato existente a partir do formulário do modal.
    *
    * @async
-   * @param {Object} dados - Payload do formulário.
-   * @param {boolean} ehEdicao - Indica se é atualização de registro existente.
+   * @param {Object} dados - Dados preenchidos no formulário de contato.
+   * @param {boolean} ehEdicao - Indica se a operação atualiza um contato existente (`true`) ou cria um novo (`false`).
    * @returns {Promise<void>}
    */
   async function handleSalvarContato(dados, ehEdicao) {
+    const idEdicao = contatoParaEditar?.id;
+
+    // Garante que a edição use o contato selecionado e a criação use os dados do modal
     const resultado = ehEdicao
-      ? await atualizarContato(contatoParaEditar.id, dados)
-      : await adicionarContato(dados, dadosUsuario.empresaId);
+      ? await atualizarContato(idEdicao, dados, dadosUsuario)
+      : await adicionarContato(dados, dadosUsuario.empresaId, dadosUsuario);
 
     if (resultado.sucesso) {
       toast.success(ehEdicao ? 'Contato atualizado!' : 'Contato criado!');
@@ -908,7 +929,7 @@ export default function Contatos() {
             <button
               type="button"
               onClick={() => setIsImportCsvOpen(true)}
-              className="bg-white dark:bg-[#0b192c] hover:bg-slate-50 dark:hover:bg-slate-800/70 text-slate-700 dark:text-slate-200 border border-slate-200/90 dark:border-slate-700 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors w-full sm:w-auto justify-center shadow-2xs"
+              className={BOTAO_SECUNDARIO_CLASS}
             >
               <FileSpreadsheet size={16} /> Importar CSV
             </button>
@@ -916,7 +937,7 @@ export default function Contatos() {
             <button
               type="button"
               onClick={() => setIsImportPdfOpen(true)}
-              className="bg-white dark:bg-[#0b192c] hover:bg-slate-50 dark:hover:bg-slate-800/70 text-slate-700 dark:text-slate-200 border border-slate-200/90 dark:border-slate-700 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors w-full sm:w-auto justify-center shadow-2xs"
+              className={BOTAO_SECUNDARIO_CLASS}
             >
               <FileText size={16} /> Importar PDF
             </button>
@@ -924,7 +945,7 @@ export default function Contatos() {
             <button
               type="button"
               onClick={abrirModalCriar}
-              className="bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors w-full sm:w-auto justify-center shadow-2xs"
+              className={BOTAO_PRIMARIO_CLASS}
             >
               <Plus size={16} /> Novo Contato
             </button>
@@ -934,11 +955,11 @@ export default function Contatos() {
 
       {/* Barra de Filtros (Abas) e Busca */}
       <div className="flex flex-col md:flex-row justify-between items-stretch md:items-center gap-3 mb-4">
-        <div className="flex gap-1.5 bg-white dark:bg-[#0b192c] border border-slate-200/90 dark:border-slate-800 p-1 rounded-xl w-full md:w-auto shadow-2xs">
+        <div className="flex gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-1 rounded-lg w-full md:w-auto shadow-2xs">
           <button
             type="button"
             onClick={() => setFiltro('todos')}
-            className={`flex-1 md:flex-none px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all inline-flex items-center justify-center gap-1.5 ${
+            className={`flex-1 md:flex-none px-3.5 py-1.5 rounded-md text-xs sm:text-sm font-semibold transition-all inline-flex items-center justify-center gap-1.5 cursor-pointer ${
               filtro === 'todos'
                 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
                 : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
@@ -951,7 +972,7 @@ export default function Contatos() {
           <button
             type="button"
             onClick={() => setFiltro('leads')}
-            className={`flex-1 md:flex-none px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all inline-flex items-center justify-center gap-1.5 ${
+            className={`flex-1 md:flex-none px-3.5 py-1.5 rounded-md text-xs sm:text-sm font-semibold transition-all inline-flex items-center justify-center gap-1.5 cursor-pointer ${
               filtro === 'leads'
                 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
                 : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
@@ -964,7 +985,7 @@ export default function Contatos() {
           <button
             type="button"
             onClick={() => setFiltro('clientes')}
-            className={`flex-1 md:flex-none px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all inline-flex items-center justify-center gap-1.5 ${
+            className={`flex-1 md:flex-none px-3.5 py-1.5 rounded-md text-xs sm:text-sm font-semibold transition-all inline-flex items-center justify-center gap-1.5 cursor-pointer ${
               filtro === 'clientes'
                 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
                 : 'border border-transparent !text-slate-600 dark:!text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
@@ -977,22 +998,22 @@ export default function Contatos() {
 
         <div className="relative w-full md:w-80">
           <Search
-            className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500 pointer-events-none"
-            size={15}
+            className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+            size={14}
           />
           <input
             type="text"
             placeholder="Buscar por nome, CPF/CNPJ, canal, vendedor..."
             value={busca}
             onChange={(e) => setBusca(e.target.value)}
-            className="w-full h-9 pl-9 pr-8 text-xs sm:text-sm bg-white dark:bg-[#0b192c] border border-slate-200/90 dark:border-slate-800 rounded-xl text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 shadow-2xs transition-all"
+            className="w-full h-9 pl-8 pr-7 text-xs sm:text-sm rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-500 transition-all"
           />
           {busca && (
             <button
               type="button"
               onClick={() => setBusca('')}
               aria-label="Limpar busca"
-              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-md transition-colors"
+              className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded transition-colors cursor-pointer"
             >
               <X size={13} />
             </button>
@@ -1024,7 +1045,7 @@ export default function Contatos() {
             <button
               type="button"
               onClick={abrirModalCriar}
-              className="bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors shadow-2xs"
+              className={BOTAO_PRIMARIO_CLASS}
             >
               <Plus size={16} /> Adicionar Contato
             </button>
@@ -1105,7 +1126,9 @@ export default function Contatos() {
                         <td className="px-4 py-3 text-sm !text-slate-600 dark:!text-slate-300 whitespace-nowrap">
                           {contato.email ? (
                             <div className="relative inline-flex items-center group/tooltip">
-                              <span className="cursor-default">{resumirEmail(contato.email, 20)}</span>
+                              <span className="cursor-default">
+                                {resumirEmail(contato.email, 20)}
+                              </span>
                               <div
                                 role="tooltip"
                                 className="pointer-events-none opacity-0 group-hover/tooltip:opacity-100 transition-opacity duration-150 absolute bottom-full left-0 mb-2 z-30 w-max max-w-xs px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900 text-white dark:bg-slate-800 dark:text-slate-100 border border-slate-700/80 shadow-lg whitespace-nowrap"
@@ -1216,7 +1239,7 @@ export default function Contatos() {
                                 disabled={assumindoId === contato.id}
                                 onClick={() => handleAssumirAtendimento(contato)}
                                 title="Assumir atendimento deste lead"
-                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200/80 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 dark:hover:bg-emerald-500/25 disabled:opacity-50 transition-colors"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200/80 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 dark:hover:bg-emerald-500/25 disabled:opacity-50 transition-colors cursor-pointer"
                               >
                                 <UserCheck size={13} />
                                 {assumindoId === contato.id ? 'Assumindo...' : 'Assumir'}
@@ -1227,7 +1250,7 @@ export default function Contatos() {
                               type="button"
                               onClick={() => handleEditar(contato)}
                               title="Editar contato"
-                              className="p-1.5 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-500/10"
+                              className="p-1.5 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-500/10 cursor-pointer"
                             >
                               <Pencil size={15} />
                             </button>
@@ -1236,7 +1259,7 @@ export default function Contatos() {
                               type="button"
                               onClick={() => handleDeletar(contato.id)}
                               title="Excluir contato"
-                              className="p-1.5 text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-colors rounded-lg hover:bg-red-50 dark:hover:bg-red-500/10"
+                              className="p-1.5 text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-colors rounded-lg hover:bg-red-50 dark:hover:bg-red-500/10 cursor-pointer"
                             >
                               <Trash2 size={15} />
                             </button>
@@ -1365,7 +1388,7 @@ export default function Contatos() {
                           type="button"
                           disabled={assumindoId === contato.id}
                           onClick={() => handleAssumirAtendimento(contato)}
-                          className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs text-emerald-700 dark:text-emerald-300 font-semibold bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200/70 dark:border-emerald-500/25 hover:bg-emerald-100/80 dark:hover:bg-emerald-500/25 rounded-lg flex-1 whitespace-nowrap disabled:opacity-50 transition-colors"
+                          className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs text-emerald-700 dark:text-emerald-300 font-semibold bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200/70 dark:border-emerald-500/25 hover:bg-emerald-100/80 dark:hover:bg-emerald-500/25 rounded-lg flex-1 whitespace-nowrap disabled:opacity-50 transition-colors cursor-pointer"
                         >
                           <UserCheck size={13} className="shrink-0" />
                           <span>{assumindoId === contato.id ? 'Assumindo...' : 'Assumir'}</span>
@@ -1374,7 +1397,7 @@ export default function Contatos() {
                       <button
                         type="button"
                         onClick={() => handleEditar(contato)}
-                        className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-200 font-semibold bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg flex-1 whitespace-nowrap transition-colors"
+                        className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-200 font-semibold bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg flex-1 whitespace-nowrap transition-colors cursor-pointer"
                       >
                         <Pencil size={13} className="shrink-0" />
                         <span>Editar</span>
@@ -1382,7 +1405,7 @@ export default function Contatos() {
                       <button
                         type="button"
                         onClick={() => handleDeletar(contato.id)}
-                        className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs text-red-700 dark:text-red-300 font-semibold bg-red-50 dark:bg-red-500/15 border border-red-200/70 dark:border-red-500/25 hover:bg-red-100/80 dark:hover:bg-red-500/25 rounded-lg flex-1 whitespace-nowrap transition-colors"
+                        className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs text-red-700 dark:text-red-300 font-semibold bg-red-50 dark:bg-red-500/15 border border-red-200/70 dark:border-red-500/25 hover:bg-red-100/80 dark:hover:bg-red-500/25 rounded-lg flex-1 whitespace-nowrap transition-colors cursor-pointer"
                       >
                         <Trash2 size={13} className="shrink-0" />
                         <span>Excluir</span>
@@ -1418,7 +1441,7 @@ export default function Contatos() {
                     id="select-itens-pagina"
                     value={itensPorPagina}
                     onChange={(e) => setItensPorPagina(Number(e.target.value))}
-                    className="h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0b192c] text-slate-800 dark:text-slate-200 font-semibold text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                    className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 font-semibold text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-500 cursor-pointer transition-all"
                   >
                     {OPCOES_ITENS_POR_PAGINA.map((qtd) => (
                       <option key={qtd} value={qtd}>
@@ -1434,7 +1457,7 @@ export default function Contatos() {
                   type="button"
                   onClick={() => setPaginaAtual((p) => Math.max(1, p - 1))}
                   disabled={paginaSegura <= 1}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-45 disabled:pointer-events-none transition-colors"
+                  className="inline-flex items-center gap-1 h-8 px-2.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-45 disabled:pointer-events-none transition-colors cursor-pointer"
                 >
                   <ChevronLeft size={14} /> Anterior
                 </button>
@@ -1445,7 +1468,7 @@ export default function Contatos() {
                       key={numPag}
                       type="button"
                       onClick={() => setPaginaAtual(numPag)}
-                      className={`min-w-[30px] h-[30px] px-2 text-xs font-semibold rounded-lg border transition-colors tabular-nums ${
+                      className={`min-w-[32px] h-8 px-2 text-xs font-semibold rounded-lg border transition-colors tabular-nums cursor-pointer ${
                         numPag === paginaSegura
                           ? 'bg-emerald-600 text-white border-emerald-600 dark:bg-emerald-500 dark:text-slate-950 dark:border-emerald-500'
                           : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -1460,7 +1483,7 @@ export default function Contatos() {
                   type="button"
                   onClick={() => setPaginaAtual((p) => Math.min(totalPaginas, p + 1))}
                   disabled={paginaSegura >= totalPaginas}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-45 disabled:pointer-events-none transition-colors"
+                  className="inline-flex items-center gap-1 h-8 px-2.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-45 disabled:pointer-events-none transition-colors cursor-pointer"
                 >
                   Próxima <ChevronRight size={14} />
                 </button>

@@ -1,3 +1,14 @@
+/**
+ * @fileoverview Página de gestão de Tarefas e Lembretes do Nexus Hub.
+ *
+ * Responsabilidades:
+ * - Exibir tarefas em modo Quadro (Kanban com Drag-and-Drop) ou Lista.
+ * - Monitorar prazos e horários de lembretes em tempo real com painel de alertas e toasts.
+ * - Permitir criação, edição, movimentação de status, conclusão e exclusão com auditoria.
+ *
+ * @module pages/Tarefas
+ */
+
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useAuth } from '@/hooks/useAuth';
 import {
@@ -30,6 +41,29 @@ import {
   Filter,
   Sparkles,
 } from 'lucide-react';
+
+const BOTAO_PRIMARIO_CLASS =
+  'h-9 px-3.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 ' +
+  'bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 ' +
+  'text-white dark:text-slate-950 transition-colors shadow-2xs shrink-0 cursor-pointer disabled:opacity-60';
+
+const BOTAO_SECUNDARIO_CLASS =
+  'h-9 px-3.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 ' +
+  'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 ' +
+  'text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 ' +
+  'transition-colors shadow-2xs shrink-0 cursor-pointer';
+
+const INPUT_PADRAO_CLASS =
+  'w-full h-9 px-3 text-xs sm:text-sm rounded-lg ' +
+  'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 ' +
+  'text-slate-800 dark:text-slate-100 placeholder:text-slate-400 ' +
+  'focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-500 transition-all';
+
+const SELECT_PADRAO_CLASS =
+  'w-full h-9 px-3 text-xs sm:text-sm font-medium rounded-lg cursor-pointer ' +
+  'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 ' +
+  'text-slate-800 dark:text-slate-100 ' +
+  'focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-500 transition-all';
 
 const COLUNAS_KANBAN = [
   {
@@ -81,12 +115,24 @@ const OPCOES_LEMBRETE = [
   { valor: 1440, label: '1 dia antes' },
 ];
 
+/**
+ * Normaliza o status da tarefa para `'pendente'`, `'em_andamento'` ou `'concluida'`.
+ *
+ * @param {Object} tarefa - Objeto da tarefa.
+ * @returns {'pendente'|'em_andamento'|'concluida'}
+ */
 function obterStatusNormalizado(tarefa) {
   if (tarefa?.concluida || tarefa?.status === 'concluida') return 'concluida';
   if (tarefa?.status === 'em_andamento') return 'em_andamento';
   return 'pendente';
 }
 
+/**
+ * Formata data no padrão `AAAA-MM-DD` para `DD/MM/AAAA`.
+ *
+ * @param {string} dataStr - Data no formato ISO/curto.
+ * @returns {string}
+ */
 function formatarData(dataStr) {
   if (!dataStr) return '';
   const partes = String(dataStr).split('-');
@@ -96,6 +142,13 @@ function formatarData(dataStr) {
   return dataStr;
 }
 
+/**
+ * Verifica se a tarefa não concluída já ultrapassou a data/hora de vencimento.
+ *
+ * @param {Object} tarefa - Objeto da tarefa.
+ * @param {Date} [agora=new Date()] - Instante atual de referência.
+ * @returns {boolean}
+ */
 function verificarVencida(tarefa, agora = new Date()) {
   if (!tarefa?.dataVencimento || obterStatusNormalizado(tarefa) === 'concluida') {
     return false;
@@ -118,6 +171,11 @@ function verificarVencida(tarefa, agora = new Date()) {
   return agora.getTime() > limiteMs;
 }
 
+/**
+ * Componente principal da página de Tarefas e Lembretes.
+ *
+ * @returns {JSX.Element}
+ */
 export default function Tarefas() {
   const { user, dadosUsuario } = useAuth();
   const [tarefas, setTarefas] = useState([]);
@@ -190,7 +248,7 @@ export default function Tarefas() {
     return construirAlertasTarefas(tarefas, agora);
   }, [tarefas, agora]);
 
-  // Dispara notificação visual (toast + som/navegador se permitido) ao atingir horário ou vencimento
+  // Dispara notificação visual (toast) ao atingir horário ou vencimento
   useEffect(() => {
     if (!alertasAtivos.length) return;
 
@@ -270,6 +328,11 @@ export default function Tarefas() {
     });
   }, [tarefas, busca, filtroPrioridade, filtroSituacao, agora]);
 
+  /**
+   * Solicita permissão ao navegador para exibição de notificações nativas.
+   *
+   * @returns {void}
+   */
   function solicitarPermissaoNavegador() {
     if (!('Notification' in window)) {
       toast.error('Seu navegador não suporta notificações nativas.');
@@ -284,6 +347,12 @@ export default function Tarefas() {
     });
   }
 
+  /**
+   * Abre o modal para criar uma nova tarefa na coluna informada.
+   *
+   * @param {'pendente'|'em_andamento'|'concluida'} [statusInicial='pendente']
+   * @returns {void}
+   */
   function abrirModalNova(statusInicial = 'pendente') {
     setTarefaEditando(null);
     setForm({
@@ -299,6 +368,12 @@ export default function Tarefas() {
     setIsModalOpen(true);
   }
 
+  /**
+   * Abre o modal preenchido com os dados de uma tarefa existente para edição.
+   *
+   * @param {Object} tarefa - Tarefa selecionada.
+   * @returns {void}
+   */
   function abrirModalEditar(tarefa) {
     setTarefaEditando(tarefa);
     setForm({
@@ -314,6 +389,13 @@ export default function Tarefas() {
     setIsModalOpen(true);
   }
 
+  /**
+   * Salva uma nova tarefa ou atualiza uma tarefa existente e registra na auditoria.
+   *
+   * @async
+   * @param {import('react').FormEvent} e - Evento de envio do formulário.
+   * @returns {Promise<void>}
+   */
   async function handleSalvar(e) {
     e.preventDefault();
     if (!form.titulo.trim()) {
@@ -335,9 +417,13 @@ export default function Tarefas() {
     };
 
     if (tarefaEditando?.id) {
-      const res = await atualizarTarefa(tarefaEditando.id, payload);
+      const res = await atualizarTarefa(
+        tarefaEditando.id,
+        payload,
+        dadosUsuario,
+        tarefaEditando
+      );
       if (res.sucesso) {
-        // Permite reavaliar alerta caso data/hora tenha sido alterada
         alertasDisparadosRef.current.delete(`${tarefaEditando.id}__vencida`);
         alertasDisparadosRef.current.delete(`${tarefaEditando.id}__hoje`);
         alertasDisparadosRef.current.delete(`${tarefaEditando.id}__proximo`);
@@ -351,15 +437,13 @@ export default function Tarefas() {
       const res = await adicionarTarefa(
         payload,
         dadosUsuario.empresaId,
-        user.uid
+        user.uid,
+        dadosUsuario
       );
       if (res.sucesso) {
-        if (payload.status === 'concluida') {
-          // Garante consistência caso já seja criada como concluída
-          toast.success('Tarefa registrada!');
-        } else {
-          toast.success('Tarefa criada com sucesso!');
-        }
+        toast.success(
+          payload.status === 'concluida' ? 'Tarefa registrada!' : 'Tarefa criada com sucesso!'
+        );
         setIsModalOpen(false);
       } else {
         toast.error(res.erro || 'Erro ao criar tarefa.');
@@ -369,15 +453,27 @@ export default function Tarefas() {
     setSalvando(false);
   }
 
+  /**
+   * Alterna a tarefa entre concluída e pendente e registra a mudança na auditoria.
+   *
+   * @async
+   * @param {Object} tarefa - Tarefa alvo.
+   * @returns {Promise<void>}
+   */
   async function handleAlternarConclusao(tarefa) {
     if (!canWrite) return;
     const jaConcluida = obterStatusNormalizado(tarefa) === 'concluida';
     const proximoStatus = jaConcluida ? 'pendente' : 'concluida';
 
-    const res = await atualizarTarefa(tarefa.id, {
-      status: proximoStatus,
-      concluida: !jaConcluida,
-    });
+    const res = await atualizarTarefa(
+      tarefa.id,
+      {
+        status: proximoStatus,
+        concluida: !jaConcluida,
+      },
+      dadosUsuario,
+      tarefa
+    );
 
     if (res.sucesso) {
       toast.success(
@@ -388,7 +484,13 @@ export default function Tarefas() {
     }
   }
 
-  // Drag and Drop: clicar, segurar e arrastar entre colunas
+  /**
+   * Atualiza o status da tarefa ao soltá-la em outra coluna do Kanban e registra na auditoria.
+   *
+   * @async
+   * @param {import('@hello-pangea/dnd').DropResult} result - Resultado do evento de drag-and-drop.
+   * @returns {Promise<void>}
+   */
   async function handleDragEnd(result) {
     const { destination, source, draggableId } = result;
     if (!destination || !canWrite) return;
@@ -399,10 +501,10 @@ export default function Tarefas() {
       return;
     }
 
+    const tarefaAnterior = tarefas.find((t) => t.id === draggableId) || null;
     const novoStatus = destination.droppableId;
     const isConcluida = novoStatus === 'concluida';
 
-    // Atualização otimista local para transição instantânea sem piscar
     setTarefas((prev) =>
       prev.map((t) =>
         t.id === draggableId
@@ -411,19 +513,31 @@ export default function Tarefas() {
       )
     );
 
-    const res = await atualizarTarefa(draggableId, {
-      status: novoStatus,
-      concluida: isConcluida,
-    });
+    const res = await atualizarTarefa(
+      draggableId,
+      {
+        status: novoStatus,
+        concluida: isConcluida,
+      },
+      dadosUsuario,
+      tarefaAnterior
+    );
 
     if (!res.sucesso) {
       toast.error('Erro ao mover tarefa.');
     }
   }
 
+  /**
+   * Executa a exclusão definitiva da tarefa confirmada e registra na auditoria.
+   *
+   * @async
+   * @returns {Promise<void>}
+   */
   async function handleExcluir() {
     if (!confirmacaoExclusao.id) return;
-    const res = await deletarTarefa(confirmacaoExclusao.id);
+    const tarefaAlvo = tarefas.find((t) => t.id === confirmacaoExclusao.id) || null;
+    const res = await deletarTarefa(confirmacaoExclusao.id, dadosUsuario, tarefaAlvo);
     if (res.sucesso) {
       toast.success('Tarefa excluída.');
     } else {
@@ -434,9 +548,6 @@ export default function Tarefas() {
 
   const containerClass =
     'w-full max-md:h-[100dvh] max-md:max-h-[100dvh] max-md:overflow-y-auto max-md:overscroll-y-contain md:min-h-full md:h-auto md:overflow-visible overflow-x-hidden touch-pan-y flex flex-col px-4 sm:px-6 lg:px-7 py-4 sm:py-5 pb-28 md:pb-8 bg-slate-50/60 dark:bg-slate-950 transition-colors text-left space-y-4';
-
-  const inputClass =
-    'w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all';
 
   return (
     <div className={containerClass}>
@@ -449,10 +560,10 @@ export default function Tarefas() {
             <button
               type="button"
               onClick={() => setMostrarPainelAlertas((v) => !v)}
-              className={`relative inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold border transition-colors shadow-2xs ${
+              className={`relative h-9 px-3 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 border transition-colors shadow-2xs cursor-pointer ${
                 alertasAtivos.length > 0
                   ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-200 border-amber-200 dark:border-amber-500/30'
-                  : 'bg-white dark:bg-[#0b192c] text-slate-700 dark:text-slate-200 border-slate-200/90 dark:border-slate-800'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
               }`}
               title="Alternar painel de alertas e lembretes"
             >
@@ -463,19 +574,19 @@ export default function Tarefas() {
               )}
               <span className="hidden sm:inline">Alertas</span>
               {alertasAtivos.length > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-amber-600 text-white">
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-600 text-white leading-none">
                   {alertasAtivos.length}
                 </span>
               )}
             </button>
 
-            <div className="inline-flex rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0b192c] p-0.5 shadow-2xs">
+            <div className="inline-flex h-9 items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 shadow-2xs">
               <button
                 type="button"
                 onClick={() => setVisualizacao('kanban')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                className={`h-8 inline-flex items-center gap-1.5 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                   visualizacao === 'kanban'
-                    ? 'bg-emerald-600 text-white'
+                    ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950'
                     : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
@@ -484,9 +595,9 @@ export default function Tarefas() {
               <button
                 type="button"
                 onClick={() => setVisualizacao('lista')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                className={`h-8 inline-flex items-center gap-1.5 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                   visualizacao === 'lista'
-                    ? 'bg-emerald-600 text-white'
+                    ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950'
                     : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
@@ -498,7 +609,7 @@ export default function Tarefas() {
               <button
                 type="button"
                 onClick={() => abrirModalNova('pendente')}
-                className="bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors flex-1 sm:flex-initial shadow-2xs"
+                className={`${BOTAO_PRIMARIO_CLASS} flex-1 sm:flex-initial`}
               >
                 <Plus size={16} /> Nova Tarefa
               </button>
@@ -518,7 +629,7 @@ export default function Tarefas() {
             <button
               type="button"
               onClick={solicitarPermissaoNavegador}
-              className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:underline"
+              className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
             >
               Ativar alertas no navegador
             </button>
@@ -563,7 +674,7 @@ export default function Tarefas() {
                           const t = tarefas.find((item) => item.id === alerta.tarefaId);
                           if (t) abrirModalEditar(t);
                         }}
-                        className="px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors"
+                        className="h-8 px-2.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
                       >
                         Reagendar
                       </button>
@@ -573,7 +684,7 @@ export default function Tarefas() {
                           const t = tarefas.find((item) => item.id === alerta.tarefaId);
                           if (t) handleAlternarConclusao(t);
                         }}
-                        className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors"
+                        className="h-8 px-3 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 transition-colors cursor-pointer"
                       >
                         Concluir
                       </button>
@@ -593,7 +704,7 @@ export default function Tarefas() {
           onClick={() =>
             setFiltroSituacao((s) => (s === 'pendentes' ? 'todas' : 'pendentes'))
           }
-          className={`text-left bg-white dark:bg-[#0b192c] px-4 py-3 rounded-xl border shadow-2xs flex items-center justify-between transition-all ${
+          className={`text-left bg-white dark:bg-[#0b192c] px-4 py-3 rounded-xl border shadow-2xs flex items-center justify-between transition-all cursor-pointer ${
             filtroSituacao === 'pendentes'
               ? 'border-amber-400 ring-2 ring-amber-500/20'
               : 'border-slate-200/90 dark:border-slate-800 hover:border-slate-300'
@@ -645,7 +756,7 @@ export default function Tarefas() {
           onClick={() =>
             setFiltroSituacao((s) => (s === 'vencidas' ? 'todas' : 'vencidas'))
           }
-          className={`text-left bg-white dark:bg-[#0b192c] px-4 py-3 rounded-xl border shadow-2xs flex items-center justify-between transition-all ${
+          className={`text-left bg-white dark:bg-[#0b192c] px-4 py-3 rounded-xl border shadow-2xs flex items-center justify-between transition-all cursor-pointer ${
             filtroSituacao === 'vencidas'
               ? 'border-red-400 ring-2 ring-red-500/20'
               : 'border-slate-200/90 dark:border-slate-800 hover:border-slate-300'
@@ -669,15 +780,15 @@ export default function Tarefas() {
       <div className="flex flex-col sm:flex-row gap-2.5 shrink-0">
         <div className="relative flex-1">
           <Search
-            size={15}
-            className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+            size={14}
+            className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
           />
           <input
             type="text"
             value={busca}
             onChange={(e) => setBusca(e.target.value)}
             placeholder="Buscar tarefa por título ou descrição..."
-            className="w-full pl-9 pr-4 py-2 text-xs sm:text-sm bg-white dark:bg-[#0b192c] border border-slate-200/90 dark:border-slate-800 rounded-xl text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-2xs"
+            className="w-full h-9 pl-8 pr-3 text-xs sm:text-sm rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-500 transition-all"
           />
         </div>
 
@@ -690,7 +801,7 @@ export default function Tarefas() {
             <select
               value={filtroSituacao}
               onChange={(e) => setFiltroSituacao(e.target.value)}
-              className="pl-8 pr-3 py-2 text-xs sm:text-sm bg-white dark:bg-[#0b192c] border border-slate-200/90 dark:border-slate-800 rounded-xl text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-2xs"
+              className="h-9 pl-8 pr-3 text-xs sm:text-sm font-medium rounded-lg cursor-pointer bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-500 transition-all"
             >
               <option value="todas">Todas as Situações</option>
               <option value="vencidas">Vencidas</option>
@@ -702,7 +813,7 @@ export default function Tarefas() {
           <select
             value={filtroPrioridade}
             onChange={(e) => setFiltroPrioridade(e.target.value)}
-            className="px-3 py-2 text-xs sm:text-sm bg-white dark:bg-[#0b192c] border border-slate-200/90 dark:border-slate-800 rounded-xl text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-2xs"
+            className="h-9 px-3 text-xs sm:text-sm font-medium rounded-lg cursor-pointer bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-500 transition-all"
           >
             <option value="todas">Todas Prioridades</option>
             <option value="alta">Prioridade Alta</option>
@@ -757,7 +868,7 @@ export default function Tarefas() {
                         <button
                           type="button"
                           onClick={() => abrirModalNova(coluna.id)}
-                          className="p-1 rounded-lg text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 transition-colors"
+                          className="p-1 rounded-lg text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 transition-colors cursor-pointer"
                           title={`Adicionar em ${coluna.titulo}`}
                         >
                           <Plus size={14} />
@@ -835,7 +946,7 @@ export default function Tarefas() {
                                         <button
                                           type="button"
                                           onClick={() => abrirModalEditar(tarefa)}
-                                          className="p-1 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 rounded-md hover:bg-emerald-50 dark:hover:bg-emerald-500/10"
+                                          className="p-1 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 rounded-md hover:bg-emerald-50 dark:hover:bg-emerald-500/10 cursor-pointer"
                                           title="Editar tarefa"
                                         >
                                           <Pencil size={13} />
@@ -849,7 +960,7 @@ export default function Tarefas() {
                                               titulo: tarefa.titulo,
                                             })
                                           }
-                                          className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded-md hover:bg-red-50 dark:hover:bg-red-500/10"
+                                          className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded-md hover:bg-red-50 dark:hover:bg-red-500/10 cursor-pointer"
                                           title="Excluir tarefa"
                                         >
                                           <Trash2 size={13} />
@@ -947,7 +1058,7 @@ export default function Tarefas() {
                         type="button"
                         disabled={!canWrite}
                         onClick={() => handleAlternarConclusao(tarefa)}
-                        className={`mt-0.5 w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                        className={`mt-0.5 w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                           concluida
                             ? 'bg-emerald-600 border-emerald-600 text-white'
                             : 'border-slate-300 dark:border-slate-600 hover:border-emerald-500'
@@ -1021,7 +1132,7 @@ export default function Tarefas() {
                         <button
                           type="button"
                           onClick={() => abrirModalEditar(tarefa)}
-                          className="p-1.5 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-500/10 transition-colors"
+                          className="p-1.5 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-500/10 transition-colors cursor-pointer"
                           title="Editar tarefa"
                         >
                           <Pencil size={15} />
@@ -1035,7 +1146,7 @@ export default function Tarefas() {
                               titulo: tarefa.titulo,
                             })
                           }
-                          className="p-1.5 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded-lg hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors"
+                          className="p-1.5 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded-lg hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors cursor-pointer"
                           title="Excluir tarefa"
                         >
                           <Trash2 size={15} />
@@ -1068,7 +1179,7 @@ export default function Tarefas() {
               onChange={(e) =>
                 setForm((prev) => ({ ...prev, titulo: e.target.value }))
               }
-              className={inputClass}
+              className={INPUT_PADRAO_CLASS}
               required
               placeholder="Ex.: Enviar proposta comercial atualizada"
             />
@@ -1084,7 +1195,7 @@ export default function Tarefas() {
               onChange={(e) =>
                 setForm((prev) => ({ ...prev, descricao: e.target.value }))
               }
-              className={`${inputClass} resize-none`}
+              className="w-full px-3 py-2 text-xs sm:text-sm rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-500 transition-all resize-none"
               placeholder="Contexto ou próximos passos da tarefa..."
             />
           </div>
@@ -1100,7 +1211,7 @@ export default function Tarefas() {
                 onChange={(e) =>
                   setForm((prev) => ({ ...prev, dataVencimento: e.target.value }))
                 }
-                className={inputClass}
+                className={INPUT_PADRAO_CLASS}
               />
             </div>
 
@@ -1114,7 +1225,7 @@ export default function Tarefas() {
                 onChange={(e) =>
                   setForm((prev) => ({ ...prev, horaVencimento: e.target.value }))
                 }
-                className={inputClass}
+                className={INPUT_PADRAO_CLASS}
               />
             </div>
           </div>
@@ -1152,7 +1263,7 @@ export default function Tarefas() {
                       lembreteMinutos: Number(e.target.value),
                     }))
                   }
-                  className={inputClass}
+                  className={SELECT_PADRAO_CLASS}
                 >
                   {OPCOES_LEMBRETE.map((op) => (
                     <option key={op.valor} value={op.valor}>
@@ -1174,7 +1285,7 @@ export default function Tarefas() {
                 onChange={(e) =>
                   setForm((prev) => ({ ...prev, prioridade: e.target.value }))
                 }
-                className={inputClass}
+                className={SELECT_PADRAO_CLASS}
               >
                 <option value="baixa">Baixa</option>
                 <option value="media">Média</option>
@@ -1191,7 +1302,7 @@ export default function Tarefas() {
                 onChange={(e) =>
                   setForm((prev) => ({ ...prev, status: e.target.value }))
                 }
-                className={inputClass}
+                className={SELECT_PADRAO_CLASS}
               >
                 <option value="pendente">Pendente</option>
                 <option value="em_andamento">Em Andamento</option>
@@ -1204,14 +1315,14 @@ export default function Tarefas() {
             <button
               type="button"
               onClick={() => setIsModalOpen(false)}
-              className="px-4 py-2 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
+              className={BOTAO_SECUNDARIO_CLASS}
             >
               Cancelar
             </button>
             <button
               type="submit"
               disabled={salvando}
-              className="px-4 py-2 text-xs sm:text-sm bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 rounded-lg font-semibold disabled:opacity-60 transition-colors"
+              className={BOTAO_PRIMARIO_CLASS}
             >
               {salvando
                 ? 'Salvando...'

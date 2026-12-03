@@ -6,8 +6,11 @@
  *   de movimentação rápida) e Lista ordenável, com KPIs em tempo real, busca textual
  *   e filtro de produtos/serviços mais vendidos.
  * - Gerenciar o modal de criação e edição de negócios com cálculo automático de desconto PIX,
- *   vinculação inteligente de contato/lead (`garantirContatoVinculado`) e diagnóstico
- *   automático de histórico comercial (`1.º Pedido` vs. `Recompra`) via `verificarPrimeiroPedido`.
+ *   vinculação inteligente de contato/lead (`garantirContatoVinculado`), diagnóstico
+ *   automático de histórico comercial (`1.º Pedido` vs. `Recompra`) via `verificarPrimeiroPedido`
+ *   e registro de auditoria com `dadosUsuario`.
+ * - Exibir atalho de ícone (`ShieldCheck`) para a trilha de auditoria filtrada do negócio
+ *   em edição (restrito a administradores).
  * - Integrar o `NegocioDrawer` para inspeção de timeline/follow-ups e o `ModalConfigurarFunil`
  *   para administradores gerenciarem etapas do pipeline.
  *
@@ -15,6 +18,7 @@
  */
 
 import { useState, useEffect, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { db } from '@/firebase-config';
 import { useAuth } from '@/hooks/useAuth';
@@ -52,6 +56,7 @@ import {
   X,
   Repeat,
   Sparkles,
+  ShieldCheck,
 } from 'lucide-react';
 import { DragDropContext } from '@hello-pangea/dnd';
 import ListView from '@/features/negocios/ListView';
@@ -143,12 +148,13 @@ const extrairItensDoNegocio = (negocio) => {
  * @returns {JSX.Element}
  */
 export default function Negocios() {
+  const navigate = useNavigate();
   const { dadosUsuario, user } = useAuth();
   const isMobile = useIsMobile();
 
   const roleAtual = String(dadosUsuario?.role || '').trim().toLowerCase();
   const uidAtual = user?.uid || dadosUsuario?.uid || '';
-  const isAdmin = roleAtual === 'admin';
+  const isAdmin = roleAtual === 'admin' || roleAtual === 'administrador';
   const isLeitor = roleAtual === 'leitor';
 
   const [vendedores, setVendedores] = useState([]);
@@ -367,7 +373,9 @@ export default function Negocios() {
         const users = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
         setVendedores(
           users.filter((u) =>
-            ['vendedor', 'admin'].includes(String(u.role || '').trim().toLowerCase())
+            ['vendedor', 'admin', 'administrador'].includes(
+              String(u.role || '').trim().toLowerCase()
+            )
           )
         );
       },
@@ -543,7 +551,9 @@ export default function Negocios() {
 
     const idResp = n.responsavelId || n.vendedorId || '';
     const vendEncontrado = vendedores.find((v) => v.id === idResp || v.uid === idResp);
-    setResponsavelId(vendEncontrado ? vendEncontrado.uid || vendEncontrado.id : idResp || uidAtual);
+    setResponsavelId(
+      vendEncontrado ? vendEncontrado.uid || vendEncontrado.id : idResp || uidAtual
+    );
 
     setContatoSelecionadoId(n.contatoId || '');
     setContato(n.contato || '');
@@ -555,8 +565,23 @@ export default function Negocios() {
   };
 
   /**
+   * Fecha o modal de edição/criação e navega para a trilha de auditoria
+   * filtrada pelo negócio atualmente em edição.
+   *
+   * @returns {void}
+   */
+  const handleVerAuditoriaNegocio = () => {
+    if (!negocioEditando) return;
+    setIsFormModalOpen(false);
+    navigate(
+      `/app/auditoria?modulo=negocios&entidadeId=${encodeURIComponent(negocioEditando)}`
+    );
+  };
+
+  /**
    * Submete o formulário de criação ou atualização de negócio, garantindo o vínculo
-   * com `contatos` e classificando automaticamente entre `primeiro_negocio` e `recompra`.
+   * com `contatos`, classificando entre `primeiro_negocio` e `recompra` e registrando
+   * a ação na trilha de auditoria com o usuário autenticado.
    *
    * @async
    * @param {import('react').FormEvent} e
@@ -651,9 +676,10 @@ export default function Negocios() {
         ...(contatoId ? { contatoId } : {}),
       };
 
+      // Repassa dadosUsuario para identificar o autor real na coleção audit_logs
       const res = negocioEditando
-        ? await atualizarNegocio(negocioEditando, dados)
-        : await adicionarNegocio(dados, empresaId);
+        ? await atualizarNegocio(negocioEditando, dados, dadosUsuario)
+        : await adicionarNegocio(dados, empresaId, dadosUsuario);
 
       if (res.sucesso) {
         toast.success(
@@ -931,6 +957,25 @@ export default function Negocios() {
         }
       >
         <form id="form-negocio" onSubmit={handleSubmit} className="space-y-4 pb-16">
+          {/* Cabeçalho da seção com atalho discreto de ícone para Auditoria na edição */}
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Dados do Negócio
+            </span>
+
+            {isAdmin && negocioEditando && (
+              <button
+                type="button"
+                onClick={handleVerAuditoriaNegocio}
+                title="Ver auditoria deste negócio"
+                aria-label="Ver auditoria deste negócio"
+                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 hover:text-emerald-600 hover:border-emerald-200 hover:bg-emerald-50 dark:text-slate-400 dark:hover:text-emerald-300 dark:hover:border-emerald-500/30 dark:hover:bg-emerald-500/15 transition-colors"
+              >
+                <ShieldCheck size={15} />
+              </button>
+            )}
+          </div>
+
           {/* Dados do Negócio */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>

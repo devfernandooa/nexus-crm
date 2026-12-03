@@ -2,7 +2,8 @@
  * @fileoverview Serviço de domínio e persistência para a coleção `negocios` no Cloud Firestore.
  * Responsável pelo ciclo de vida comercial (criação, atualização, exclusão, escuta em tempo real),
  * normalização de itens/pedidos, cálculo financeiro seguro (incluindo descontos PIX),
- * classificação automática entre primeiro pedido e recompra e promoção de leads para clientes.
+ * classificação automática entre primeiro pedido e recompra, promoção de leads para clientes
+ * e registro de trilha de auditoria em `audit_logs`[cite: 11].
  *
  * @module services/negocioService
  */
@@ -22,6 +23,9 @@ import {
   getDocs,
   arrayUnion,
 } from 'firebase/firestore';
+import { registrarAuditoria } from '@/services/auditoriaService';
+
+const COLECAO_NEGOCIOS = 'negocios';
 
 /**
  * Representa um item normalizado dentro de um pedido/negócio.
@@ -64,6 +68,20 @@ function ehEtapaGanha(status = '') {
 }
 
 /**
+ * Formata valor numérico em moeda BRL para compor resumos legíveis de auditoria.
+ *
+ * @param {number|string} [valor=0] - Valor monetário.
+ * @returns {string} Valor formatado em `pt-BR` (`R$ ...`).
+ */
+function formatarMoedaResumo(valor = 0) {
+  const numero = Number(valor) || 0;
+  return new Intl.NumberFormat('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+  }).format(numero);
+}
+
+/**
  * Consulta o histórico de negócios e o perfil do contato no Firestore para determinar
  * se uma nova oportunidade corresponde ao primeiro pedido ou a uma recompra.
  *
@@ -85,7 +103,7 @@ export async function verificarPrimeiroPedido(empresaId, contatoId) {
   const [negociosSnap, contatoSnap] = await Promise.all([
     getDocs(
       query(
-        collection(db, 'negocios'),
+        collection(db, COLECAO_NEGOCIOS),
         where('empresaId', '==', empresaId),
         where('contatoId', '==', contatoId)
       )
@@ -195,8 +213,8 @@ async function promoverContatoParaCliente(contatoId, pedidos = [], valorNegocio 
 
 /**
  * Cria um novo negócio na coleção `negocios` vinculado ao tenant (`empresaId`),
- * calculando valores brutos, descontos PIX, ordenação inicial no Kanban e
- * classificação automática entre primeiro pedido e recompra.
+ * calculando valores brutos, descontos PIX, ordenação inicial no Kanban,
+ * classificação automática entre primeiro pedido e recompra e registrando auditoria.
  *
  * @async
  * @param {Object} dados - Dados do negócio a ser criado.
@@ -212,9 +230,10 @@ async function promoverContatoParaCliente(contatoId, pedidos = [], valorNegocio 
  * @param {string} [dados.responsavelId] - UID do vendedor responsável.
  * @param {number} [dados.ordem] - Posição inicial no eixo Y do Kanban.
  * @param {string} empresaId - ID da empresa proprietária do registro.
+ * @param {Object|null} [usuario=null] - Usuário autenticado que executou a criação.
  * @returns {Promise<{sucesso: boolean, id?: string, tipoNegocio?: string, ehPrimeiroPedido?: boolean, erro?: string}>}
  */
-export async function adicionarNegocio(dados, empresaId) {
+export async function adicionarNegocio(dados, empresaId, usuario = null) {
   try {
     const pedidosFormatados = normalizarPedidos(dados.produtos, dados.pedidos);
     const totalPedidos = pedidosFormatados.reduce(
@@ -260,8 +279,7 @@ export async function adicionarNegocio(dados, empresaId) {
         ? dados.ordem
         : Date.now();
 
-    const ref = collection(db, 'negocios');
-    const docRef = await addDoc(ref, {
+    const payloadNegocio = {
       ...dados,
       empresaId,
       tipoNegocio,
@@ -276,10 +294,28 @@ export async function adicionarNegocio(dados, empresaId) {
       valorTotal: totalPedidos || valorBruto,
       dataCriacao: serverTimestamp(),
       atualizadoEm: serverTimestamp(),
-    });
+    };
+
+    const ref = collection(db, COLECAO_NEGOCIOS);
+    const docRef = await addDoc(ref, payloadNegocio);
 
     if (ehEtapaGanha(dados.status) && dados.contatoId) {
       await promoverContatoParaCliente(dados.contatoId, pedidosFormatados, valorFinal);
+    }
+
+    // Registra criação do negócio na trilha de auditoria
+    if (empresaId) {
+      const tituloNegocio = dados.titulo || dados.nome || docRef.id;
+      await registrarAuditoria({
+        empresaId,
+        modulo: 'negocios',
+        acao: 'criar',
+        entidadeId: docRef.id,
+        entidadeNome: tituloNegocio,
+        resumo: `Criou negócio "${tituloNegocio}" (${formatarMoedaResumo(valorFinal)})`,
+        usuario,
+        depois: { id: docRef.id, ...payloadNegocio },
+      });
     }
 
     return {
@@ -296,14 +332,15 @@ export async function adicionarNegocio(dados, empresaId) {
 
 /**
  * Atalho semântico para criar um negócio realizando previamente o diagnóstico
- * de primeiro pedido vs. recompra do contato vinculado.
+ * de primeiro pedido vs. recompra do contato vinculado e registrando auditoria.
  *
  * @async
  * @param {Object} dados - Dados do negócio (deve conter `contatoId` quando vinculado a um contato).
  * @param {string} empresaId - ID da empresa no Firestore.
+ * @param {Object|null} [usuario=null] - Usuário autenticado que executou a ação.
  * @returns {Promise<{sucesso: boolean, id?: string, tipoNegocio?: string, ehPrimeiroPedido?: boolean, erro?: string}>}
  */
-export async function criarNegocioComTipo(dados, empresaId) {
+export async function criarNegocioComTipo(dados, empresaId, usuario = null) {
   const { ehPrimeiroPedido, quantidadeNegocios, jaEhCliente, tipoNegocio } =
     await verificarPrimeiroPedido(empresaId, dados.contatoId);
 
@@ -315,21 +352,34 @@ export async function criarNegocioComTipo(dados, empresaId) {
       jaEhCliente,
       numeroPedidoEstimado: quantidadeNegocios + 1,
     },
-    empresaId
+    empresaId,
+    usuario
   );
 }
 
 /**
- * Atualiza um negócio existente no Firestore, recalculando pedidos quando enviados
- * e promovendo o contato vinculado para `Cliente` caso a etapa passe a ser ganha.
+ * Atualiza um negócio existente no Firestore, recalculando pedidos quando enviados,
+ * promovendo o contato vinculado para `Cliente` caso a etapa passe a ser ganha
+ * e registrando o diff (`antes` vs. `depois`) na trilha de auditoria.
  *
  * @async
  * @param {string} id - ID do documento na coleção `negocios`.
  * @param {Object} dados - Campos parciais ou completos a atualizar.
+ * @param {Object|null} [usuario=null] - Usuário autenticado que executou a atualização.
  * @returns {Promise<{sucesso: boolean, erro?: string}>}
  */
-export async function atualizarNegocio(id, dados) {
+export async function atualizarNegocio(id, dados, usuario = null) {
   try {
+    if (!id) {
+      return { sucesso: false, erro: 'ID do negócio não informado.' };
+    }
+
+    const ref = doc(db, COLECAO_NEGOCIOS, id);
+    const snapAntes = await getDoc(ref);
+    const dadosAntes = snapAntes.exists()
+      ? { id: snapAntes.id, ...snapAntes.data() }
+      : null;
+
     const pedidosFormatados =
       dados.produtos || dados.pedidos
         ? normalizarPedidos(dados.produtos, dados.pedidos)
@@ -351,15 +401,42 @@ export async function atualizarNegocio(id, dados) {
       atualizadoEm: serverTimestamp(),
     };
 
-    const ref = doc(db, 'negocios', id);
     await updateDoc(ref, payload);
 
-    if (ehEtapaGanha(dados.status) && dados.contatoId) {
+    const contatoIdAlvo = dados.contatoId || dadosAntes?.contatoId || '';
+    if (ehEtapaGanha(dados.status) && contatoIdAlvo) {
       await promoverContatoParaCliente(
-        dados.contatoId,
-        pedidosFormatados || dados.pedidos || [],
-        dados.valor ?? totalPedidos ?? 0
+        contatoIdAlvo,
+        pedidosFormatados || dados.pedidos || dadosAntes?.pedidos || [],
+        dados.valor ?? totalPedidos ?? dadosAntes?.valor ?? 0
       );
+    }
+
+    // Registra edição com destaque caso haja mudança de etapa/status
+    const empresaId = dadosAntes?.empresaId || dados?.empresaId || '';
+    if (empresaId) {
+      const tituloNegocio =
+        dados.titulo || dados.nome || dadosAntes?.titulo || dadosAntes?.nome || id;
+      const etapaAnterior = dadosAntes?.status || dadosAntes?.etapa || '';
+      const etapaNova = dados.status || dados.etapa || '';
+      const mudouEtapa =
+        Boolean(etapaAnterior && etapaNova) && etapaAnterior !== etapaNova;
+
+      const resumo = mudouEtapa
+        ? `Moveu negócio "${tituloNegocio}" de "${etapaAnterior}" para "${etapaNova}"`
+        : `Atualizou negócio "${tituloNegocio}"`;
+
+      await registrarAuditoria({
+        empresaId,
+        modulo: 'negocios',
+        acao: 'atualizar',
+        entidadeId: id,
+        entidadeNome: tituloNegocio,
+        resumo,
+        usuario,
+        antes: dadosAntes,
+        depois: { ...(dadosAntes || {}), ...payload },
+      });
     }
 
     return { sucesso: true };
@@ -370,16 +447,45 @@ export async function atualizarNegocio(id, dados) {
 }
 
 /**
- * Remove permanentemente um negócio do Firestore.
+ * Remove permanentemente um negócio do Firestore preservando o snapshot em `audit_logs`.
  *
  * @async
  * @param {string} id - ID do documento na coleção `negocios`.
+ * @param {Object|null} [usuario=null] - Usuário autenticado que executou a exclusão.
  * @returns {Promise<{sucesso: boolean, erro?: string}>}
  */
-export async function deletarNegocio(id) {
+export async function deletarNegocio(id, usuario = null) {
   try {
-    const ref = doc(db, 'negocios', id);
+    if (!id) {
+      return { sucesso: false, erro: 'ID do negócio não informado.' };
+    }
+
+    const ref = doc(db, COLECAO_NEGOCIOS, id);
+    const snapAntes = await getDoc(ref);
+    const dadosAntes = snapAntes.exists()
+      ? { id: snapAntes.id, ...snapAntes.data() }
+      : null;
+
     await deleteDoc(ref);
+
+    // Registra exclusão preservando os dados anteriores do negócio
+    const empresaId = dadosAntes?.empresaId || '';
+    if (empresaId) {
+      const tituloNegocio = dadosAntes?.titulo || dadosAntes?.nome || id;
+      await registrarAuditoria({
+        empresaId,
+        modulo: 'negocios',
+        acao: 'excluir',
+        entidadeId: id,
+        entidadeNome: tituloNegocio,
+        resumo: `Excluiu negócio "${tituloNegocio}" (${formatarMoedaResumo(
+          dadosAntes?.valor
+        )})`,
+        usuario,
+        antes: dadosAntes,
+      });
+    }
+
     return { sucesso: true };
   } catch (error) {
     console.error('Erro ao deletar negócio:', error);
@@ -410,7 +516,7 @@ export function escutarNegocios(empresaId, userRole, userId, callback) {
     return () => {};
   }
 
-  const ref = collection(db, 'negocios');
+  const ref = collection(db, COLECAO_NEGOCIOS);
   const constraints = [where('empresaId', '==', empresaId)];
 
   if (roleNormalizada === 'vendedor') {
@@ -454,7 +560,7 @@ export async function buscarContagemNegociosPorEtapa(empresaId, userRole = '', u
     if (!empresaId) return { sucesso: true, dados: {} };
 
     const roleNormalizada = String(userRole || '').trim().toLowerCase();
-    const ref = collection(db, 'negocios');
+    const ref = collection(db, COLECAO_NEGOCIOS);
     const constraints = [where('empresaId', '==', empresaId)];
 
     if (roleNormalizada === 'vendedor' && userId) {

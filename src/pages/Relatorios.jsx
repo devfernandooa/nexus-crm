@@ -1,3 +1,14 @@
+/**
+ * @fileoverview Página de Relatórios e Gráficos de Vendas do Nexus Hub.
+ *
+ * Responsabilidades:
+ * - Filtrar negócios por análise, vendedor, etapa, origem, período, datas e busca textual.
+ * - Exibir KPIs compactos com ícones coloridos e pódios (1º, 2º e 3º lugar) de vendedores, produtos e serviços.
+ * - Renderizar gráficos coloridos (pizza/rosca e barras) e exportar dados em CSV ou PDF.
+ *
+ * @module pages/Relatorios
+ */
+
 import { db } from '@/firebase-config';
 import { collection, doc, getDoc, onSnapshot, query, where } from 'firebase/firestore';
 import { useState, useEffect, useRef, useMemo } from 'react';
@@ -31,15 +42,57 @@ import {
   BarChart3,
   Award,
   Package,
-  Filter,
-  ArrowUpDown,
+  Wrench,
+  Search,
   RotateCcw,
+  Trophy,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import Papa from 'papaparse';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 
+const CORES_GRAFICO = [
+  '#10b981', // esmeralda
+  '#3b82f6', // azul royal
+  '#f59e0b', // âmbar
+  '#8b5cf6', // violeta
+  '#06b6d4', // ciano
+  '#ef4444', // vermelho
+  '#ec4899', // rosa
+];
+
+const CORES_RANKING = ['#f59e0b', '#3b82f6', '#8b5cf6', '#06b6d4', '#10b981'];
+
+const MEDALHA_POSICAO = {
+  0: {
+    rotulo: '1º',
+    badge:
+      'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-500/20 dark:text-amber-300 dark:border-amber-500/40',
+  },
+  1: {
+    rotulo: '2º',
+    badge:
+      'bg-sky-100 text-sky-800 border-sky-300 dark:bg-sky-500/20 dark:text-sky-300 dark:border-sky-500/40',
+  },
+  2: {
+    rotulo: '3º',
+    badge:
+      'bg-violet-100 text-violet-800 border-violet-300 dark:bg-violet-500/20 dark:text-violet-300 dark:border-violet-500/40',
+  },
+};
+
+const CONTROLE_FILTRO_CLASS =
+  'h-9 px-2.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/90 ' +
+  'rounded-lg text-slate-700 dark:text-slate-200 font-medium ' +
+  'focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-500 transition-colors cursor-pointer';
+
+/**
+ * Converte valores numéricos ou strings monetárias em número finito.
+ *
+ * @param {number|string|null|undefined} valor
+ * @returns {number}
+ */
 function parseValorNumerico(valor) {
   if (typeof valor === 'number') return Number.isFinite(valor) ? valor : 0;
   if (typeof valor === 'string') {
@@ -54,6 +107,12 @@ function parseValorNumerico(valor) {
   return 0;
 }
 
+/**
+ * Extrai timestamp em milissegundos de campos de data de um negócio.
+ *
+ * @param {Object} item
+ * @returns {number}
+ */
 function extrairDataMillis(item) {
   const candidato =
     item?.dataCriacao ?? item?.criadoEm ?? item?.createdAt ?? item?.atualizadoEm ?? null;
@@ -65,6 +124,14 @@ function extrairDataMillis(item) {
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
+/**
+ * Resolve o nome do vendedor ou responsável associado ao negócio.
+ *
+ * @param {Object} negocio
+ * @param {Record<string, string>} mapaUsuarios
+ * @param {string} [fallbackNome]
+ * @returns {string}
+ */
 function extrairNomeVendedor(negocio, mapaUsuarios, fallbackNome) {
   const direto =
     negocio?.vendedorNome ||
@@ -88,11 +155,90 @@ function extrairNomeVendedor(negocio, mapaUsuarios, fallbackNome) {
   return fallbackNome || 'Equipe Comercial';
 }
 
+/**
+ * Normaliza a origem/canal do negócio.
+ *
+ * @param {Object} negocio
+ * @returns {string}
+ */
 function extrairOrigemCanal(negocio) {
   const origem = String(negocio?.origem || negocio?.canal || '').trim();
   return origem ? origem.toLowerCase() : 'manual';
 }
 
+/**
+ * Card de pódio com o Top 3 (1º, 2º e 3º lugar).
+ *
+ * @param {Object} props
+ * @param {string} props.titulo
+ * @param {JSX.Element} props.icone
+ * @param {string} props.iconeStyle
+ * @param {Array<{nome: string, subtitulo: string, detalhe: string}>} props.itens
+ * @param {string} props.vazioTexto
+ * @returns {JSX.Element}
+ */
+function CardTopTres({ titulo, icone, iconeStyle, itens, vazioTexto }) {
+  const top3 = (itens || []).slice(0, 3);
+
+  return (
+    <div className="bg-white dark:bg-[#0b192c] p-3.5 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex flex-col justify-between min-w-0">
+      <div className="flex items-center justify-between gap-2 mb-2.5">
+        <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+          {titulo}
+        </h3>
+        <span className={`p-1.5 rounded-lg shrink-0 ${iconeStyle}`}>{icone}</span>
+      </div>
+
+      {top3.length === 0 ? (
+        <p className="text-xs text-slate-500 dark:text-slate-400 py-4 text-center">
+          {vazioTexto}
+        </p>
+      ) : (
+        <ol className="space-y-2">
+          {top3.map((item, idx) => {
+            const medalha = MEDALHA_POSICAO[idx] || {
+              rotulo: `${idx + 1}º`,
+              badge:
+                'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+            };
+
+            return (
+              <li
+                key={`${item.nome}-${idx}`}
+                className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-slate-50/80 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800 min-w-0"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`w-6 h-6 rounded-md border text-[11px] font-bold inline-flex items-center justify-center shrink-0 tabular-nums ${medalha.badge}`}
+                  >
+                    {medalha.rotulo}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                      {item.nome}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                      {item.subtitulo}
+                    </p>
+                  </div>
+                </div>
+                <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 tabular-nums shrink-0">
+                  {item.detalhe}
+                </span>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Componente principal da página de Relatórios e Gráficos de Vendas.
+ *
+ * @returns {JSX.Element}
+ */
 export default function Relatorios() {
   const { dadosUsuario } = useAuth();
   const { negocios: negociosKanban, colunas, loading: loadingKanban } = useNegociosKanban(
@@ -106,6 +252,7 @@ export default function Relatorios() {
   const [membrosEquipe, setMembrosEquipe] = useState([]);
   const [loadingExtra, setLoadingExtra] = useState(true);
 
+  const [buscaTexto, setBuscaTexto] = useState('');
   const [filtroDestaque, setFiltroDestaque] = useState('todos');
   const [filtroVendedor, setFiltroVendedor] = useState('todos');
   const [filtroStatus, setFiltroStatus] = useState('todos');
@@ -183,6 +330,12 @@ export default function Relatorios() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  /**
+   * Formata valor numérico como moeda brasileira (`BRL`).
+   *
+   * @param {number|string} valor
+   * @returns {string}
+   */
   const formatarMoeda = (valor) =>
     new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(
       Number(valor) || 0
@@ -249,9 +402,28 @@ export default function Relatorios() {
     const fimCustomMs = dataFim ? new Date(`${dataFim}T23:59:59.999`).getTime() : null;
     const fallbackVendedor =
       dadosUsuario?.nome || dadosUsuario?.email?.split('@')[0] || 'Equipe Comercial';
+    const termoBusca = buscaTexto.trim().toLowerCase();
 
     const filtrados = base.filter((n) => {
       const ms = extrairDataMillis(n);
+      const nomeVend = extrairNomeVendedor(n, mapaUsuarios, fallbackVendedor);
+
+      if (termoBusca) {
+        const alvo = [
+          n.titulo,
+          n.contato,
+          n.clienteNome,
+          n.empresa,
+          nomeVend,
+          ...(Array.isArray(n.produtos)
+            ? n.produtos.map((item) => (typeof item === 'string' ? item : item?.nome))
+            : []),
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!alvo.includes(termoBusca)) return false;
+      }
 
       if (periodo !== 'todos' && ms) {
         if (periodo === '7d' && ms < agora - 7 * 24 * 60 * 60 * 1000) return false;
@@ -262,13 +434,12 @@ export default function Relatorios() {
       if (inicioCustomMs && ms && ms < inicioCustomMs) return false;
       if (fimCustomMs && ms && ms > fimCustomMs) return false;
 
-      if (filtroVendedor !== 'todos') {
-        const nomeVend = extrairNomeVendedor(n, mapaUsuarios, fallbackVendedor);
-        if (nomeVend !== filtroVendedor) return false;
+      if (filtroVendedor !== 'todos' && nomeVend !== filtroVendedor) {
+        return false;
       }
 
-      if (filtroOrigem !== 'todos') {
-        if (extrairOrigemCanal(n) !== filtroOrigem) return false;
+      if (filtroOrigem !== 'todos' && extrairOrigemCanal(n) !== filtroOrigem) {
+        return false;
       }
 
       if (filtroStatus !== 'todos') {
@@ -300,6 +471,7 @@ export default function Relatorios() {
     return filtrados;
   }, [
     negociosKanban,
+    buscaTexto,
     periodo,
     dataInicio,
     dataFim,
@@ -312,7 +484,13 @@ export default function Relatorios() {
     dadosUsuario,
   ]);
 
+  /**
+   * Restaura todos os filtros e a ordenação para o estado padrão.
+   *
+   * @returns {void}
+   */
   function limparFiltros() {
+    setBuscaTexto('');
     setFiltroDestaque('todos');
     setFiltroVendedor('todos');
     setFiltroStatus('todos');
@@ -340,7 +518,6 @@ export default function Relatorios() {
       const valor = parseValorNumerico(n.valor);
       const statusBruto = String(n.status || 'Aberto').trim();
       const tituloColuna = mapaColunas[statusBruto] || statusBruto;
-
       const situacao = identificarSituacaoNegocio(statusBruto, tituloColuna);
 
       let rotuloCategoria = tituloColuna || 'Em Aberto';
@@ -377,7 +554,6 @@ export default function Relatorios() {
       const listaItens = Array.isArray(n.produtos) ? n.produtos : [];
       if (listaItens.length > 0) {
         const rateioValor = situacao === 'ganho' ? valor / listaItens.length : 0;
-        const rateioQtd = situacao === 'ganho' ? 1 : 0;
 
         listaItens.forEach((item) => {
           const nomeItem =
@@ -408,50 +584,62 @@ export default function Relatorios() {
             };
           }
           if (situacao === 'ganho') {
-            porItemCatalogo[chave].quantidadeVendida += qtdItem * (rateioQtd || 1);
+            porItemCatalogo[chave].quantidadeVendida += qtdItem;
             porItemCatalogo[chave].receita += receitaItem;
           }
         });
       }
     });
 
-    const coresAberto = ['#0d9488', '#059669', '#14b8a6', '#0f766e'];
-    let idxAberto = 0;
-
+    let idxCor = 0;
     const dadosPizza = Object.entries(contagemPorCategoria)
       .map(([name, value]) => {
-        let color = '#0d9488';
+        let color = CORES_GRAFICO[idxCor % CORES_GRAFICO.length];
         if (name === 'Ganhos') color = '#10b981';
         else if (name === 'Perdidos') color = '#ef4444';
+        else if (name === 'Em Aberto') color = '#3b82f6';
         else {
-          color = coresAberto[idxAberto % coresAberto.length];
-          idxAberto += 1;
+          const alternadas = ['#3b82f6', '#8b5cf6', '#f59e0b', '#06b6d4', '#ec4899'];
+          color = alternadas[idxCor % alternadas.length];
         }
+        idxCor += 1;
         return { name, value, color };
       })
       .filter((item) => item.value > 0);
 
     const dadosBarras = [
-      { name: 'Em Aberto', valor: valorAberto, fill: '#0d9488' },
+      { name: 'Em Aberto', valor: valorAberto, fill: '#3b82f6' },
       { name: 'Ganhos', valor: valorGanho, fill: '#10b981' },
       { name: 'Perdidos', valor: valorPerdido, fill: '#ef4444' },
     ];
 
-    const rankingVendedores = Object.values(porVendedor).sort((a, b) => {
-      if (b.valorGanho !== a.valorGanho) return b.valorGanho - a.valorGanho;
-      return b.valorTotal - a.valorTotal;
-    });
+    const rankingVendedores = Object.values(porVendedor)
+      .sort((a, b) => b.valorGanho - a.valorGanho || b.valorTotal - a.valorTotal)
+      .map((item, idx) => ({
+        ...item,
+        fill: CORES_RANKING[idx % CORES_RANKING.length],
+      }));
 
-    const todosItensVendidos = Object.values(porItemCatalogo).sort(
-      (a, b) => b.quantidadeVendida - a.quantidadeVendida || b.receita - a.receita
-    );
+    const todosItensVendidos = Object.values(porItemCatalogo)
+      .sort((a, b) => b.quantidadeVendida - a.quantidadeVendida || b.receita - a.receita)
+      .map((item, idx) => ({
+        ...item,
+        fill: CORES_RANKING[(idx + 1) % CORES_RANKING.length],
+      }));
 
-    const produtosMaisVendidos = todosItensVendidos.filter(
-      (i) => normalizarStatusTexto(i.tipo) !== 'servico'
-    );
-    const servicosMaisVendidos = todosItensVendidos.filter(
-      (i) => normalizarStatusTexto(i.tipo) === 'servico'
-    );
+    const produtosMaisVendidos = todosItensVendidos
+      .filter((i) => normalizarStatusTexto(i.tipo) !== 'servico')
+      .map((item, idx) => ({
+        ...item,
+        fill: CORES_RANKING[idx % CORES_RANKING.length],
+      }));
+
+    const servicosMaisVendidos = todosItensVendidos
+      .filter((i) => normalizarStatusTexto(i.tipo) === 'servico')
+      .map((item, idx) => ({
+        ...item,
+        fill: CORES_RANKING[(idx + 2) % CORES_RANKING.length],
+      }));
 
     const itensExibidos =
       filtroDestaque === 'produto'
@@ -464,10 +652,6 @@ export default function Relatorios() {
     const taxaConversao =
       totalNegocios > 0 ? ((qtdGanhos / totalNegocios) * 100).toFixed(1) : '0.0';
 
-    const campeaoVendas = rankingVendedores[0] || null;
-    const campeaoProduto = produtosMaisVendidos[0] || null;
-    const campeaoServico = servicosMaisVendidos[0] || null;
-
     return {
       totalContatos,
       totalNegocios,
@@ -476,10 +660,9 @@ export default function Relatorios() {
       dadosPizza,
       dadosBarras,
       rankingVendedores,
+      produtosMaisVendidos,
+      servicosMaisVendidos,
       itensExibidos,
-      campeaoVendas,
-      campeaoProduto,
-      campeaoServico,
     };
   }, [
     negociosFiltradosEOrdenados,
@@ -491,6 +674,43 @@ export default function Relatorios() {
     filtroDestaque,
   ]);
 
+  const topVendedoresFormatado = useMemo(
+    () =>
+      metricas.rankingVendedores.slice(0, 3).map((v) => ({
+        nome: v.nome,
+        subtitulo: `${v.qtdVendas} negócio(s) ganho(s)`,
+        detalhe: formatarMoeda(v.valorGanho),
+      })),
+    [metricas.rankingVendedores]
+  );
+
+  const topProdutosFormatado = useMemo(
+    () =>
+      metricas.produtosMaisVendidos.slice(0, 3).map((p) => ({
+        nome: p.nome,
+        subtitulo: `${p.quantidadeVendida} un. vendida(s)`,
+        detalhe: formatarMoeda(p.receita),
+      })),
+    [metricas.produtosMaisVendidos]
+  );
+
+  const topServicosFormatado = useMemo(
+    () =>
+      metricas.servicosMaisVendidos.slice(0, 3).map((s) => ({
+        nome: s.nome,
+        subtitulo: `${s.quantidadeVendida} un. vendida(s)`,
+        detalhe: formatarMoeda(s.receita),
+      })),
+    [metricas.servicosMaisVendidos]
+  );
+
+  /**
+   * Exporta os negócios filtrados (ou todos da empresa) em CSV ou PDF.
+   *
+   * @async
+   * @param {'csv'|'pdf'} tipo
+   * @returns {Promise<void>}
+   */
   async function handleExportar(tipo) {
     setMenuExportarAberto(false);
     toast.loading('Gerando arquivo...', { id: 'export-toast' });
@@ -607,7 +827,7 @@ export default function Relatorios() {
         <div className="h-9 bg-slate-200 dark:bg-slate-800 rounded-lg w-1/3 shrink-0" />
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 shrink-0">
           {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="h-16 bg-slate-200 dark:bg-slate-800 rounded-xl" />
+            <div key={i} className="h-14 bg-slate-200 dark:bg-slate-800 rounded-xl" />
           ))}
         </div>
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 shrink-0">
@@ -618,38 +838,35 @@ export default function Relatorios() {
     );
   }
 
-  const selectCompactoClass =
-    'min-w-0 min-h-[34px] sm:min-h-[32px] px-2 py-1 text-[11px] leading-tight bg-slate-50/80 dark:bg-slate-900/70 border border-slate-200/90 dark:border-slate-800 rounded-lg text-slate-700 dark:text-slate-200 font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all';
-
   return (
     <div className={containerClass}>
       <PageHeader
         icon={<BarChart3 size={18} />}
         title="Relatórios e Gráficos de Vendas"
-        subtitle="Desempenho comercial, vendas por equipe e catálogo de produtos/serviços."
+        subtitle="Desempenho comercial, pódio da equipe e catálogo de produtos/serviços."
         action={
           <div ref={exportMenuRef} className="relative w-full md:w-auto mr-1">
             <button
               type="button"
               onClick={() => setMenuExportarAberto((prev) => !prev)}
-              className="bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors w-full md:w-auto shadow-2xs"
+              className="h-9 bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 px-3.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors w-full md:w-auto shadow-2xs cursor-pointer"
             >
               <Download size={15} /> Exportar <ChevronDown size={14} />
             </button>
 
             {menuExportarAberto && (
-              <div className="absolute right-0 mt-2 w-48 bg-white dark:bg-[#0b192c] rounded-xl shadow-lg border border-slate-200/90 dark:border-slate-800 z-20 py-1 overflow-hidden">
+              <div className="absolute right-0 mt-1.5 w-48 bg-white dark:bg-[#0b192c] rounded-xl shadow-lg border border-slate-200/90 dark:border-slate-800 z-20 py-1 overflow-hidden">
                 <button
                   type="button"
                   onClick={() => handleExportar('pdf')}
-                  className="w-full text-left px-4 py-2 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 hover:text-emerald-700 dark:hover:text-emerald-300 flex items-center gap-2 transition-colors"
+                  className="w-full text-left px-4 py-2 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 hover:text-emerald-700 dark:hover:text-emerald-300 flex items-center gap-2 transition-colors cursor-pointer"
                 >
                   <Printer size={14} /> Imprimir / PDF
                 </button>
                 <button
                   type="button"
                   onClick={() => handleExportar('csv')}
-                  className="w-full text-left px-4 py-2 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 hover:text-emerald-700 dark:hover:text-emerald-300 flex items-center gap-2 transition-colors"
+                  className="w-full text-left px-4 py-2 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 hover:text-emerald-700 dark:hover:text-emerald-300 flex items-center gap-2 transition-colors cursor-pointer"
                 >
                   <FileText size={14} /> Exportar CSV
                 </button>
@@ -659,262 +876,223 @@ export default function Relatorios() {
         }
       />
 
-      {/* Barra de Filtros Agrupada, Espaçada e Sem Sobreposição */}
-      <div className="bg-white dark:bg-[#0b192c] p-3 sm:p-3.5 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex flex-col gap-2.5 shrink-0">
-        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
-          <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
-            {/* Grupo 1: Análise e Equipe */}
-            <div className="w-full sm:w-auto grid grid-cols-2 sm:flex items-center gap-1.5 bg-slate-50/80 dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-200/70 dark:border-slate-800/80">
-              <span className="col-span-2 sm:col-span-1 inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-1 shrink-0">
-                <Filter size={11} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-                Filtros
-              </span>
-
-              <select
-                value={filtroDestaque}
-                onChange={(e) => setFiltroDestaque(e.target.value)}
-                className={`${selectCompactoClass} sm:w-[136px] truncate`}
-                aria-label="Tipo de análise"
-              >
-                <option value="todos">Visão Geral</option>
-                <option value="vendedores">Quem mais vendeu</option>
-                <option value="produto">Produto mais vendido</option>
-                <option value="servico">Serviço mais vendido</option>
-              </select>
-
-              <select
-                value={filtroVendedor}
-                onChange={(e) => setFiltroVendedor(e.target.value)}
-                className={`${selectCompactoClass} sm:w-[126px] truncate`}
-                aria-label="Filtrar por vendedor"
-              >
-                <option value="todos">Vendedores</option>
-                {opcoesVendedores.map((v) => (
-                  <option key={v} value={v}>
-                    {v}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Grupo 2: Etapa e Origem */}
-            <div className="w-full sm:w-auto grid grid-cols-2 sm:flex items-center gap-1.5 bg-slate-50/80 dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-200/70 dark:border-slate-800/80">
-              <select
-                value={filtroStatus}
-                onChange={(e) => setFiltroStatus(e.target.value)}
-                className={`${selectCompactoClass} sm:w-[112px] truncate`}
-                aria-label="Filtrar por situação"
-              >
-                <option value="todos">Etapas</option>
-                <option value="aberto">Em aberto</option>
-                <option value="ganho">Ganhos</option>
-                <option value="perdido">Perdidos</option>
-              </select>
-
-              <select
-                value={filtroOrigem}
-                onChange={(e) => setFiltroOrigem(e.target.value)}
-                className={`${selectCompactoClass} sm:w-[112px] truncate`}
-                aria-label="Filtrar por origem"
-              >
-                <option value="todos">Origens</option>
-                {opcoesOrigens.map((orig) => (
-                  <option key={orig} value={orig}>
-                    {orig.charAt(0).toUpperCase() + orig.slice(1)}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Grupo 3: Período e Intervalo de Datas */}
-            <div className="w-full sm:w-auto flex flex-col sm:flex-row sm:items-center gap-1.5 bg-slate-50/80 dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-200/70 dark:border-slate-800/80 min-w-0">
-              <select
-                value={periodo}
-                onChange={(e) => setPeriodo(e.target.value)}
-                className={`${selectCompactoClass} w-full sm:w-[112px] shrink-0`}
-                aria-label="Período"
-              >
-                <option value="todos">Todo período</option>
-                <option value="7d">Últimos 7d</option>
-                <option value="30d">Últimos 30d</option>
-                <option value="mes">Este mês</option>
-              </select>
-
-              <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] sm:flex items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400 min-w-0">
-                <input
-                  type="date"
-                  value={dataInicio}
-                  onChange={(e) => setDataInicio(e.target.value)}
-                  aria-label="Data inicial"
-                  className={`${selectCompactoClass} px-1.5 sm:w-[104px]`}
-                />
-                <span className="px-0.5 text-center font-medium shrink-0">até</span>
-                <input
-                  type="date"
-                  value={dataFim}
-                  onChange={(e) => setDataFim(e.target.value)}
-                  aria-label="Data final"
-                  className={`${selectCompactoClass} px-1.5 sm:w-[104px]`}
-                />
-              </div>
-            </div>
-
-            {/* Grupo 4: Ordenação e Limpar */}
-            <div className="w-full sm:w-auto flex items-center gap-1.5 bg-slate-50/80 dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-200/70 dark:border-slate-800/80">
-              <select
-                value={ordenacao}
-                onChange={(e) => setOrdenacao(e.target.value)}
-                className={`${selectCompactoClass} flex-1 sm:w-[126px] truncate`}
-                aria-label="Ordenação"
-              >
-                <option value="data_desc">Mais recentes</option>
-                <option value="data_asc">Mais antigos</option>
-                <option value="valor_desc">Maior valor</option>
-                <option value="valor_asc">Menor valor</option>
-              </select>
-
-              <button
-                type="button"
-                onClick={limparFiltros}
-                title="Limpar filtros"
-                className="min-h-[34px] sm:min-h-[32px] px-2.5 py-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 rounded-lg inline-flex items-center gap-1 transition-colors shrink-0"
-              >
-                <RotateCcw size={11} /> Limpar
-              </button>
-            </div>
+      {/* Barra de Filtros Limpa (Estilo Negócios) */}
+      <div className="bg-white dark:bg-[#0b192c] px-3.5 py-2.5 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+          <div className="relative w-full sm:w-52">
+            <Search
+              size={14}
+              className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+            />
+            <input
+              type="text"
+              value={buscaTexto}
+              onChange={(e) => setBuscaTexto(e.target.value)}
+              placeholder="Buscar negócio, vendedor, item..."
+              aria-label="Buscar negócio, vendedor ou item"
+              className={`${CONTROLE_FILTRO_CLASS} w-full pl-8 cursor-text`}
+            />
           </div>
 
-          <div className="w-full sm:w-auto inline-flex items-center justify-end gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums shrink-0 px-1">
-            <ArrowUpDown size={11} />
-            <span>{metricas.totalNegocios} negócio(s)</span>
+          <select
+            value={filtroDestaque}
+            onChange={(e) => setFiltroDestaque(e.target.value)}
+            className={CONTROLE_FILTRO_CLASS}
+            aria-label="Tipo de análise"
+          >
+            <option value="todos">Visão Geral</option>
+            <option value="vendedores">Quem mais vendeu</option>
+            <option value="produto">Produtos mais vendidos</option>
+            <option value="servico">Serviços mais vendidos</option>
+          </select>
+
+          <select
+            value={filtroVendedor}
+            onChange={(e) => setFiltroVendedor(e.target.value)}
+            className={CONTROLE_FILTRO_CLASS}
+            aria-label="Filtrar por vendedor"
+          >
+            <option value="todos">Todos os vendedores</option>
+            {opcoesVendedores.map((v) => (
+              <option key={v} value={v}>
+                {v}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={filtroStatus}
+            onChange={(e) => setFiltroStatus(e.target.value)}
+            className={CONTROLE_FILTRO_CLASS}
+            aria-label="Filtrar por situação"
+          >
+            <option value="todos">Todas as etapas</option>
+            <option value="aberto">Em aberto</option>
+            <option value="ganho">Ganhos</option>
+            <option value="perdido">Perdidos</option>
+          </select>
+
+          <select
+            value={filtroOrigem}
+            onChange={(e) => setFiltroOrigem(e.target.value)}
+            className={CONTROLE_FILTRO_CLASS}
+            aria-label="Filtrar por origem"
+          >
+            <option value="todos">Todas as origens</option>
+            {opcoesOrigens.map((orig) => (
+              <option key={orig} value={orig}>
+                {orig.charAt(0).toUpperCase() + orig.slice(1)}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={periodo}
+            onChange={(e) => setPeriodo(e.target.value)}
+            className={CONTROLE_FILTRO_CLASS}
+            aria-label="Período"
+          >
+            <option value="todos">Todo período</option>
+            <option value="7d">Últimos 7 dias</option>
+            <option value="30d">Últimos 30 dias</option>
+            <option value="mes">Este mês</option>
+          </select>
+
+          <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+            <input
+              type="date"
+              value={dataInicio}
+              onChange={(e) => setDataInicio(e.target.value)}
+              aria-label="Data inicial"
+              className={`${CONTROLE_FILTRO_CLASS} px-2`}
+            />
+            <span>até</span>
+            <input
+              type="date"
+              value={dataFim}
+              onChange={(e) => setDataFim(e.target.value)}
+              aria-label="Data final"
+              className={`${CONTROLE_FILTRO_CLASS} px-2`}
+            />
           </div>
+
+          <select
+            value={ordenacao}
+            onChange={(e) => setOrdenacao(e.target.value)}
+            className={CONTROLE_FILTRO_CLASS}
+            aria-label="Ordenação"
+          >
+            <option value="data_desc">Mais recentes</option>
+            <option value="data_asc">Mais antigos</option>
+            <option value="valor_desc">Maior valor</option>
+            <option value="valor_asc">Menor valor</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={limparFiltros}
+            className="h-9 px-2.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1 transition-colors cursor-pointer"
+          >
+            <RotateCcw size={12} /> Limpar
+          </button>
         </div>
+
+        <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+          {metricas.totalNegocios} negócio(s)
+        </span>
       </div>
 
-      {/* Linha 1 de KPIs */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 shrink-0">
-        <div className="bg-white dark:bg-[#0b192c] px-3.5 py-3 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex items-center gap-3 min-w-0">
-          <div className="p-2 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 rounded-lg border border-emerald-200/70 dark:border-emerald-500/25 shrink-0">
-            <Users size={17} />
+      {/* KPIs Compactos com Ícones Coloridos (Estilo Negócios) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 shrink-0">
+        <div className="bg-white dark:bg-[#0b192c] px-3 py-2.5 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex items-center gap-2.5 min-w-0">
+          <div className="p-1.5 bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300 rounded-lg shrink-0">
+            <Users size={15} />
           </div>
           <div className="min-w-0">
-            <p className="text-[10px] font-bold !text-slate-500 dark:!text-slate-400 uppercase tracking-wider truncate">
-              Total de Contatos
+            <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">
+              Contatos
             </p>
-            <p className="text-lg font-bold !text-slate-900 dark:!text-white tabular-nums leading-tight mt-0.5">
+            <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-white tabular-nums leading-tight">
               {metricas.totalContatos}
             </p>
           </div>
         </div>
 
-        <div className="bg-white dark:bg-[#0b192c] px-3.5 py-3 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex items-center gap-3 min-w-0">
-          <div className="p-2 bg-teal-50 dark:bg-teal-500/15 text-teal-700 dark:text-teal-300 rounded-lg border border-teal-200/70 dark:border-teal-500/25 shrink-0">
-            <Briefcase size={17} />
+        <div className="bg-white dark:bg-[#0b192c] px-3 py-2.5 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex items-center gap-2.5 min-w-0">
+          <div className="p-1.5 bg-violet-100 text-violet-700 dark:bg-violet-500/20 dark:text-violet-300 rounded-lg shrink-0">
+            <Briefcase size={15} />
           </div>
           <div className="min-w-0">
-            <p className="text-[10px] font-bold !text-slate-500 dark:!text-slate-400 uppercase tracking-wider truncate">
-              Total de Negócios
+            <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">
+              Negócios
             </p>
-            <p className="text-lg font-bold !text-slate-900 dark:!text-white tabular-nums leading-tight mt-0.5">
+            <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-white tabular-nums leading-tight">
               {metricas.totalNegocios}
             </p>
           </div>
         </div>
 
-        <div className="bg-white dark:bg-[#0b192c] px-3.5 py-3 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex items-center gap-3 min-w-0">
-          <div className="p-2 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 rounded-lg border border-emerald-200/70 dark:border-emerald-500/25 shrink-0">
-            <TrendingUp size={17} />
+        <div className="bg-white dark:bg-[#0b192c] px-3 py-2.5 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex items-center gap-2.5 min-w-0">
+          <div className="p-1.5 bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 rounded-lg shrink-0">
+            <TrendingUp size={15} />
           </div>
           <div className="min-w-0">
-            <p className="text-[10px] font-bold !text-slate-500 dark:!text-slate-400 uppercase tracking-wider truncate">
+            <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">
               Receita Ganha
             </p>
-            <p className="text-lg font-bold text-emerald-700 dark:text-emerald-400 tabular-nums truncate leading-tight mt-0.5">
+            <p className="text-sm sm:text-base font-bold text-emerald-600 dark:text-emerald-400 tabular-nums truncate leading-tight">
               {formatarMoeda(metricas.valorGanho)}
             </p>
           </div>
         </div>
 
-        <div className="bg-white dark:bg-[#0b192c] px-3.5 py-3 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex items-center gap-3 min-w-0">
-          <div className="p-2 bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 rounded-lg border border-amber-200/70 dark:border-amber-500/25 shrink-0">
-            <Target size={17} />
+        <div className="bg-white dark:bg-[#0b192c] px-3 py-2.5 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex items-center gap-2.5 min-w-0">
+          <div className="p-1.5 bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300 rounded-lg shrink-0">
+            <Target size={15} />
           </div>
           <div className="min-w-0">
-            <p className="text-[10px] font-bold !text-slate-500 dark:!text-slate-400 uppercase tracking-wider truncate">
-              Taxa de Conversão
+            <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">
+              Conversão
             </p>
-            <p className="text-lg font-bold !text-slate-900 dark:!text-white tabular-nums leading-tight mt-0.5">
+            <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-white tabular-nums leading-tight">
               {metricas.taxaConversao}%
             </p>
           </div>
         </div>
       </div>
 
-      {/* Linha 2 de KPIs: Destaques de Vendedor, Produto e Serviço */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 shrink-0">
-        <div className="bg-white dark:bg-[#0b192c] px-3.5 py-2.5 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex items-center justify-between gap-2.5 min-w-0">
-          <div className="min-w-0">
-            <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
-              Quem mais vendeu
-            </p>
-            <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
-              {metricas.campeaoVendas ? metricas.campeaoVendas.nome : 'Sem dados'}
-            </p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
-              {metricas.campeaoVendas
-                ? `${formatarMoeda(metricas.campeaoVendas.valorGanho)} (${metricas.campeaoVendas.qtdVendas} ganho(s))`
-                : 'R$ 0,00'}
-            </p>
-          </div>
-          <span className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 shrink-0">
-            <Award size={16} />
-          </span>
-        </div>
+      {/* Rankings Top 3 (1º, 2º e 3º Lugar): Vendedores, Produtos e Serviços */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 shrink-0">
+        <CardTopTres
+          titulo="Ranking Vendas (1º, 2º e 3º)"
+          icone={<Trophy size={15} />}
+          iconeStyle="bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300"
+          itens={topVendedoresFormatado}
+          vazioTexto="Nenhuma venda registrada no filtro atual."
+        />
 
-        <div className="bg-white dark:bg-[#0b192c] px-3.5 py-2.5 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex items-center justify-between gap-2.5 min-w-0">
-          <div className="min-w-0">
-            <p className="text-[10px] font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400">
-              Produto mais vendido
-            </p>
-            <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
-              {metricas.campeaoProduto ? metricas.campeaoProduto.nome : 'Nenhum produto vendido'}
-            </p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
-              {metricas.campeaoProduto
-                ? `${metricas.campeaoProduto.quantidadeVendida} un. • ${formatarMoeda(metricas.campeaoProduto.receita)}`
-                : '0 un.'}
-            </p>
-          </div>
-          <span className="p-2 rounded-lg bg-teal-50 dark:bg-teal-500/15 text-teal-700 dark:text-teal-300 shrink-0">
-            <Package size={16} />
-          </span>
-        </div>
+        <CardTopTres
+          titulo="Top 3 Produtos Vendidos"
+          icone={<Package size={15} />}
+          iconeStyle="bg-blue-100 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300"
+          itens={topProdutosFormatado}
+          vazioTexto="Nenhum produto vendido em negócios ganhos."
+        />
 
-        <div className="bg-white dark:bg-[#0b192c] px-3.5 py-2.5 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex items-center justify-between gap-2.5 min-w-0">
-          <div className="min-w-0">
-            <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
-              Serviço mais vendido
-            </p>
-            <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
-              {metricas.campeaoServico ? metricas.campeaoServico.nome : 'Nenhum serviço vendido'}
-            </p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
-              {metricas.campeaoServico
-                ? `${metricas.campeaoServico.quantidadeVendida} un. • ${formatarMoeda(metricas.campeaoServico.receita)}`
-                : '0 un.'}
-            </p>
-          </div>
-          <span className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 shrink-0">
-            <TrendingUp size={16} />
-          </span>
-        </div>
+        <CardTopTres
+          titulo="Top 3 Serviços Vendidos"
+          icone={<Wrench size={15} />}
+          iconeStyle="bg-violet-100 text-violet-700 dark:bg-violet-500/20 dark:text-violet-300"
+          itens={topServicosFormatado}
+          vazioTexto="Nenhum serviço vendido em negócios ganhos."
+        />
       </div>
 
-      {/* Grade Principal de Gráficos */}
+      {/* Grade Principal de Gráficos Coloridos */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 shrink-0">
         {/* 1. Status dos Negócios */}
         <div className="bg-white dark:bg-[#0b192c] p-3.5 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex flex-col shrink-0 min-w-0">
-          <h2 className="text-xs sm:text-sm font-bold !text-slate-900 dark:!text-white mb-1.5">
+          <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white mb-1.5">
             Status dos Negócios
           </h2>
           {metricas.dadosPizza.length > 0 ? (
@@ -957,7 +1135,7 @@ export default function Relatorios() {
               </ResponsiveContainer>
             </div>
           ) : (
-            <div className="h-52 xl:h-56 flex items-center justify-center text-center !text-slate-500 dark:!text-slate-400 text-sm">
+            <div className="h-52 xl:h-56 flex items-center justify-center text-center text-slate-500 dark:text-slate-400 text-sm">
               Nenhum negócio cadastrado.
             </div>
           )}
@@ -965,7 +1143,7 @@ export default function Relatorios() {
 
         {/* 2. Comparativo Financeiro (R$) */}
         <div className="bg-white dark:bg-[#0b192c] p-3.5 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex flex-col shrink-0 min-w-0">
-          <h2 className="text-xs sm:text-sm font-bold !text-slate-900 dark:!text-white mb-1.5">
+          <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white mb-1.5">
             Comparativo Financeiro (R$)
           </h2>
           <div className="h-52 xl:h-56 w-full min-w-0">
@@ -999,7 +1177,7 @@ export default function Relatorios() {
                   }
                 />
                 <Tooltip
-                  cursor={{ fill: 'rgba(16, 185, 129, 0.08)' }}
+                  cursor={{ fill: 'rgba(59, 130, 246, 0.08)' }}
                   contentStyle={{
                     backgroundColor: '#0f172a',
                     border: '1px solid #1e293b',
@@ -1019,19 +1197,20 @@ export default function Relatorios() {
           </div>
         </div>
 
-        {/* 3. Gráfico de Desempenho por Vendedor */}
+        {/* 3. Desempenho por Vendedor */}
         <div
           className={`bg-white dark:bg-[#0b192c] p-3.5 rounded-xl border shadow-2xs flex flex-col shrink-0 min-w-0 ${
             filtroDestaque === 'vendedores'
-              ? 'border-emerald-400 dark:border-emerald-500/60 ring-1 ring-emerald-500/20'
+              ? 'border-amber-400 dark:border-amber-500/60 ring-1 ring-amber-500/20'
               : 'border-slate-200/90 dark:border-slate-800'
           }`}
         >
           <div className="flex items-center justify-between gap-2 mb-1.5">
-            <h2 className="text-xs sm:text-sm font-bold !text-slate-900 dark:!text-white">
+            <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Award size={15} className="text-amber-500" />
               Desempenho por Vendedor (Receita Ganha)
             </h2>
-            <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 px-2 py-0.5 rounded-full">
+            <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/15 px-2 py-0.5 rounded-full">
               {metricas.rankingVendedores.length} vendedor(es)
             </span>
           </div>
@@ -1068,7 +1247,7 @@ export default function Relatorios() {
                     }
                   />
                   <Tooltip
-                    cursor={{ fill: 'rgba(16, 185, 129, 0.08)' }}
+                    cursor={{ fill: 'rgba(139, 92, 246, 0.08)' }}
                     contentStyle={{
                       backgroundColor: '#0f172a',
                       border: '1px solid #1e293b',
@@ -1078,34 +1257,38 @@ export default function Relatorios() {
                     }}
                     formatter={(value) => [formatarMoeda(value), 'Receita Ganha']}
                   />
-                  <Bar dataKey="valorGanho" fill="#10b981" radius={[6, 6, 0, 0]} maxBarSize={48} />
+                  <Bar dataKey="valorGanho" radius={[6, 6, 0, 0]} maxBarSize={48}>
+                    {metricas.rankingVendedores.map((entry, index) => (
+                      <Cell key={`vendedor-${index}`} fill={entry.fill} />
+                    ))}
+                  </Bar>
                 </BarChart>
               </ResponsiveContainer>
             </div>
           ) : (
-            <div className="h-52 xl:h-56 flex items-center justify-center text-center !text-slate-500 dark:!text-slate-400 text-sm">
+            <div className="h-52 xl:h-56 flex items-center justify-center text-center text-slate-500 dark:text-slate-400 text-sm">
               Nenhum dado de vendedor disponível.
             </div>
           )}
         </div>
 
-        {/* 4. Gráfico de Produtos e Serviços Mais Vendidos */}
+        {/* 4. Produtos e Serviços Mais Vendidos */}
         <div
           className={`bg-white dark:bg-[#0b192c] p-3.5 rounded-xl border shadow-2xs flex flex-col shrink-0 min-w-0 ${
             filtroDestaque === 'produto' || filtroDestaque === 'servico'
-              ? 'border-emerald-400 dark:border-emerald-500/60 ring-1 ring-emerald-500/20'
+              ? 'border-blue-400 dark:border-blue-500/60 ring-1 ring-blue-500/20'
               : 'border-slate-200/90 dark:border-slate-800'
           }`}
         >
           <div className="flex items-center justify-between gap-2 mb-1.5">
-            <h2 className="text-xs sm:text-sm font-bold !text-slate-900 dark:!text-white">
+            <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
               {filtroDestaque === 'produto'
                 ? 'Produtos Mais Vendidos (Unidades)'
                 : filtroDestaque === 'servico'
                   ? 'Serviços Mais Vendidos (Unidades)'
                   : 'Produtos e Serviços Mais Vendidos'}
             </h2>
-            <span className="text-[10px] font-semibold text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-500/15 px-2 py-0.5 rounded-full">
+            <span className="text-[10px] font-semibold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-500/15 px-2 py-0.5 rounded-full">
               {metricas.itensExibidos.length} item(ns)
             </span>
           </div>
@@ -1136,7 +1319,7 @@ export default function Relatorios() {
                     tickLine={false}
                   />
                   <Tooltip
-                    cursor={{ fill: 'rgba(13, 148, 136, 0.08)' }}
+                    cursor={{ fill: 'rgba(6, 182, 212, 0.08)' }}
                     contentStyle={{
                       backgroundColor: '#0f172a',
                       border: '1px solid #1e293b',
@@ -1149,17 +1332,16 @@ export default function Relatorios() {
                       props?.payload?.tipo || 'Item',
                     ]}
                   />
-                  <Bar
-                    dataKey="quantidadeVendida"
-                    fill="#0d9488"
-                    radius={[6, 6, 0, 0]}
-                    maxBarSize={48}
-                  />
+                  <Bar dataKey="quantidadeVendida" radius={[6, 6, 0, 0]} maxBarSize={48}>
+                    {metricas.itensExibidos.map((entry, index) => (
+                      <Cell key={`item-${index}`} fill={entry.fill} />
+                    ))}
+                  </Bar>
                 </BarChart>
               </ResponsiveContainer>
             </div>
           ) : (
-            <div className="h-52 xl:h-56 flex items-center justify-center text-center !text-slate-500 dark:!text-slate-400 text-sm px-4">
+            <div className="h-52 xl:h-56 flex items-center justify-center text-center text-slate-500 dark:text-slate-400 text-sm px-4">
               Vincule produtos ou serviços aos negócios ganhos para visualizar o ranking aqui.
             </div>
           )}
