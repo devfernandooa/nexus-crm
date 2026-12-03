@@ -1,10 +1,10 @@
 {
-  "version": "1.4.0",
-  "data": "2026-12-01T18:16:00.000Z",
+  "version": "1.5.0",
+  "data": "2026-12-04T00:47:43.922Z",
   "obrigatoria": false,
   "destaques": [
-    "Ordenacao por novos leads, telefones formatados com WhatsApp e tooltips em Contatos",
-    "Cadastro progressivo da empresa em etapas e selecao de pagamento em Configuracoes",
-    "Resumo de conta, responsavel administrador e dados empresariais"
+    "Lembretes com horário e escala de cores por prazo em Minhas Tarefas",
+    "Isolamento individual de tarefas por usuário",
+    "Melhorias de performance e segurança"
   ]
 }

@@ -7,6 +7,7 @@ import KanbanColumn from '@/features/negocios/KanbanColumn';
 import NegocioDrawer from '@/features/negocios/NegocioDrawer';
 import { escutarProdutos } from '@/services/produtoService';
 import { adicionarNegocio, atualizarNegocio } from '@/services/negocioService';
+import { gerarComprovanteVendaPdf } from '@/utils/gerarComprovanteVendaPdf';
 import Modal from '@/components/ui/Modal';
 import ConfirmModal from '@/components/ui/ConfirmModal';
 import SelectProdutos from '@/components/ui/SelectProdutos';
@@ -25,6 +26,10 @@ import {
   Phone,
   Mail,
   User,
+  Filter,
+  FileDown,
+  Search,
+  X,
 } from 'lucide-react';
 import { DragDropContext } from '@hello-pangea/dnd';
 import ListView from '@/features/negocios/ListView';
@@ -42,6 +47,49 @@ function useIsMobile() {
 }
 
 const normalizarTelefone = (tel = '') => String(tel).replace(/\D/g, '');
+
+const ehEtapaGanha = (status = '') => {
+  const s = String(status || '').trim().toLowerCase();
+  return (
+    s === 'ganho' ||
+    s === 'ganhos' ||
+    s === 'fechado ganho' ||
+    s === 'fechado_ganho' ||
+    s === 'venda_finalizada' ||
+    s === 'concluido' ||
+    s.includes('ganh')
+  );
+};
+
+const extrairItensDoNegocio = (negocio) => {
+  const lista = [];
+  if (Array.isArray(negocio.produtos) && negocio.produtos.length > 0) {
+    negocio.produtos.forEach((p, idx) => {
+      const nome = p?.nome || p?.produto || '';
+      const chave = String(p?.id || nome || `prod_${idx}`).trim().toLowerCase();
+      if (nome || chave) {
+        lista.push({
+          chave,
+          nome: nome || 'Produto/Serviço',
+          quantidade: Number(p?.quantidade) || 1,
+        });
+      }
+    });
+  } else if (Array.isArray(negocio.pedidos) && negocio.pedidos.length > 0) {
+    negocio.pedidos.forEach((ped, idx) => {
+      const nome = ped?.produto || ped?.nome || '';
+      const chave = String(ped?.id || nome || `ped_${idx}`).trim().toLowerCase();
+      if (nome || chave) {
+        lista.push({
+          chave,
+          nome: nome || 'Produto/Serviço',
+          quantidade: Number(ped?.quantidade) || 1,
+        });
+      }
+    });
+  }
+  return lista;
+};
 
 export default function Negocios() {
   const { dadosUsuario, user } = useAuth();
@@ -70,6 +118,88 @@ export default function Negocios() {
     handleCloseDetails,
   } = useNegociosKanban(dadosUsuario?.empresaId, roleAtual, uidAtual);
 
+  // Busca por texto e filtro por produto / serviço mais vendido
+  const [buscaTexto, setBuscaTexto] = useState('');
+  const [filtroProduto, setFiltroProduto] = useState('todos');
+
+  const { rankingProdutos, chavesMaisVendidos } = useMemo(() => {
+    const mapa = new Map();
+
+    for (const negocio of negocios) {
+      if (!ehEtapaGanha(negocio.status)) continue;
+
+      for (const item of extrairItensDoNegocio(negocio)) {
+        const atual = mapa.get(item.chave) || {
+          chave: item.chave,
+          nome: item.nome,
+          quantidadeVendida: 0,
+          ocorrencias: 0,
+        };
+        atual.quantidadeVendida += item.quantidade;
+        atual.ocorrencias += 1;
+        mapa.set(item.chave, atual);
+      }
+    }
+
+    const ranking = Array.from(mapa.values()).sort(
+      (a, b) => b.quantidadeVendida - a.quantidadeVendida || b.ocorrencias - a.ocorrencias
+    );
+
+    const topChaves = new Set(ranking.slice(0, 3).map((r) => r.chave));
+    return { rankingProdutos: ranking, chavesMaisVendidos: topChaves };
+  }, [negocios]);
+
+  const temFiltroAtivo = filtroProduto !== 'todos' || buscaTexto.trim() !== '';
+
+  const negociosFiltrados = useMemo(() => {
+    const termo = buscaTexto.trim().toLowerCase();
+
+    return negocios.filter((negocio) => {
+      const itens = extrairItensDoNegocio(negocio);
+
+      if (filtroProduto !== 'todos') {
+        if (!itens.length) return false;
+        if (filtroProduto === 'mais-vendidos') {
+          if (!itens.some((item) => chavesMaisVendidos.has(item.chave))) return false;
+        } else if (!itens.some((item) => item.chave === filtroProduto)) {
+          return false;
+        }
+      }
+
+      if (termo) {
+        const tituloStr = String(negocio.titulo || '').toLowerCase();
+        const contatoStr = String(negocio.contato || '').toLowerCase();
+        const responsavelStr = String(
+          negocio.responsavelNome || negocio.vendedorNome || ''
+        ).toLowerCase();
+        const telefoneStr = String(negocio.telefone || '').toLowerCase();
+        const emailStr = String(negocio.email || '').toLowerCase();
+        const produtosStr = itens.map((i) => i.nome.toLowerCase()).join(' ');
+
+        const corresponde =
+          tituloStr.includes(termo) ||
+          contatoStr.includes(termo) ||
+          responsavelStr.includes(termo) ||
+          telefoneStr.includes(termo) ||
+          emailStr.includes(termo) ||
+          produtosStr.includes(termo);
+
+        if (!corresponde) return false;
+      }
+
+      return true;
+    });
+  }, [negocios, filtroProduto, buscaTexto, chavesMaisVendidos]);
+
+  const colunasFiltradas = useMemo(() => {
+    if (!temFiltroAtivo) return colunas;
+    const idsPermitidos = new Set(negociosFiltrados.map((n) => n.id));
+    return colunas.map((col) => ({
+      ...col,
+      cards: (col.cards || []).filter((card) => idsPermitidos.has(card.id)),
+    }));
+  }, [colunas, negociosFiltrados, temFiltroAtivo]);
+
   const [produtosDisponiveis, setProdutosDisponiveis] = useState([]);
   const [contatosCadastrados, setContatosCadastrados] = useState([]);
 
@@ -77,6 +207,8 @@ export default function Negocios() {
   const [negocioEditando, setNegocioEditando] = useState(null);
   const [titulo, setTitulo] = useState('');
   const [valor, setValor] = useState('');
+  const [formaPagamento, setFormaPagamento] = useState('cartao');
+  const [descontoPixPercentual, setDescontoPixPercentual] = useState(5);
   const [status, setStatus] = useState('Aberto');
 
   const [responsavelId, setResponsavelId] = useState('');
@@ -94,6 +226,18 @@ export default function Negocios() {
   const [sortConfig, setSortConfig] = useState({ key: 'dataCriacao', direction: 'desc' });
   const [isFunilModalOpen, setIsFunilModalOpen] = useState(false);
 
+  const resumoFinanceiro = useMemo(() => {
+    const bruto = Math.max(0, Number(valor) || 0);
+    const percentual =
+      formaPagamento === 'pix'
+        ? Math.min(100, Math.max(0, Number(descontoPixPercentual) || 0))
+        : 0;
+    const desconto =
+      formaPagamento === 'pix' ? Number((bruto * (percentual / 100)).toFixed(2)) : 0;
+    const final = Math.max(0, Number((bruto - desconto).toFixed(2)));
+    return { bruto, percentual, desconto, final };
+  }, [valor, formaPagamento, descontoPixPercentual]);
+
   const handleSort = (key) => {
     setSortConfig((prev) => ({
       key,
@@ -102,7 +246,7 @@ export default function Negocios() {
   };
 
   const sortedNegocios = useMemo(() => {
-    const sorted = [...negocios];
+    const sorted = [...negociosFiltrados];
     sorted.sort((a, b) => {
       let valA = a[sortConfig.key];
       let valB = b[sortConfig.key];
@@ -123,7 +267,7 @@ export default function Negocios() {
       return 0;
     });
     return sorted;
-  }, [negocios, sortConfig]);
+  }, [negociosFiltrados, sortConfig]);
 
   useEffect(() => {
     localStorage.setItem('negocios_view_mode', viewMode);
@@ -135,7 +279,6 @@ export default function Negocios() {
     return () => unsub();
   }, [dadosUsuario?.empresaId]);
 
-  // Apenas ADMIN busca a lista de usuários/vendedores da empresa
   useEffect(() => {
     if (!dadosUsuario?.empresaId || !isAdmin) {
       setVendedores([]);
@@ -159,7 +302,6 @@ export default function Negocios() {
     return () => unsub();
   }, [dadosUsuario?.empresaId, isAdmin]);
 
-  // Contatos da empresa com tratamento de erro
   useEffect(() => {
     if (!dadosUsuario?.empresaId) return;
 
@@ -234,6 +376,8 @@ export default function Negocios() {
     setNegocioEditando(null);
     setTitulo('');
     setValor('');
+    setFormaPagamento('cartao');
+    setDescontoPixPercentual(5);
     setStatus(stageId);
     setResponsavelId(uidAtual);
     setContatoSelecionadoId('');
@@ -251,9 +395,19 @@ export default function Negocios() {
     if (isLeitor) return;
     setNegocioEditando(n.id);
     setTitulo(n.titulo || '');
-    setValor(n.valor ?? '');
+    const brutoInicial =
+      n.valorBruto !== undefined && n.valorBruto !== null
+        ? n.valorBruto
+        : Number(n.valor || 0) + Number(n.valorDesconto || 0);
+    setValor(brutoInicial);
+    setFormaPagamento(String(n.formaPagamento || 'cartao').toLowerCase());
+    setDescontoPixPercentual(n.descontoPixPercentual ?? 5);
     setStatus(n.status || 'Aberto');
-    setResponsavelId(n.responsavelId || uidAtual);
+
+    const idResp = n.responsavelId || n.vendedorId || '';
+    const vendEncontrado = vendedores.find((v) => v.id === idResp || v.uid === idResp);
+    setResponsavelId(vendEncontrado ? vendEncontrado.uid || vendEncontrado.id : idResp || uidAtual);
+
     setContatoSelecionadoId(n.contatoId || '');
     setContato(n.contato || '');
     setTelefone(n.telefone || '');
@@ -320,7 +474,11 @@ export default function Negocios() {
 
       const dados = {
         titulo,
-        valor: Number(valor),
+        valor: resumoFinanceiro.final,
+        valorBruto: resumoFinanceiro.bruto,
+        formaPagamento,
+        descontoPixPercentual: resumoFinanceiro.percentual,
+        valorDesconto: resumoFinanceiro.desconto,
         status: statusNormalizado,
         tipoNegocio: jaExiste ? 'recompra' : 'primeiro_negocio',
         contato: nomeContatoFinal,
@@ -332,6 +490,8 @@ export default function Negocios() {
         pedidos: produtosSelecionados,
         responsavelId: responsavelIdFinal,
         responsavelNome: responsavelNomeFinal,
+        vendedorId: responsavelIdFinal,
+        vendedorNome: responsavelNomeFinal,
         ...(contatoId ? { contatoId } : {}),
       };
 
@@ -372,9 +532,16 @@ export default function Negocios() {
               <h1 className="text-lg sm:text-xl font-bold !text-slate-900 dark:!text-white leading-tight truncate m-0">
                 Negócios
               </h1>
-              <span className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                Arraste os cards ou use as setas para avançar etapas
-              </span>
+              <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                <span className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                  Arraste os cards ou use as setas para avançar etapas
+                </span>
+                <span className="text-slate-300 dark:text-slate-700">•</span>
+                <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                  {negociosFiltrados.length}{' '}
+                  {negociosFiltrados.length === 1 ? 'negócio no funil' : 'negócios no funil'}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -425,9 +592,9 @@ export default function Negocios() {
           </div>
         </div>
 
-        {/* KPIs */}
+        {/* KPIs + Busca + Filtro por Produto / Serviço */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 flex-1 max-w-2xl">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 flex-1 min-w-[280px] max-w-2xl">
             <KPICard
               title="Em Aberto"
               value={formatarMoeda(kpiData.totalAberto)}
@@ -448,9 +615,54 @@ export default function Negocios() {
             />
           </div>
 
-          <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-            {negocios.length} {negocios.length === 1 ? 'negócio no funil' : 'negócios no funil'}
-          </span>
+          <div className="flex items-center gap-2.5 flex-wrap flex-1 justify-end min-w-[260px]">
+            {/* Campo de Busca Rápida */}
+            <div className="relative flex-1 min-w-[200px] max-w-sm">
+              <Search
+                size={14}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+              />
+              <input
+                type="text"
+                value={buscaTexto}
+                onChange={(e) => setBuscaTexto(e.target.value)}
+                placeholder="Buscar negócio, cliente, vendedor..."
+                aria-label="Buscar negócios"
+                className="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-colors"
+              />
+              {buscaTexto && (
+                <button
+                  type="button"
+                  onClick={() => setBuscaTexto('')}
+                  aria-label="Limpar busca"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded"
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+
+            {/* Filtro por Produto / Serviço */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Filter size={14} className="text-slate-400 shrink-0" />
+              <select
+                value={filtroProduto}
+                onChange={(e) => setFiltroProduto(e.target.value)}
+                aria-label="Filtrar por produto ou serviço mais vendido"
+                className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500 transition-colors"
+              >
+                <option value="todos">Todos os produtos / serviços</option>
+                {rankingProdutos.length > 0 && (
+                  <option value="mais-vendidos">Mais vendidos (Top 3)</option>
+                )}
+                {rankingProdutos.map((item, idx) => (
+                  <option key={item.chave} value={item.chave}>
+                    {idx < 3 ? `★ ${item.nome}` : item.nome} ({item.quantidadeVendida} un.)
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -461,9 +673,11 @@ export default function Negocios() {
             <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-emerald-600 dark:border-emerald-400" />
           </div>
         ) : viewMode === 'kanban' ? (
-          <DragDropContext onDragEnd={isLeitor ? () => { } : handleDragEnd}>
+          <DragDropContext
+            onDragEnd={isLeitor || temFiltroAtivo ? () => { } : handleDragEnd}
+          >
             <div className="flex flex-col md:flex-row w-full min-h-full items-stretch">
-              {colunas.map((coluna, index) => (
+              {colunasFiltradas.map((coluna, index) => (
                 <KanbanColumn
                   key={coluna.id}
                   coluna={coluna}
@@ -505,22 +719,56 @@ export default function Negocios() {
         icon={<Pencil size={18} />}
         size="lg"
         footer={
-          <div className="flex justify-end gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 w-full">
             <button
               type="button"
-              onClick={() => setIsFormModalOpen(false)}
-              className="px-4 py-2 text-sm font-semibold text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700/70 bg-white dark:bg-transparent hover:bg-emerald-50 dark:hover:bg-emerald-500/10 rounded-lg transition-colors"
+              onClick={() =>
+                gerarComprovanteVendaPdf(
+                  {
+                    titulo,
+                    status,
+                    contato: String(contato || '').trim() || String(titulo || '').trim(),
+                    telefone,
+                    email,
+                    produtos: produtosSelecionados,
+                    pedidos: produtosSelecionados,
+                    formaPagamento,
+                    valorBruto: resumoFinanceiro.bruto,
+                    descontoPixPercentual: resumoFinanceiro.percentual,
+                    valorDesconto: resumoFinanceiro.desconto,
+                    valor: resumoFinanceiro.final,
+                    observacoes,
+                    responsavelNome:
+                      vendedores.find((v) => v.id === responsavelId || v.uid === responsavelId)
+                        ?.nome ||
+                      dadosUsuario?.nome ||
+                      'Vendedor',
+                  },
+                  dadosUsuario?.empresaNome || 'Nexus Hub'
+                )
+              }
+              className="px-3.5 py-2 text-sm font-semibold text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg inline-flex items-center gap-1.5 transition-colors"
             >
-              Cancelar
+              <FileDown size={15} /> Comprovante PDF
             </button>
-            <button
-              type="submit"
-              form="form-negocio"
-              disabled={salvando}
-              className="px-4 py-2 text-sm bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 rounded-lg font-semibold transition-colors disabled:opacity-60"
-            >
-              {salvando ? 'Salvando...' : 'Salvar'}
-            </button>
+
+            <div className="flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setIsFormModalOpen(false)}
+                className="px-4 py-2 text-sm font-semibold text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700/70 bg-white dark:bg-transparent hover:bg-emerald-50 dark:hover:bg-emerald-500/10 rounded-lg transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                form="form-negocio"
+                disabled={salvando}
+                className="px-4 py-2 text-sm bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 rounded-lg font-semibold transition-colors disabled:opacity-60"
+              >
+                {salvando ? 'Salvando...' : 'Salvar'}
+              </button>
+            </div>
           </div>
         }
       >
@@ -543,7 +791,7 @@ export default function Negocios() {
 
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                Valor (R$) *
+                Valor Bruto (R$) *
               </label>
               <input
                 type="number"
@@ -574,6 +822,71 @@ export default function Negocios() {
             </div>
           </div>
 
+          {/* Forma de Pagamento e Desconto PIX */}
+          <div className="border-t border-slate-100 dark:border-slate-800 pt-4 space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  Forma de Pagamento *
+                </label>
+                <select
+                  value={formaPagamento}
+                  onChange={(e) => setFormaPagamento(e.target.value)}
+                  className={modalInputClass}
+                >
+                  <option value="cartao">Cartão</option>
+                  <option value="boleto">Boleto</option>
+                  <option value="pix">PIX (com desconto)</option>
+                </select>
+              </div>
+
+              {formaPagamento === 'pix' && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                    Desconto PIX (%)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.5"
+                    value={descontoPixPercentual}
+                    onChange={(e) => setDescontoPixPercentual(e.target.value)}
+                    placeholder="Ex: 5"
+                    className={modalInputClass}
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/60 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div>
+                <span className="text-slate-500 dark:text-slate-400">Valor Bruto: </span>
+                <strong className="text-slate-800 dark:text-slate-200">
+                  {formatarMoeda(resumoFinanceiro.bruto)}
+                </strong>
+              </div>
+
+              {formaPagamento === 'pix' && (
+                <div>
+                  <span className="text-emerald-700 dark:text-emerald-400">
+                    Desconto PIX ({resumoFinanceiro.percentual}%):{' '}
+                  </span>
+                  <strong className="text-emerald-700 dark:text-emerald-400">
+                    - {formatarMoeda(resumoFinanceiro.desconto)}
+                  </strong>
+                </div>
+              )}
+
+              <div>
+                <span className="text-slate-500 dark:text-slate-400">Total Final: </span>
+                <strong className="text-sm text-emerald-700 dark:text-emerald-400">
+                  {formatarMoeda(resumoFinanceiro.final)}
+                </strong>
+              </div>
+            </div>
+          </div>
+
           {/* Seleção de Responsável (Apenas Admin) */}
           {isAdmin && (
             <div className="border-t border-slate-100 dark:border-slate-800 pt-4">
@@ -585,11 +898,15 @@ export default function Negocios() {
                 onChange={(e) => setResponsavelId(e.target.value)}
                 className={modalInputClass}
               >
-                {vendedores.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.nome} ({v.role})
-                  </option>
-                ))}
+                <option value="">Selecione um responsável...</option>
+                {vendedores.map((v) => {
+                  const valorOpcao = v.uid || v.id;
+                  return (
+                    <option key={v.id} value={valorOpcao}>
+                      {v.nome || v.email} ({v.role})
+                    </option>
+                  );
+                })}
               </select>
             </div>
           )}

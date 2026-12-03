@@ -11,6 +11,7 @@ import {
     updateDoc,
     getDoc,
     setDoc,
+    writeBatch,
 } from 'firebase/firestore';
 
 // 0. Escutar e atualizar Nome da Equipe na empresa
@@ -158,21 +159,6 @@ export function escutarConvites(empresaId, callback) {
     });
 }
 
-// 5b. Ativar ou desativar membro da equipe
-export async function alternarStatusMembro(uid, ativo) {
-    try {
-        if (!uid) return { sucesso: false, erro: 'Membro não identificado.' };
-        const userRef = doc(db, 'usuarios', uid);
-        await updateDoc(userRef, {
-            ativo: Boolean(ativo),
-            atualizadoEm: new Date(),
-        });
-        return { sucesso: true };
-    } catch (error) {
-        return { sucesso: false, erro: error.message };
-    }
-}
-
 // 4. Cancelar um convite
 export async function cancelarConvite(id) {
     try {
@@ -215,9 +201,145 @@ export async function atualizarCargoMembro(uid, novoRole) {
     return atualizarDadosMembro(uid, { role: novoRole });
 }
 
-// 6. Remover membro
-export async function removerMembroEquipe(uid) {
+// 5b. Ativar ou desativar membro da equipe
+export async function alternarStatusMembro(uid, ativo) {
     try {
+        if (!uid) return { sucesso: false, erro: 'Membro não identificado.' };
+        const userRef = doc(db, 'usuarios', uid);
+        await updateDoc(userRef, {
+            ativo: Boolean(ativo),
+            atualizadoEm: new Date(),
+        });
+        return { sucesso: true };
+    } catch (error) {
+        return { sucesso: false, erro: error.message };
+    }
+}
+
+// 5c. Buscar negócios vinculados a um membro (por ID ou Nome)
+export async function buscarNegociosPorResponsavel(empresaId, membroOuId) {
+    try {
+        const membroId = typeof membroOuId === 'object' ? membroOuId?.id : membroOuId;
+        const membroNome = typeof membroOuId === 'object' ? String(membroOuId?.nome || '').trim() : '';
+
+        if (!empresaId || (!membroId && !membroNome)) {
+            return { sucesso: true, negocios: [] };
+        }
+
+        const negociosRef = collection(db, 'negocios');
+        const consultas = [];
+
+        if (membroId) {
+            consultas.push(
+                getDocs(
+                    query(
+                        negociosRef,
+                        where('empresaId', '==', empresaId),
+                        where('responsavelId', '==', membroId)
+                    )
+                ),
+                getDocs(
+                    query(
+                        negociosRef,
+                        where('empresaId', '==', empresaId),
+                        where('vendedorId', '==', membroId)
+                    )
+                )
+            );
+        }
+
+        if (membroNome) {
+            consultas.push(
+                getDocs(
+                    query(
+                        negociosRef,
+                        where('empresaId', '==', empresaId),
+                        where('responsavelNome', '==', membroNome)
+                    )
+                )
+            );
+        }
+
+        const resultados = await Promise.all(consultas);
+        const mapa = new Map();
+        resultados.forEach((snap) => {
+            snap.docs.forEach((d) => mapa.set(d.id, { id: d.id, ...d.data() }));
+        });
+
+        return { sucesso: true, negocios: Array.from(mapa.values()) };
+    } catch (error) {
+        return { sucesso: false, erro: error.message, negocios: [] };
+    }
+}
+
+// 5d. Redistribuir em lote todos os negócios de um membro para outro responsável
+export async function redistribuirNegociosResponsavel(empresaId, membroOrigem, novoResponsavel) {
+    try {
+        const origemId = typeof membroOrigem === 'object' ? membroOrigem?.id : membroOrigem;
+        if (!empresaId || !origemId || !novoResponsavel?.id) {
+            return { sucesso: false, erro: 'Selecione um novo responsável válido.' };
+        }
+
+        if (origemId === novoResponsavel.id) {
+            return { sucesso: false, erro: 'Escolha um responsável diferente do atual.' };
+        }
+
+        const busca = await buscarNegociosPorResponsavel(empresaId, membroOrigem);
+        if (!busca.sucesso) {
+            return { sucesso: false, erro: busca.erro || 'Erro ao consultar negócios.' };
+        }
+
+        if (busca.negocios.length === 0) {
+            return { sucesso: true, quantidade: 0 };
+        }
+
+        const batch = writeBatch(db);
+        const nomeDestino =
+            novoResponsavel.nome || novoResponsavel.email?.split('@')[0] || 'Responsável';
+
+        busca.negocios.forEach((negocio) => {
+            const ref = doc(db, 'negocios', negocio.id);
+            batch.update(ref, {
+                responsavelId: novoResponsavel.id,
+                responsavelNome: nomeDestino,
+                vendedorId: novoResponsavel.id,
+                vendedorNome: nomeDestino,
+                atualizadoEm: new Date(),
+            });
+        });
+
+        await batch.commit();
+        return { sucesso: true, quantidade: busca.negocios.length };
+    } catch (error) {
+        return { sucesso: false, erro: error.message };
+    }
+}
+
+// 6. Remover membro (bloqueia se ainda houver negócios vinculados)
+export async function removerMembroEquipe(uid, empresaId = '', membroObj = null) {
+    try {
+        if (!uid) {
+            return { sucesso: false, erro: 'Membro não identificado.' };
+        }
+
+        if (empresaId) {
+            const vinculos = await buscarNegociosPorResponsavel(empresaId, membroObj || uid);
+            if (!vinculos.sucesso) {
+                return {
+                    sucesso: false,
+                    erro: vinculos.erro || 'Não foi possível verificar os negócios do membro.',
+                };
+            }
+            if (vinculos.negocios.length > 0) {
+                return {
+                    sucesso: false,
+                    bloqueadoPorNegocios: true,
+                    quantidade: vinculos.negocios.length,
+                    erro: `Redistribua os ${vinculos.negocios.length} negócio(s) deste membro antes de removê-lo.`,
+                };
+            }
+        }
+
         const userRef = doc(db, 'usuarios', uid);
         await deleteDoc(userRef);
         return { sucesso: true };
