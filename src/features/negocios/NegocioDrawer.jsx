@@ -1,4 +1,13 @@
+/**
+ * @fileoverview Drawer lateral de detalhes, histórico de compras anteriores, timeline de atividades,
+ * follow-ups e gestão de produtos de um negócio no funil Kanban/Lista do Nexus Hub.
+ *
+ * @module features/negocios/NegocioDrawer
+ */
+
 import { useState, useEffect, useMemo } from 'react';
+import { collection, query, where, getDocs } from 'firebase/firestore';
+import { db } from '@/firebase-config';
 import {
   X,
   Calendar,
@@ -20,6 +29,10 @@ import {
   CheckSquare,
   Sparkles,
   FileDown,
+  Repeat,
+  History,
+  Eye,
+  Receipt,
 } from 'lucide-react';
 import {
   escutarTarefas,
@@ -33,19 +46,156 @@ import {
   deletarAtividadeNegocio,
 } from '@/services/negocioAtividadeService';
 import { escutarProdutos } from '@/services/produtoService';
-import { atualizarNegocio } from '@/services/negocioService';
+import { atualizarNegocio, verificarPrimeiroPedido } from '@/services/negocioService';
 import { gerarComprovanteVendaPdf } from '@/utils/gerarComprovanteVendaPdf';
+import Modal from '@/components/ui/Modal';
 import { useAuth } from '@/hooks/useAuth';
 import toast from 'react-hot-toast';
 
+/**
+ * Catálogo de tipos de interação rápida exibidos no compositor e na timeline.
+ * @type {Array<{id: string, label: string, icon: import('react').ComponentType, badge: string}>}
+ */
 const TIPOS_ATIVIDADE = [
-  { id: 'nota', label: 'Nota', icon: StickyNote, badge: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300' },
-  { id: 'whatsapp', label: 'WhatsApp', icon: MessageSquare, badge: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300' },
-  { id: 'ligacao', label: 'Ligação', icon: Phone, badge: 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300' },
-  { id: 'reuniao', label: 'Reunião', icon: Video, badge: 'bg-violet-50 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300' },
-  { id: 'email', label: 'E-mail', icon: Mail, badge: 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300' },
+  {
+    id: 'nota',
+    label: 'Nota',
+    icon: StickyNote,
+    badge: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
+  },
+  {
+    id: 'whatsapp',
+    label: 'WhatsApp',
+    icon: MessageSquare,
+    badge: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300',
+  },
+  {
+    id: 'ligacao',
+    label: 'Ligação',
+    icon: Phone,
+    badge: 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300',
+  },
+  {
+    id: 'reuniao',
+    label: 'Reunião',
+    icon: Video,
+    badge: 'bg-violet-50 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300',
+  },
+  {
+    id: 'email',
+    label: 'E-mail',
+    icon: Mail,
+    badge: 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300',
+  },
 ];
 
+/**
+ * Converte entradas numéricas de forma segura impedindo propagação de `NaN`.
+ *
+ * @param {unknown} v - Valor numérico ou string.
+ * @returns {number}
+ */
+function toNumeroSeguro(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * Formata valores numéricos em moeda brasileira (BRL).
+ *
+ * @param {number|string} v - Valor monetário.
+ * @returns {string}
+ */
+function fmtMoney(v) {
+  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(
+    toNumeroSeguro(v)
+  );
+}
+
+/**
+ * Formata timestamps do Firestore, objetos `{ seconds }` ou strings ISO para exibição em PT-BR.
+ *
+ * @param {any} d - Data/Timestamp a ser formatada.
+ * @returns {string}
+ */
+function fmtDateTime(d) {
+  if (!d) return 'Data não informada';
+  if (typeof d?.toDate === 'function') {
+    return d.toDate().toLocaleString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+  if (d?.seconds) {
+    return new Date(d.seconds * 1000).toLocaleString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+  const parsed = new Date(d);
+  return Number.isNaN(parsed.getTime()) ? String(d) : parsed.toLocaleDateString('pt-BR');
+}
+
+/**
+ * Normaliza a lista de itens/pedidos de qualquer negócio (atual ou anterior) para exibição.
+ *
+ * @param {Object} docNegocio - Documento de negócio.
+ * @returns {Array<{id: string, nome: string, tipo: string, quantidade: number, precoUnitario: number, subtotal: number}>}
+ */
+function extrairItensNegocio(docNegocio) {
+  const raw =
+    Array.isArray(docNegocio?.produtos) && docNegocio.produtos.length > 0
+      ? docNegocio.produtos
+      : Array.isArray(docNegocio?.pedidos)
+        ? docNegocio.pedidos
+        : [];
+
+  return raw.map((p, idx) => {
+    if (typeof p === 'string') {
+      return {
+        id: `item_${idx}`,
+        nome: p,
+        tipo: 'Item',
+        quantidade: 1,
+        precoUnitario: 0,
+        subtotal: 0,
+      };
+    }
+    const qtd = Math.max(1, Math.floor(toNumeroSeguro(p?.quantidade)) || 1);
+    const precoUnit = toNumeroSeguro(p?.valorUnitario ?? p?.preco ?? p?.precoUnitario);
+    const subtotal =
+      p?.subtotal !== undefined && p?.subtotal !== null
+        ? toNumeroSeguro(p.subtotal)
+        : Number((qtd * precoUnit).toFixed(2));
+
+    return {
+      id: p?.id || p?.pedidoId || `item_${idx}`,
+      nome: p?.nome || p?.produto || 'Produto/Serviço',
+      tipo: p?.tipo || 'Serviço',
+      quantidade: qtd,
+      precoUnitario: precoUnit,
+      subtotal,
+    };
+  });
+}
+
+/**
+ * Painel lateral deslizante para inspeção e operação completa de um negócio,
+ * incluindo histórico de compras anteriores do contato com abertura em modal ou PDF.
+ *
+ * @param {Object} props
+ * @param {Object|null} props.negocio - Objeto do negócio selecionado no Kanban ou Lista.
+ * @param {boolean} props.isOpen - Controla a visibilidade do drawer.
+ * @param {function(): void} props.onClose - Callback executado ao fechar o drawer.
+ * @param {function(Object): void} [props.onEdit] - Callback executado ao clicar em Editar.
+ * @returns {JSX.Element|null}
+ */
 export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
   const { dadosUsuario, user } = useAuth();
   const [activeTab, setActiveTab] = useState('visao');
@@ -56,10 +206,16 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
   const roleAtual = String(dadosUsuario?.role || '').trim().toLowerCase();
   const podeEditarItens = roleAtual !== 'leitor';
 
+  // Diagnóstico e histórico de compras/negócios anteriores do contato
+  const [diagnosticoPedido, setDiagnosticoPedido] = useState(null);
+  const [comprasAnteriores, setComprasAnteriores] = useState([]);
+  const [carregandoHistorico, setCarregandoHistorico] = useState(false);
+  const [pedidoModalSelecionado, setPedidoModalSelecionado] = useState(null);
+
   // Estados da aba Atividades
   const [atividades, setAtividades] = useState([]);
   const [tarefasVinculadas, setTarefasVinculadas] = useState([]);
-  const [filtroAtividades, setFiltroAtividades] = useState('todas'); // todas | interacoes | tarefas
+  const [filtroAtividades, setFiltroAtividades] = useState('todas');
 
   // Estados da aba Produtos
   const [produtosCatalogo, setProdutosCatalogo] = useState([]);
@@ -109,39 +265,62 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
     };
   }, [isOpen, negocioAtivo?.id, empresaId, uidAtual]);
 
-  const toNumeroSeguro = (v) => {
-    const n = Number(v);
-    return Number.isFinite(n) ? n : 0;
-  };
+  // Busca diagnóstico e lista de compras/negócios anteriores vinculados ao mesmo contatoId
+  useEffect(() => {
+    let ativo = true;
 
-  const fmtMoney = (v) =>
-    new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(toNumeroSeguro(v));
+    async function carregarHistoricoCompras() {
+      const contatoId = negocioAtivo?.contatoId;
+      if (!isOpen || !empresaId || !contatoId) {
+        if (ativo) {
+          setDiagnosticoPedido(null);
+          setComprasAnteriores([]);
+        }
+        return;
+      }
 
-  const fmtDateTime = (d) => {
-    if (!d) return 'Agora';
-    if (typeof d?.toDate === 'function') {
-      return d.toDate().toLocaleString('pt-BR', {
-        day: '2-digit',
-        month: '2-digit',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
+      setCarregandoHistorico(true);
+      try {
+        const [diagnostico, snapNegocios] = await Promise.all([
+          verificarPrimeiroPedido(empresaId, contatoId),
+          getDocs(
+            query(
+              collection(db, 'negocios'),
+              where('empresaId', '==', empresaId),
+              where('contatoId', '==', contatoId)
+            )
+          ),
+        ]);
+
+        if (!ativo) return;
+
+        const anteriores = snapNegocios.docs
+          .filter((d) => d.id !== negocioAtivo.id)
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort(
+            (a, b) =>
+              (b.dataCriacao?.toMillis?.() || b.dataCriacao?.seconds * 1000 || 0) -
+              (a.dataCriacao?.toMillis?.() || a.dataCriacao?.seconds * 1000 || 0)
+          );
+
+        setDiagnosticoPedido(diagnostico);
+        setComprasAnteriores(anteriores);
+      } catch (err) {
+        console.warn('Falha ao carregar compras anteriores do contato:', err);
+        if (ativo) {
+          setDiagnosticoPedido(null);
+          setComprasAnteriores([]);
+        }
+      } finally {
+        if (ativo) setCarregandoHistorico(false);
+      }
     }
-    if (d?.seconds) {
-      return new Date(d.seconds * 1000).toLocaleString('pt-BR', {
-        day: '2-digit',
-        month: '2-digit',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-    }
-    const parsed = new Date(d);
-    return Number.isNaN(parsed.getTime())
-      ? String(d)
-      : parsed.toLocaleDateString('pt-BR');
-  };
+
+    carregarHistoricoCompras();
+    return () => {
+      ativo = false;
+    };
+  }, [isOpen, empresaId, negocioAtivo?.id, negocioAtivo?.contatoId]);
 
   const fmtDataSimples = (iso) => {
     if (!iso) return 'Sem prazo';
@@ -199,41 +378,7 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
 
   if (!isOpen || !negocioAtivo) return null;
 
-  const itensRaw =
-    Array.isArray(negocioAtivo.produtos) && negocioAtivo.produtos.length > 0
-      ? negocioAtivo.produtos
-      : Array.isArray(negocioAtivo.pedidos)
-        ? negocioAtivo.pedidos
-        : [];
-
-  const itensNormalizados = itensRaw.map((p, idx) => {
-    if (typeof p === 'string') {
-      return {
-        id: `item_${idx}`,
-        nome: p,
-        tipo: 'Produto',
-        quantidade: 1,
-        precoUnitario: 0,
-        subtotal: 0,
-      };
-    }
-    const qtd = Math.max(1, Math.floor(toNumeroSeguro(p?.quantidade)) || 1);
-    const precoUnit = toNumeroSeguro(p?.valorUnitario ?? p?.preco ?? p?.precoUnitario);
-    const subtotal =
-      p?.subtotal !== undefined && p?.subtotal !== null
-        ? toNumeroSeguro(p.subtotal)
-        : Number((qtd * precoUnit).toFixed(2));
-
-    return {
-      id: p?.id || p?.pedidoId || `item_${idx}`,
-      nome: p?.nome || p?.produto || 'Produto',
-      tipo: p?.tipo || 'Serviço',
-      quantidade: qtd,
-      precoUnitario: precoUnit,
-      subtotal,
-    };
-  });
-
+  const itensNormalizados = extrairItensNegocio(negocioAtivo);
   const subtotalItens = itensNormalizados.reduce((acc, item) => acc + item.subtotal, 0);
   const valorTotalSeguro =
     itensNormalizados.length > 0 && subtotalItens > 0
@@ -241,6 +386,17 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
       : toNumeroSeguro(negocioAtivo.valor ?? negocioAtivo.valorTotal);
 
   const tarefasPendentesCount = tarefasVinculadas.filter((t) => !t.concluida).length;
+
+  const isRecompra =
+    negocioAtivo.tipoNegocio === 'recompra' ||
+    negocioAtivo.ehPrimeiroPedido === false ||
+    comprasAnteriores.length > 0 ||
+    Boolean(diagnosticoPedido?.jaEhCliente);
+
+  const handleBaixarPdfPedido = (pedidoObj) => {
+    gerarComprovanteVendaPdf(pedidoObj, dadosUsuario?.empresaNome || 'Nexus Hub');
+    toast.success('Comprovante PDF gerado!');
+  };
 
   const persistirListaProdutos = async (novaLista) => {
     if (!negocioAtivo?.id || !podeEditarItens) return;
@@ -291,8 +447,15 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
     const selecionado = produtosCatalogo.find((p) => p.id === produtoParaAdicionarId);
     if (!selecionado) return;
 
+    const itensAtuais =
+      Array.isArray(negocioAtivo.produtos) && negocioAtivo.produtos.length > 0
+        ? negocioAtivo.produtos
+        : Array.isArray(negocioAtivo.pedidos)
+          ? negocioAtivo.pedidos
+          : [];
+
     const preco = toNumeroSeguro(selecionado.preco ?? selecionado.valor ?? 0);
-    const existenteIdx = itensRaw.findIndex(
+    const existenteIdx = itensAtuais.findIndex(
       (item) =>
         typeof item === 'object' &&
         (item.id === selecionado.id ||
@@ -302,7 +465,7 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
 
     let atualizados;
     if (existenteIdx >= 0) {
-      atualizados = itensRaw.map((item, idx) => {
+      atualizados = itensAtuais.map((item, idx) => {
         if (idx !== existenteIdx) return item;
         const novaQtd = Math.max(1, Math.floor(toNumeroSeguro(item.quantidade)) || 1) + 1;
         const unit = toNumeroSeguro(item.valorUnitario ?? item.preco ?? preco);
@@ -316,7 +479,7 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
       });
     } else {
       atualizados = [
-        ...itensRaw,
+        ...itensAtuais,
         {
           id: selecionado.id,
           nome: selecionado.nome,
@@ -334,7 +497,13 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
   };
 
   const handleAlterarQuantidadeItem = async (index, delta) => {
-    const alvo = itensRaw[index];
+    const itensAtuais =
+      Array.isArray(negocioAtivo.produtos) && negocioAtivo.produtos.length > 0
+        ? negocioAtivo.produtos
+        : Array.isArray(negocioAtivo.pedidos)
+          ? negocioAtivo.pedidos
+          : [];
+    const alvo = itensAtuais[index];
     if (!alvo) return;
 
     const qtdAtual = Math.max(1, Math.floor(toNumeroSeguro(alvo.quantidade)) || 1);
@@ -346,7 +515,7 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
     }
 
     const unit = toNumeroSeguro(alvo.valorUnitario ?? alvo.preco ?? alvo.precoUnitario);
-    const atualizados = itensRaw.map((item, idx) =>
+    const atualizados = itensAtuais.map((item, idx) =>
       idx === index
         ? {
             ...(typeof item === 'object' ? item : { nome: String(item) }),
@@ -362,7 +531,13 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
   };
 
   const handleRemoverItem = async (index) => {
-    const atualizados = itensRaw.filter((_, idx) => idx !== index);
+    const itensAtuais =
+      Array.isArray(negocioAtivo.produtos) && negocioAtivo.produtos.length > 0
+        ? negocioAtivo.produtos
+        : Array.isArray(negocioAtivo.pedidos)
+          ? negocioAtivo.pedidos
+          : [];
+    const atualizados = itensAtuais.filter((_, idx) => idx !== index);
     await persistirListaProdutos(atualizados);
   };
 
@@ -417,7 +592,9 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
       const res = await adicionarTarefa(
         {
           titulo: tituloTarefa.trim(),
-          descricao: `Negócio: ${negocioAtivo.titulo}${negocioAtivo.contato ? ` • Contato: ${negocioAtivo.contato}` : ''}`,
+          descricao: `Negócio: ${negocioAtivo.titulo}${
+            negocioAtivo.contato ? ` • Contato: ${negocioAtivo.contato}` : ''
+          }`,
           dataVencimento: dataVencimentoTarefa,
           horaVencimento: horaVencimentoTarefa || '',
           lembreteMinutos: 15,
@@ -484,25 +661,131 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
               </div>
             </div>
 
-            {/* Informações do Contato */}
+            {/* Informações do Contato + Classificação do Pedido */}
             <div className="space-y-2">
-              <h3 className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
-                Informações do Contato
-              </h3>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <h3 className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
+                  Informações do Contato
+                </h3>
+                {negocioAtivo.contatoId && (
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide border ${
+                      isRecompra
+                        ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-200/80 dark:border-amber-500/30'
+                        : 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-200/80 dark:border-sky-500/30'
+                    }`}
+                  >
+                    {isRecompra ? (
+                      <>
+                        <Repeat size={10} /> Recompra / Cliente
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles size={10} /> 1.º Pedido
+                      </>
+                    )}
+                  </span>
+                )}
+              </div>
+
               <div className="flex items-center gap-3 p-3 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/50 shadow-sm">
                 <div className="p-2 bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200/70 dark:border-emerald-500/25 rounded-lg">
                   <User size={16} className="text-emerald-700 dark:text-emerald-300" />
                 </div>
-                <div>
-                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                     {negocioAtivo.contato || negocioAtivo.contatoNome || 'Não informado'}
                   </p>
                   <p className="text-[10px] text-slate-500 font-medium uppercase tracking-wide mt-0.5">
-                    Cliente Principal
+                    {negocioAtivo.contatoId
+                      ? isRecompra
+                        ? 'Cliente Recorrente Vinculado'
+                        : 'Contato Vinculado • Primeira Oportunidade'
+                      : 'Sem vínculo direto com cadastro'}
                   </p>
                 </div>
               </div>
             </div>
+
+            {/* Compras / Pedidos Anteriores do Contato */}
+            {negocioAtivo.contatoId && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[10px] font-bold text-slate-400 uppercase tracking-widest flex items-center gap-1.5">
+                    <History size={12} /> Compras Anteriores ({comprasAnteriores.length})
+                  </h3>
+                </div>
+
+                {carregandoHistorico ? (
+                  <div className="p-3 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/50 text-xs text-slate-400">
+                    Carregando histórico de pedidos...
+                  </div>
+                ) : comprasAnteriores.length === 0 ? (
+                  <div className="p-3 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/50 text-xs text-slate-400">
+                    Nenhuma compra ou pedido anterior registrado para este contato.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {comprasAnteriores.map((ant) => {
+                      const itensAnt = extrairItensNegocio(ant);
+                      const valorAnt = toNumeroSeguro(ant.valor ?? ant.valorTotal);
+
+                      return (
+                        <div
+                          key={ant.id}
+                          className="p-3 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/60 shadow-2xs space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate">
+                                {ant.titulo || 'Pedido anterior'}
+                              </p>
+                              <p className="text-[11px] text-slate-500 mt-0.5">
+                                {fmtDateTime(ant.dataCriacao)} •{' '}
+                                <span className="font-semibold text-slate-600 dark:text-slate-300">
+                                  {ant.status || 'Sem etapa'}
+                                </span>
+                              </p>
+                            </div>
+                            <span className="text-xs sm:text-sm font-bold text-emerald-700 dark:text-emerald-400 tabular-nums shrink-0">
+                              {fmtMoney(valorAnt)}
+                            </span>
+                          </div>
+
+                          {itensAnt.length > 0 && (
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              Itens:{' '}
+                              {itensAnt
+                                .map((it) =>
+                                  it.quantidade > 1 ? `${it.quantidade}x ${it.nome}` : it.nome
+                                )
+                                .join(', ')}
+                            </p>
+                          )}
+
+                          <div className="flex items-center justify-end gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-700/50">
+                            <button
+                              type="button"
+                              onClick={() => setPedidoModalSelecionado(ant)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-700/70 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors"
+                            >
+                              <Eye size={12} /> Ver pedido
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleBaixarPdfPedido(ant)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-500/30 transition-colors"
+                            >
+                              <FileDown size={12} /> PDF
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Responsável pelo Atendimento */}
             <div className="space-y-2">
@@ -524,7 +807,7 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
               </div>
             </div>
 
-            {/* Produtos e Serviços */}
+            {/* Produtos e Serviços do Negócio Atual */}
             {itensNormalizados.length > 0 && (
               <div className="space-y-2">
                 <h3 className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
@@ -571,7 +854,6 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
       case 'atividades':
         return (
           <div className="p-4 space-y-5">
-            {/* 1. Composer Rápido de Interação */}
             <form
               onSubmit={handleRegistrarAtividade}
               className="bg-slate-50 dark:bg-slate-800/60 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/70 space-y-3"
@@ -627,7 +909,6 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
               </div>
             </form>
 
-            {/* 2. Formulário rápido de Follow-up */}
             {mostrarFormTarefa && (
               <form
                 onSubmit={handleCriarTarefaNegocio}
@@ -674,7 +955,6 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
               </form>
             )}
 
-            {/* Filtros da aba */}
             <div className="flex items-center gap-1.5 border-b border-slate-200 dark:border-slate-800 pb-2.5">
               {[
                 { id: 'todas', label: `Tudo (${timelineUnificada.length + tarefasVinculadas.length})` },
@@ -696,7 +976,6 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
               ))}
             </div>
 
-            {/* 3. Tarefas / Follow-ups Vinculados */}
             {(filtroAtividades === 'todas' || filtroAtividades === 'tarefas') && (
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
@@ -705,7 +984,8 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
                   </h4>
                   {tarefasPendentesCount > 0 && (
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
-                      {tarefasPendentesCount} {tarefasPendentesCount === 1 ? 'pendente' : 'pendentes'}
+                      {tarefasPendentesCount}{' '}
+                      {tarefasPendentesCount === 1 ? 'pendente' : 'pendentes'}
                     </span>
                   )}
                 </div>
@@ -765,7 +1045,6 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
               </div>
             )}
 
-            {/* 4. Linha do Tempo de Interações e Histórico */}
             {(filtroAtividades === 'todas' || filtroAtividades === 'interacoes') && (
               <div className="space-y-2.5">
                 <h4 className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
@@ -839,7 +1118,6 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
       case 'produtos':
         return (
           <div className="p-4 sm:p-5 space-y-4">
-            {/* Adicionar produto/serviço rápido */}
             {podeEditarItens && (
               <form
                 onSubmit={handleAdicionarProdutoRapido}
@@ -871,7 +1149,6 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
               </form>
             )}
 
-            {/* Lista de itens vinculados */}
             {itensNormalizados.length > 0 ? (
               <div className="space-y-3">
                 <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/50 shadow-sm overflow-hidden">
@@ -944,7 +1221,6 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
                     </div>
                   ))}
 
-                  {/* Resumo de valores */}
                   <div className="bg-slate-50 dark:bg-slate-800/80 p-3 space-y-1.5 border-t border-slate-200 dark:border-slate-700/50 text-xs">
                     <div className="flex justify-between text-slate-500 dark:text-slate-400">
                       <span>Subtotal dos itens</span>
@@ -976,12 +1252,7 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
 
                 <button
                   type="button"
-                  onClick={() =>
-                    gerarComprovanteVendaPdf(
-                      negocioAtivo,
-                      dadosUsuario?.empresaNome || 'Nexus Hub'
-                    )
-                  }
+                  onClick={() => handleBaixarPdfPedido(negocioAtivo)}
                   className="w-full py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700/70 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <FileDown size={14} /> Baixar Comprovante PDF
@@ -1005,6 +1276,10 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
         return null;
     }
   };
+
+  const itensPedidoModal = pedidoModalSelecionado
+    ? extrairItensNegocio(pedidoModalSelecionado)
+    : [];
 
   return (
     <>
@@ -1094,6 +1369,109 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
           </button>
         </div>
       </div>
+
+      {/* Modal de Detalhes de Compra / Pedido Anterior */}
+      <Modal
+        isOpen={Boolean(pedidoModalSelecionado)}
+        onClose={() => setPedidoModalSelecionado(null)}
+        title={pedidoModalSelecionado?.titulo || 'Detalhes do Pedido Anterior'}
+        icon={<Receipt size={18} />}
+        size="md"
+        footer={
+          <div className="flex items-center justify-between gap-3 w-full">
+            <button
+              type="button"
+              onClick={() => handleBaixarPdfPedido(pedidoModalSelecionado)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors"
+            >
+              <FileDown size={15} /> Baixar PDF
+            </button>
+            <button
+              type="button"
+              onClick={() => setPedidoModalSelecionado(null)}
+              className="px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+            >
+              Fechar
+            </button>
+          </div>
+        }
+      >
+        {pedidoModalSelecionado && (
+          <div className="space-y-4 text-xs sm:text-sm">
+            <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60">
+              <div>
+                <p className="text-[10px] font-bold uppercase text-slate-400">Data</p>
+                <p className="font-semibold text-slate-800 dark:text-white mt-0.5">
+                  {fmtDateTime(pedidoModalSelecionado.dataCriacao)}
+                </p>
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase text-slate-400">Etapa / Status</p>
+                <p className="font-semibold text-slate-800 dark:text-white mt-0.5">
+                  {pedidoModalSelecionado.status || '—'}
+                </p>
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase text-slate-400">Pagamento</p>
+                <p className="font-semibold text-slate-800 dark:text-white uppercase mt-0.5">
+                  {pedidoModalSelecionado.formaPagamento || 'Não informado'}
+                </p>
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase text-slate-400">Valor Total</p>
+                <p className="font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">
+                  {fmtMoney(
+                    pedidoModalSelecionado.valor ?? pedidoModalSelecionado.valorTotal
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Itens do Pedido ({itensPedidoModal.length})
+              </p>
+              {itensPedidoModal.length === 0 ? (
+                <p className="text-xs text-slate-400 italic">
+                  Nenhum item detalhado registrado neste pedido.
+                </p>
+              ) : (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-700/60 divide-y divide-slate-100 dark:divide-slate-700/50 overflow-hidden">
+                  {itensPedidoModal.map((it) => (
+                    <div
+                      key={it.id}
+                      className="p-2.5 flex items-center justify-between gap-2 bg-white dark:bg-slate-900"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-medium text-slate-800 dark:text-white truncate">
+                          {it.quantidade > 1 ? `${it.quantidade}x ${it.nome}` : it.nome}
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          {it.tipo} • {fmtMoney(it.precoUnitario)} un.
+                        </p>
+                      </div>
+                      <span className="font-semibold text-slate-900 dark:text-white tabular-nums shrink-0">
+                        {fmtMoney(it.subtotal)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {pedidoModalSelecionado.observacoes && (
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/50">
+                <p className="text-[10px] font-bold uppercase text-slate-400 mb-1">
+                  Observações
+                </p>
+                <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-line">
+                  {pedidoModalSelecionado.observacoes}
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
     </>
   );
 }

@@ -1,3 +1,19 @@
+/**
+ * @fileoverview Página principal do funil de vendas (Negócios) do Nexus Hub.
+ *
+ * Responsabilidades principais:
+ * - Renderizar as visualizações em Kanban (drag-and-drop via `@hello-pangea/dnd` e botões
+ *   de movimentação rápida) e Lista ordenável, com KPIs em tempo real, busca textual
+ *   e filtro de produtos/serviços mais vendidos.
+ * - Gerenciar o modal de criação e edição de negócios com cálculo automático de desconto PIX,
+ *   vinculação inteligente de contato/lead (`garantirContatoVinculado`) e diagnóstico
+ *   automático de histórico comercial (`1.º Pedido` vs. `Recompra`) via `verificarPrimeiroPedido`.
+ * - Integrar o `NegocioDrawer` para inspeção de timeline/follow-ups e o `ModalConfigurarFunil`
+ *   para administradores gerenciarem etapas do pipeline.
+ *
+ * @module pages/Negocios
+ */
+
 import { useState, useEffect, useMemo } from 'react';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { db } from '@/firebase-config';
@@ -6,7 +22,11 @@ import { useNegociosKanban } from '@/features/negocios/useNegociosKanban';
 import KanbanColumn from '@/features/negocios/KanbanColumn';
 import NegocioDrawer from '@/features/negocios/NegocioDrawer';
 import { escutarProdutos } from '@/services/produtoService';
-import { adicionarNegocio, atualizarNegocio } from '@/services/negocioService';
+import {
+  adicionarNegocio,
+  atualizarNegocio,
+  verificarPrimeiroPedido,
+} from '@/services/negocioService';
 import { gerarComprovanteVendaPdf } from '@/utils/gerarComprovanteVendaPdf';
 import Modal from '@/components/ui/Modal';
 import ConfirmModal from '@/components/ui/ConfirmModal';
@@ -30,12 +50,19 @@ import {
   FileDown,
   Search,
   X,
+  Repeat,
+  Sparkles,
 } from 'lucide-react';
 import { DragDropContext } from '@hello-pangea/dnd';
 import ListView from '@/features/negocios/ListView';
 import ModalConfigurarFunil from '@/features/negocios/ModalConfigurarFunil';
 import { garantirContatoVinculado } from '@/services/negocioContatoService';
 
+/**
+ * Hook responsivo para detectar viewports móveis (`< 768px`).
+ *
+ * @returns {boolean} `true` quando a largura da janela é menor que 768px.
+ */
 function useIsMobile() {
   const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
   useEffect(() => {
@@ -46,8 +73,20 @@ function useIsMobile() {
   return isMobile;
 }
 
+/**
+ * Remove todos os caracteres não numéricos de um telefone para comparação segura.
+ *
+ * @param {string} [tel=''] - Número de telefone formatado ou bruto.
+ * @returns {string} Apenas dígitos do telefone.
+ */
 const normalizarTelefone = (tel = '') => String(tel).replace(/\D/g, '');
 
+/**
+ * Verifica se o status informado corresponde a uma etapa ganha/concluída.
+ *
+ * @param {string} [status=''] - Identificador ou nome da etapa do funil.
+ * @returns {boolean}
+ */
 const ehEtapaGanha = (status = '') => {
   const s = String(status || '').trim().toLowerCase();
   return (
@@ -61,6 +100,13 @@ const ehEtapaGanha = (status = '') => {
   );
 };
 
+/**
+ * Extrai e normaliza os itens de produtos ou pedidos vinculados a um negócio
+ * para cálculo de ranking de mais vendidos e filtragem.
+ *
+ * @param {Object} negocio - Documento de negócio do Firestore.
+ * @returns {Array<{chave: string, nome: string, quantidade: number}>}
+ */
 const extrairItensDoNegocio = (negocio) => {
   const lista = [];
   if (Array.isArray(negocio.produtos) && negocio.produtos.length > 0) {
@@ -91,6 +137,11 @@ const extrairItensDoNegocio = (negocio) => {
   return lista;
 };
 
+/**
+ * Componente principal da tela de Negócios (Pipeline Comercial).
+ *
+ * @returns {JSX.Element}
+ */
 export default function Negocios() {
   const { dadosUsuario, user } = useAuth();
   const isMobile = useIsMobile();
@@ -122,6 +173,9 @@ export default function Negocios() {
   const [buscaTexto, setBuscaTexto] = useState('');
   const [filtroProduto, setFiltroProduto] = useState('todos');
 
+  /**
+   * Calcula o ranking dos produtos/serviços mais vendidos considerando negócios ganhos.
+   */
   const { rankingProdutos, chavesMaisVendidos } = useMemo(() => {
     const mapa = new Map();
 
@@ -151,6 +205,9 @@ export default function Negocios() {
 
   const temFiltroAtivo = filtroProduto !== 'todos' || buscaTexto.trim() !== '';
 
+  /**
+   * Filtra a lista de negócios por produto/serviço e por termo de busca textual.
+   */
   const negociosFiltrados = useMemo(() => {
     const termo = buscaTexto.trim().toLowerCase();
 
@@ -191,6 +248,9 @@ export default function Negocios() {
     });
   }, [negocios, filtroProduto, buscaTexto, chavesMaisVendidos]);
 
+  /**
+   * Aplica o subconjunto filtrado às colunas do Kanban sem perder a estrutura das etapas.
+   */
   const colunasFiltradas = useMemo(() => {
     if (!temFiltroAtivo) return colunas;
     const idsPermitidos = new Set(negociosFiltrados.map((n) => n.id));
@@ -203,6 +263,7 @@ export default function Negocios() {
   const [produtosDisponiveis, setProdutosDisponiveis] = useState([]);
   const [contatosCadastrados, setContatosCadastrados] = useState([]);
 
+  // Estados do Modal de Criação / Edição
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
   const [negocioEditando, setNegocioEditando] = useState(null);
   const [titulo, setTitulo] = useState('');
@@ -217,15 +278,21 @@ export default function Negocios() {
   const [contato, setContato] = useState('');
   const [telefone, setTelefone] = useState('');
   const [email, setEmail] = useState('');
+  const [diagnosticoPedido, setDiagnosticoPedido] = useState(null);
 
   const [produtosSelecionados, setProdutosSelecionados] = useState([]);
   const [observacoes, setObservacoes] = useState('');
   const [salvando, setSalvando] = useState(false);
 
-  const [viewMode, setViewMode] = useState(() => localStorage.getItem('negocios_view_mode') || 'kanban');
+  const [viewMode, setViewMode] = useState(
+    () => localStorage.getItem('negocios_view_mode') || 'kanban'
+  );
   const [sortConfig, setSortConfig] = useState({ key: 'dataCriacao', direction: 'desc' });
   const [isFunilModalOpen, setIsFunilModalOpen] = useState(false);
 
+  /**
+   * Calcula em tempo real o valor bruto, percentual/valor de desconto PIX e total final.
+   */
   const resumoFinanceiro = useMemo(() => {
     const bruto = Math.max(0, Number(valor) || 0);
     const percentual =
@@ -238,6 +305,11 @@ export default function Negocios() {
     return { bruto, percentual, desconto, final };
   }, [valor, formaPagamento, descontoPixPercentual]);
 
+  /**
+   * Alterna a coluna e a direção de ordenação na visualização em Lista.
+   *
+   * @param {string} key - Nome do campo para ordenar.
+   */
   const handleSort = (key) => {
     setSortConfig((prev) => ({
       key,
@@ -245,6 +317,9 @@ export default function Negocios() {
     }));
   };
 
+  /**
+   * Ordena `negociosFiltrados` conforme `sortConfig` para a `ListView`.
+   */
   const sortedNegocios = useMemo(() => {
     const sorted = [...negociosFiltrados];
     sorted.sort((a, b) => {
@@ -291,7 +366,9 @@ export default function Negocios() {
       (snapshot) => {
         const users = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
         setVendedores(
-          users.filter((u) => ['vendedor', 'admin'].includes(String(u.role || '').trim().toLowerCase()))
+          users.filter((u) =>
+            ['vendedor', 'admin'].includes(String(u.role || '').trim().toLowerCase())
+          )
         );
       },
       (error) => {
@@ -322,6 +399,10 @@ export default function Negocios() {
     return () => unsub();
   }, [dadosUsuario?.empresaId]);
 
+  /**
+   * Identifica automaticamente se os dados digitados ou selecionados correspondem
+   * a um contato/cliente já cadastrado na base da empresa (por ID, e-mail, telefone ou nome).
+   */
   const contatoCorrespondente = useMemo(() => {
     if (contatoSelecionadoId) {
       return contatosCadastrados.find((c) => c.id === contatoSelecionadoId) || null;
@@ -341,7 +422,10 @@ export default function Negocios() {
     if (telLimpo.length >= 8) {
       const porTel = contatosCadastrados.find((c) => {
         const telDoc = normalizarTelefone(c.telefone);
-        return telDoc && (telDoc === telLimpo || telDoc.endsWith(telLimpo) || telLimpo.endsWith(telDoc));
+        return (
+          telDoc &&
+          (telDoc === telLimpo || telDoc.endsWith(telLimpo) || telLimpo.endsWith(telDoc))
+        );
       });
       if (porTel) return porTel;
     }
@@ -356,6 +440,39 @@ export default function Negocios() {
     return null;
   }, [contatoSelecionadoId, contato, telefone, email, contatosCadastrados]);
 
+  // Consulta no Firestore se o contato correspondente já possui negócios/compras anteriores
+  useEffect(() => {
+    let ativo = true;
+
+    async function diagnosticarHistoricoContato() {
+      const empresaId = dadosUsuario?.empresaId;
+      const contatoIdAlvo = contatoCorrespondente?.id || contatoSelecionadoId;
+
+      if (!isFormModalOpen || !empresaId || !contatoIdAlvo) {
+        if (ativo) setDiagnosticoPedido(null);
+        return;
+      }
+
+      try {
+        const res = await verificarPrimeiroPedido(empresaId, contatoIdAlvo);
+        if (ativo) setDiagnosticoPedido(res);
+      } catch (err) {
+        console.warn('Falha ao diagnosticar histórico comercial do contato:', err);
+        if (ativo) setDiagnosticoPedido(null);
+      }
+    }
+
+    diagnosticarHistoricoContato();
+    return () => {
+      ativo = false;
+    };
+  }, [isFormModalOpen, dadosUsuario?.empresaId, contatoCorrespondente?.id, contatoSelecionadoId]);
+
+  /**
+   * Preenche nome, telefone e e-mail ao selecionar um contato cadastrado no dropdown.
+   *
+   * @param {string} idSelecionado - ID do documento em `contatos`.
+   */
   const handleSelecionarContatoExistente = (idSelecionado) => {
     setContatoSelecionadoId(idSelecionado);
     if (!idSelecionado) return;
@@ -368,9 +485,20 @@ export default function Negocios() {
     }
   };
 
+  /**
+   * Formata valores numéricos em BRL.
+   *
+   * @param {number} v - Valor monetário.
+   * @returns {string}
+   */
   const formatarMoeda = (v) =>
     new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
 
+  /**
+   * Abre o modal de criação de negócio já posicionado na etapa desejada.
+   *
+   * @param {string} [stageId='Aberto'] - ID da coluna/etapa inicial.
+   */
   const abrirModalCriarComStatus = (stageId = 'Aberto') => {
     if (isLeitor) return;
     setNegocioEditando(null);
@@ -384,13 +512,22 @@ export default function Negocios() {
     setContato('');
     setTelefone('');
     setEmail('');
+    setDiagnosticoPedido(null);
     setProdutosSelecionados([]);
     setObservacoes('');
     setIsFormModalOpen(true);
   };
 
+  /**
+   * Abre o modal para criação na etapa padrão (`Aberto`).
+   */
   const abrirModalCriar = () => abrirModalCriarComStatus('Aberto');
 
+  /**
+   * Abre o modal preenchido com os dados de um negócio existente para edição.
+   *
+   * @param {Object} n - Objeto do negócio a ser editado.
+   */
   const handleEditar = (n) => {
     if (isLeitor) return;
     setNegocioEditando(n.id);
@@ -417,6 +554,14 @@ export default function Negocios() {
     setIsFormModalOpen(true);
   };
 
+  /**
+   * Submete o formulário de criação ou atualização de negócio, garantindo o vínculo
+   * com `contatos` e classificando automaticamente entre `primeiro_negocio` e `recompra`.
+   *
+   * @async
+   * @param {import('react').FormEvent} e
+   * @returns {Promise<void>}
+   */
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (isLeitor) return;
@@ -460,6 +605,16 @@ export default function Negocios() {
           ? resultadoContato
           : resultadoContato?.contatoId || contatoCorrespondente?.id || null;
 
+      // Diagnostica o histórico real do contato no Firestore caso já exista ou tenha sido vinculado
+      const diagnosticoFinal = contatoId
+        ? await verificarPrimeiroPedido(empresaId, contatoId)
+        : {
+            ehPrimeiroPedido: !jaExiste,
+            quantidadeNegocios: 0,
+            jaEhCliente: false,
+            tipoNegocio: jaExiste ? 'recompra' : 'primeiro_negocio',
+          };
+
       const responsavelIdFinal = isAdmin ? responsavelId || uidAtual : uidAtual;
       const responsavelSelecionado = vendedores.find(
         (v) => v.id === responsavelIdFinal || v.uid === responsavelIdFinal
@@ -480,7 +635,8 @@ export default function Negocios() {
         descontoPixPercentual: resumoFinanceiro.percentual,
         valorDesconto: resumoFinanceiro.desconto,
         status: statusNormalizado,
-        tipoNegocio: jaExiste ? 'recompra' : 'primeiro_negocio',
+        tipoNegocio: diagnosticoFinal.tipoNegocio,
+        ehPrimeiroPedido: diagnosticoFinal.ehPrimeiroPedido,
         contato: nomeContatoFinal,
         telefone: telefoneFinal,
         email: emailFinal,
@@ -503,9 +659,11 @@ export default function Negocios() {
         toast.success(
           negocioEditando
             ? 'Atualizado!'
-            : jaExiste
-              ? 'Negócio criado e vinculado ao contato existente!'
-              : 'Negócio criado e novo lead cadastrado!'
+            : !diagnosticoFinal.ehPrimeiroPedido
+              ? 'Recompra registrada e vinculada ao cliente!'
+              : jaExiste
+                ? '1.º pedido criado e vinculado ao contato existente!'
+                : 'Negócio criado e novo lead cadastrado!'
         );
         setIsFormModalOpen(false);
       } else {
@@ -550,20 +708,22 @@ export default function Negocios() {
               <button
                 type="button"
                 onClick={() => setViewMode('kanban')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-md transition-all ${viewMode === 'kanban'
-                  ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-500/30 shadow-2xs'
-                  : 'border border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
+                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-md transition-all ${
+                  viewMode === 'kanban'
+                    ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-500/30 shadow-2xs'
+                    : 'border border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
               >
                 <LayoutGrid size={15} /> Kanban
               </button>
               <button
                 type="button"
                 onClick={() => setViewMode('lista')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-md transition-all ${viewMode === 'lista'
-                  ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-500/30 shadow-2xs'
-                  : 'border border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
+                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-md transition-all ${
+                  viewMode === 'lista'
+                    ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-500/30 shadow-2xs'
+                    : 'border border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
               >
                 <List size={15} /> Lista
               </button>
@@ -673,9 +833,7 @@ export default function Negocios() {
             <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-emerald-600 dark:border-emerald-400" />
           </div>
         ) : viewMode === 'kanban' ? (
-          <DragDropContext
-            onDragEnd={isLeitor || temFiltroAtivo ? () => { } : handleDragEnd}
-          >
+          <DragDropContext onDragEnd={isLeitor || temFiltroAtivo ? () => {} : handleDragEnd}>
             <div className="flex flex-col md:flex-row w-full min-h-full items-stretch">
               {colunasFiltradas.map((coluna, index) => (
                 <KanbanColumn
@@ -911,24 +1069,58 @@ export default function Negocios() {
             </div>
           )}
 
-          {/* Informações do Contato / Cliente */}
+          {/* Informações do Contato / Cliente + Diagnóstico de Histórico */}
           <div className="border-t border-slate-100 dark:border-slate-800 pt-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Contato / Cliente
               </label>
 
-              {contatoCorrespondente ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30">
-                  <UserCheck size={13} />
-                  Já cadastrado ({contatoCorrespondente.nome})
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                  <UserPlus size={13} />
-                  Novo contato (será criado como lead)
-                </span>
-              )}
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {contatoCorrespondente ? (
+                  <>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30">
+                      <UserCheck size={13} />
+                      Já cadastrado ({contatoCorrespondente.nome})
+                    </span>
+
+                    {diagnosticoPedido && (
+                      <span
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+                          !diagnosticoPedido.ehPrimeiroPedido
+                            ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-500/30'
+                            : 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-500/30'
+                        }`}
+                      >
+                        {!diagnosticoPedido.ehPrimeiroPedido ? (
+                          <>
+                            <Repeat size={12} />
+                            Recompra (
+                            {diagnosticoPedido.quantidadeNegocios > 0
+                              ? `${diagnosticoPedido.quantidadeNegocios} ${
+                                  diagnosticoPedido.quantidadeNegocios === 1
+                                    ? 'negócio anterior'
+                                    : 'negócios anteriores'
+                                }`
+                              : 'Cliente recorrente'}
+                            )
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles size={12} />
+                            1.º Pedido deste contato
+                          </>
+                        )}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                    <UserPlus size={13} />
+                    Novo contato (será criado como lead • 1.º Pedido)
+                  </span>
+                )}
+              </div>
             </div>
 
             <div>
@@ -1058,18 +1250,31 @@ export default function Negocios() {
   );
 }
 
+/**
+ * Cartão compacto de indicador financeiro (KPI) exibido no cabeçalho da tela de Negócios.
+ *
+ * @param {Object} props
+ * @param {string} props.title - Rótulo do indicador (`Em Aberto`, `Ganhos`, `Perdidos`).
+ * @param {string} props.value - Valor monetário formatado.
+ * @param {JSX.Element} props.icon - Ícone exibido à direita.
+ * @param {'emerald'|'emeraldStrong'|'red'} props.color - Esquema semântico de cores.
+ * @returns {JSX.Element}
+ */
 function KPICard({ title, value, icon, color }) {
   const styles = {
     emerald: {
-      badge: 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-500/25',
+      badge:
+        'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-500/25',
       value: 'text-slate-900 dark:text-white',
     },
     emeraldStrong: {
-      badge: 'bg-emerald-100/90 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border border-emerald-300/70 dark:border-emerald-500/30',
+      badge:
+        'bg-emerald-100/90 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border border-emerald-300/70 dark:border-emerald-500/30',
       value: 'text-emerald-700 dark:text-emerald-400',
     },
     red: {
-      badge: 'bg-red-50 dark:bg-red-500/15 text-red-600 dark:text-red-400 border border-red-200/70 dark:border-red-500/25',
+      badge:
+        'bg-red-50 dark:bg-red-500/15 text-red-600 dark:text-red-400 border border-red-200/70 dark:border-red-500/25',
       value: 'text-red-600 dark:text-red-400',
     },
   };
@@ -1082,7 +1287,9 @@ function KPICard({ title, value, icon, color }) {
         <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate m-0">
           {title}
         </p>
-        <p className={`text-sm sm:text-base font-bold tabular-nums truncate mt-0.5 m-0 ${current.value}`}>
+        <p
+          className={`text-sm sm:text-base font-bold tabular-nums truncate mt-0.5 m-0 ${current.value}`}
+        >
           {value}
         </p>
       </div>

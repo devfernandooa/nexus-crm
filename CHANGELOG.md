@@ -118,3 +118,70 @@ Ao cruzar todos os documentos históricos do repositório (`PROJECT_STATE.md`, `
 - **Bloqueio de acesso e solicitação de desbloqueio (`RotaProtegida.jsx`, `ContaBloqueada.jsx`, `ModalContaBloqueada.jsx`):** redirecionamento automático para `/conta-bloqueada` quando `dadosUsuario.ativo === false`, exibindo modal informativo e registro na coleção `solicitacoesDesbloqueio`.
 - **Painel de solicitações para administradores (`Equipe.jsx`, `equipeService.js`):** listagem em tempo real de pedidos de desbloqueio pendentes da empresa com ações de **Aprovar e Ativar** ou **Recusar**.
 - **Regras de segurança do Firestore (`firestore.rules`):** permissões da coleção `solicitacoesDesbloqueio` e validação de conta ativa (`isAtivo()`) nas coleções operacionais.
+
+
+
+-----------------
+# CHANGELOG — Nexus Hub (Nexus CRM)
+
+Todas as alterações notáveis deste projeto são documentadas neste arquivo, seguindo o padrão [Semantic Versioning](https://semver.org/lang/pt-BR/).
+
+---
+
+## [1.5.0] - 2026-12-03
+
+### Adicionado
+- **Checkout, Pagamentos e Comprovante PDF (`Negocios.jsx`, `negocioService.js`, `gerarComprovanteVendaPdf.js`):**
+  - Filtro de produtos e serviços mais vendidos.
+  - Fluxo de pagamento integrado no fechamento de negócios (incluindo suporte a **PIX**).
+  - Utilitário `src/utils/gerarComprovanteVendaPdf.js` para emissão e download de comprovante de venda em PDF.
+- **Timeline de Atividades e Follow-up (`NegocioDrawer.jsx`, `negocioAtividadeService.js`):**
+  - Nova aba de atividades dentro do drawer do negócio com timeline cronológica, registro de follow-ups e gestão integrada de produtos/serviços.
+- **Reordenação Vertical no Kanban (`useNegociosKanban.js`, `Negocios.jsx`, `negocioService.js`):**
+  - Implementação de ordenação persistente de cards no eixo Y dentro da mesma coluna do funil.
+- **Redistribuição de Carteira na Gestão de Equipe (`Equipe.jsx`, `equipeService.js`, `Negocios.jsx`):**
+  - Fluxo de redistribuição de negócios ao remover um membro da equipe, seleção de vendedor responsável e busca rápida em Negócios.
+- **Cadastro Completo de Contatos PF/PJ, ViaCEP e Canal (`ModalContatoForm.jsx`, `contatoFormatadores.js`, `Modal.jsx`, `Contatos.jsx`):**
+  - Suporte a Pessoa Física e Jurídica (formatação e validação de CPF/CNPJ, Razão Social e Nome Fantasia).
+  - Preenchimento automático de endereço via **ViaCEP** com ponto de referência e localização opcionais.
+  - Seleção de vendedor responsável e etiqueta automática de canal (`WhatsApp`, `Instagram`, `Telegram` ou `Outro`).
+- **Fluxo de Recompra / Novo Pedido no WhatsApp (`api/whatsapp-webhook.js`, `Contatos.jsx`):**
+  - Busca normalizada por variantes de telefone (máscara, DDI `55` e 9º dígito) para evitar duplicação de clientes já cadastrados.
+  - Sinalização visual (**Novo Pedido**) para clientes existentes que enviam novas solicitações de compra.
+
+### Corrigido
+- **Regras de Segurança do Firestore (`firestore.rules`):**
+  - Correção da regra `allow delete` na coleção `/produtos/{docId}` para validar `resource.data` em vez de `request.resource.data` (que é nulo em operações de exclusão).
+  - Permissão para vínculo inicial de `empresaId` no documento `/usuarios/{userId}` durante o onboarding da conta e proteção contra campos ausentes com `.get()`.
+- **Catálogo de Produtos e Serviços (`Produtos.jsx`, `produtoService.js`):**
+  - Exibição detalhada da mensagem de erro em caso de falha na exclusão de itens e ordenação defensiva para itens sem nome.
+
+---
+
+## [1.2.0] - 2026-11-30
+
+### Adicionado
+- **Controle de status de membros na Gestão de Equipe (`Equipe.jsx`, `equipeService.js`):**
+  - Botão sempre visível para ativar ou inativar membros (com bloqueio para auto-desativação) e ações rápidas para copiar ou reenviar convites pendentes.
+- **Bloqueio de acesso e solicitação de desbloqueio (`RotaProtegida.jsx`, `ContaBloqueada.jsx`, `ModalContaBloqueada.jsx`):**
+  - Redirecionamento automático para `/conta-bloqueada` quando `dadosUsuario.ativo === false`, exibindo modal informativo e registro na coleção `solicitacoesDesbloqueio`.
+- **Painel de solicitações para administradores (`Equipe.jsx`, `equipeService.js`):**
+  - Listagem em tempo real de pedidos de desbloqueio pendentes da empresa com ações de **Aprovar e Ativar** ou **Recusar**.
+- **Regras de segurança do Firestore (`firestore.rules`):**
+  - Permissões da coleção `solicitacoesDesbloqueio` e validação de conta ativa (`isAtivo()`) nas coleções operacionais.
+
+---
+
+## [1.1.0] - 2026-11-28
+
+### Adicionado
+- **Infraestrutura, Deploy & Versionamento Automático:**
+  - Injeção de `__APP_VERSION__` e geração automática de `public/version.json` no build via `vite.config.js`.
+  - Hook `useVersionCheck` e `BannerNovaVersao` para atualização limpa de cache sem perda de sessão do Firebase Auth.
+  - Helper `api/_auth.js` e índices compostos versionados em `firestore.indexes.json`.
+- **Dashboard Executivo & Relatórios:**
+  - KPIs em tempo real com comparativo mensal, Meta Mensal dinâmica por mês (`metasMensais[YYYY-MM]`), regra unificada de negócio ganho (`negocioStatus.js`), gráficos Recharts e exportação em **PDF** e **CSV**.
+- **Contatos, Mensageria & Funil Kanban:**
+  - Ação **Assumir Atendimento**, webhooks serverless (`api/whatsapp-webhook.js` e `api/telegram-webhook.js`), alertas sonoros/visuais em tempo real (`NotificacoesLeads.jsx`) e coluna virtual `"⚠️ Sem Etapa"` para prevenção de negócios órfãos.
+- **Minhas Tarefas, Central de Ajuda & Chamados:**
+  - Escopo individual estrito por `usuarioId`, lembretes com horário de vencimento, base de conhecimento (`artigosAjuda.js`), abertura e triagem de chamados de suporte.
