@@ -144,9 +144,9 @@ async function extrairDadosLead({
 
   const resumoHistorico = Array.isArray(historico)
     ? historico
-        .slice(-6)
-        .map((h) => `${h.role === 'assistant' ? 'Atendente' : 'Cliente'}: ${h.text}`)
-        .join('\n')
+      .slice(-6)
+      .map((h) => `${h.role === 'assistant' ? 'Atendente' : 'Cliente'}: ${h.text}`)
+      .join('\n')
     : '';
 
   const nomeConhecido =
@@ -300,9 +300,9 @@ async function gerarOuAtualizarLeadNoCRM({
 
     const obsAtualizada = interesseFinal
       ? [dadosAntigos.observacoes, `WhatsApp: ${interesseFinal}`]
-          .filter(Boolean)
-          .slice(-3)
-          .join(' | ')
+        .filter(Boolean)
+        .slice(-3)
+        .join(' | ')
       : dadosAntigos.observacoes || '';
 
     await docExistente.ref.update({
@@ -366,8 +366,8 @@ async function gerarOuAtualizarLeadNoCRM({
     if (negocioAbertoRef && negAntigoData) {
       const pedidosAtuais = Array.isArray(negAntigoData.pedidos)
         ? negAntigoData.pedidos.map((p, idx) =>
-            normalizarItemComCatalogo(p, catalogoProdutos, idx, 'whatsapp')
-          )
+          normalizarItemComCatalogo(p, catalogoProdutos, idx, 'whatsapp')
+        )
         : [];
       const pedidosAtualizados = [...pedidosAtuais, itemPedido];
       const valorTotalAtualizado = pedidosAtualizados.reduce(
@@ -625,4 +625,3 @@ export default async function handler(req, res) {
     return res.status(200).json({ status: 'erro_tratado', error: error.message });
   }
 }
-
