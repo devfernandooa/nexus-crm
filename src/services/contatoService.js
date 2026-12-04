@@ -3,9 +3,8 @@
  *
  * Responsabilidades:
  * - Escutar contatos da empresa em tempo real e normalizar telefones/documentos.
- * - Criar, atualizar, excluir e assumir o atendimento de contatos/leads.
- * - Registrar eventos auditáveis na coleção `audit_logs` via `registrarAuditoria`
- *   sem bloquear ou interromper as operações principais do CRM.
+ * - Criar, atualizar, excluir e assumir o atendimento de contatos/leads com isolamento multi-tenant.
+ * - Registrar eventos auditáveis na coleção `audit_logs` via `registrarAuditoria`.
  *
  * @module services/contatoService
  */
@@ -24,6 +23,11 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { registrarAuditoria } from '@/services/auditoriaService';
+import {
+  exigirContextoTenant,
+  resolverEmpresaId,
+  verificarPertencimentoTenant,
+} from '@/services/serviceContext';
 
 const COLECAO_CONTATOS = 'contatos';
 
@@ -59,22 +63,30 @@ export function normalizarTelefoneSemDDI(telefone = '') {
  * @returns {() => void} Função `unsubscribe` do listener Firestore.
  */
 export function escutarContatos(empresaId, callback) {
-  if (!empresaId || typeof callback !== 'function') {
+  const idLimpo = String(empresaId || '').trim();
+  if (!idLimpo || typeof callback !== 'function') {
     return () => {};
   }
 
   const q = query(
     collection(db, COLECAO_CONTATOS),
-    where('empresaId', '==', empresaId)
+    where('empresaId', '==', idLimpo)
   );
 
-  return onSnapshot(q, (snapshot) => {
-    const lista = snapshot.docs.map((docSnap) => ({
-      id: docSnap.id,
-      ...docSnap.data(),
-    }));
-    callback(lista);
-  });
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const lista = snapshot.docs.map((docSnap) => ({
+        id: docSnap.id,
+        ...docSnap.data(),
+      }));
+      callback(lista);
+    },
+    (erro) => {
+      console.error('❌ Erro no listener de contatos:', erro);
+      callback([]);
+    }
+  );
 }
 
 /**
@@ -88,7 +100,11 @@ export function escutarContatos(empresaId, callback) {
  */
 export async function adicionarContato(dados, empresaId, usuario = null) {
   try {
-    if (!empresaId) {
+    const tenantId = usuario
+      ? exigirContextoTenant(empresaId, usuario)
+      : resolverEmpresaId(empresaId);
+
+    if (!tenantId) {
       return { sucesso: false, erro: 'Empresa não identificada.' };
     }
 
@@ -100,7 +116,7 @@ export async function adicionarContato(dados, empresaId, usuario = null) {
 
     const payload = {
       ...dados,
-      empresaId,
+      empresaId: tenantId,
       nome: String(dados?.nome || '').trim(),
       telefone: telefoneLimpo,
       tipo: tipoInicial,
@@ -111,9 +127,8 @@ export async function adicionarContato(dados, empresaId, usuario = null) {
 
     const docRef = await addDoc(collection(db, COLECAO_CONTATOS), payload);
 
-    // Registra criação na trilha de auditoria
     await registrarAuditoria({
-      empresaId,
+      empresaId: tenantId,
       modulo: 'contatos',
       acao: 'criar',
       entidadeId: docRef.id,
@@ -133,7 +148,7 @@ export async function adicionarContato(dados, empresaId, usuario = null) {
 }
 
 /**
- * Atualiza um contato existente e registra apenas os campos modificados na auditoria.
+ * Atualiza um contato existente preservando o `empresaId` original e registrando diff na auditoria.
  *
  * @async
  * @param {string} contatoId - ID do documento em `contatos`.
@@ -149,27 +164,41 @@ export async function atualizarContato(contatoId, dadosAtualizados, usuario = nu
 
     const docRef = doc(db, COLECAO_CONTATOS, contatoId);
     const snapAntes = await getDoc(docRef);
-    const dadosAntes = snapAntes.exists()
-      ? { id: snapAntes.id, ...snapAntes.data() }
-      : null;
+    if (!snapAntes.exists()) {
+      return { sucesso: false, erro: 'Contato não encontrado.' };
+    }
+
+    const dadosAntes = { id: snapAntes.id, ...snapAntes.data() };
+    const tenantId = resolverEmpresaId(dadosAntes.empresaId, usuario);
+
+    if (usuario && tenantId) {
+      exigirContextoTenant(tenantId, usuario);
+      verificarPertencimentoTenant(dadosAntes, tenantId);
+    }
+
+    // Impede mutação de campos imutáveis de tenant/criação
+    const {
+      empresaId: _ignorarEmpresaId,
+      criadoEm: _ignorarCriadoEm,
+      id: _ignorarId,
+      ...camposEditaveis
+    } = dadosAtualizados || {};
 
     const payload = {
-      ...dadosAtualizados,
-      ...(dadosAtualizados?.telefone !== undefined
-        ? { telefone: normalizarTelefoneSemDDI(dadosAtualizados.telefone) }
+      ...camposEditaveis,
+      ...(camposEditaveis?.telefone !== undefined
+        ? { telefone: normalizarTelefoneSemDDI(camposEditaveis.telefone) }
         : {}),
       atualizadoEm: serverTimestamp(),
     };
 
     await updateDoc(docRef, payload);
 
-    const empresaId = dadosAntes?.empresaId || payload?.empresaId || '';
     const nomeContato = payload?.nome || dadosAntes?.nome || contatoId;
 
-    // Registra edição com snapshot anterior e posterior para cálculo de diff
-    if (empresaId) {
+    if (tenantId) {
       await registrarAuditoria({
-        empresaId,
+        empresaId: tenantId,
         modulo: 'contatos',
         acao: 'atualizar',
         entidadeId: contatoId,
@@ -177,7 +206,7 @@ export async function atualizarContato(contatoId, dadosAtualizados, usuario = nu
         resumo: `Atualizou contato "${nomeContato}"`,
         usuario,
         antes: dadosAntes,
-        depois: { ...(dadosAntes || {}), ...payload },
+        depois: { ...dadosAntes, ...payload },
       });
     }
 
@@ -204,19 +233,25 @@ export async function deletarContato(contatoId, usuario = null) {
 
     const docRef = doc(db, COLECAO_CONTATOS, contatoId);
     const snapAntes = await getDoc(docRef);
-    const dadosAntes = snapAntes.exists()
-      ? { id: snapAntes.id, ...snapAntes.data() }
-      : null;
+    if (!snapAntes.exists()) {
+      return { sucesso: false, erro: 'Contato não encontrado.' };
+    }
+
+    const dadosAntes = { id: snapAntes.id, ...snapAntes.data() };
+    const tenantId = resolverEmpresaId(dadosAntes.empresaId, usuario);
+
+    if (usuario && tenantId) {
+      exigirContextoTenant(tenantId, usuario);
+      verificarPertencimentoTenant(dadosAntes, tenantId);
+    }
 
     await deleteDoc(docRef);
 
-    const empresaId = dadosAntes?.empresaId || '';
     const nomeContato = dadosAntes?.nome || contatoId;
 
-    // Registra exclusão com snapshot completo do registro removido
-    if (empresaId) {
+    if (tenantId) {
       await registrarAuditoria({
-        empresaId,
+        empresaId: tenantId,
         modulo: 'contatos',
         acao: 'excluir',
         entidadeId: contatoId,
@@ -248,6 +283,9 @@ export async function assumirAtendimentoContato(contato, usuario) {
       return { sucesso: false, erro: 'Dados do contato ou usuário inválidos.' };
     }
 
+    const tenantId = exigirContextoTenant(contato.empresaId, usuario);
+    verificarPertencimentoTenant(contato, tenantId);
+
     const docRef = doc(db, COLECAO_CONTATOS, contato.id);
     const nomeResponsavel =
       usuario?.nome || usuario?.displayName || usuario?.email || 'Usuário';
@@ -262,20 +300,17 @@ export async function assumirAtendimentoContato(contato, usuario) {
 
     await updateDoc(docRef, atualizacao);
 
-    const empresaId = contato.empresaId || usuario.empresaId || '';
-    if (empresaId) {
-      await registrarAuditoria({
-        empresaId,
-        modulo: 'contatos',
-        acao: 'assumir',
-        entidadeId: contato.id,
-        entidadeNome: contato.nome || contato.id,
-        resumo: `${nomeResponsavel} assumiu o atendimento de "${contato.nome || 'Lead'}"`,
-        usuario,
-        antes: contato,
-        depois: { ...contato, ...atualizacao },
-      });
-    }
+    await registrarAuditoria({
+      empresaId: tenantId,
+      modulo: 'contatos',
+      acao: 'assumir',
+      entidadeId: contato.id,
+      entidadeNome: contato.nome || contato.id,
+      resumo: `${nomeResponsavel} assumiu o atendimento de "${contato.nome || 'Lead'}"`,
+      usuario,
+      antes: contato,
+      depois: { ...contato, ...atualizacao },
+    });
 
     return { sucesso: true };
   } catch (erro) {

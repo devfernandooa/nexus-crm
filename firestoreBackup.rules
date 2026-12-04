@@ -1,0 +1,340 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // FUNÇÕES AUXILIARES DE AUTENTICAÇÃO, TENANT E PAPEL
+    // =========================================================================
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isSuperAdmin() {
+      return isAuthenticated() && request.auth.token.superAdmin == true;
+    }
+
+    function userDocExists() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/usuarios/$(request.auth.uid));
+    }
+
+    function getUserDoc() {
+      return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data;
+    }
+
+    function isAtivo() {
+      return isSuperAdmin() || (userDocExists() && getUserDoc().get('ativo', true) != false);
+    }
+
+    function getEmpresaId() {
+      return userDocExists() ? getUserDoc().get('empresaId', '') : '';
+    }
+
+    function getRole() {
+      return userDocExists() ? string(getUserDoc().get('role', '')).lower() : '';
+    }
+
+    function isSameEmpresa(empresaId) {
+      return isAuthenticated() &&
+        isAtivo() &&
+        empresaId is string &&
+        empresaId.size() > 0 &&
+        getEmpresaId() == empresaId;
+    }
+
+    function isEmpresaAdmin(empresaId) {
+      return isSameEmpresa(empresaId) && getRole() == 'admin';
+    }
+
+    function unchangedEmpresaId() {
+      return request.resource.data.get('empresaId', '') == resource.data.get('empresaId', '');
+    }
+
+    // =========================================================================
+    // EMPRESAS
+    // =========================================================================
+    match /empresas/{empresaId} {
+      allow read: if isSuperAdmin() ||
+        isSameEmpresa(empresaId) ||
+        (isAuthenticated() && resource.data.get('ownerId', '') == request.auth.uid) ||
+        (isAuthenticated() && resource.data.get('criadoPor', '') == request.auth.uid);
+
+      allow create: if isAuthenticated();
+
+      allow update, delete: if isSuperAdmin() ||
+        isEmpresaAdmin(empresaId) ||
+        (isAuthenticated() && resource.data.get('ownerId', '') == request.auth.uid) ||
+        (isAuthenticated() && resource.data.get('criadoPor', '') == request.auth.uid);
+    }
+
+    // =========================================================================
+    // USUÁRIOS
+    // =========================================================================
+    match /usuarios/{userId} {
+      allow read: if isSuperAdmin() || (
+        isAuthenticated() && (
+          request.auth.uid == userId ||
+          (isAtivo() && getRole() == 'admin' && getEmpresaId() == resource.data.get('empresaId', ''))
+        )
+      );
+
+      allow create: if isSuperAdmin() ||
+        (isAuthenticated() && request.auth.uid == userId) ||
+        isEmpresaAdmin(request.resource.data.get('empresaId', ''));
+
+      allow update: if isSuperAdmin() || (
+        isAuthenticated() && (
+          (isAtivo() && getRole() == 'admin' && getEmpresaId() == resource.data.get('empresaId', '')) ||
+          (
+            isAtivo() &&
+            request.auth.uid == userId &&
+            resource.data.get('empresaId', '') == '' &&
+            request.resource.data.get('ativo', true) != false &&
+            request.resource.data.get('role', 'vendedor') in ['vendedor', 'leitor']
+          ) ||
+          (
+            isAtivo() &&
+            request.auth.uid == userId &&
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'empresaId', 'ativo'])
+          )
+        )
+      );
+
+      allow delete: if isSuperAdmin() || (
+        isAtivo() && getRole() == 'admin' && getEmpresaId() == resource.data.get('empresaId', '')
+      );
+    }
+
+    // =========================================================================
+    // CONVITES
+    // =========================================================================
+    match /convites/{conviteId} {
+      allow read: if isSuperAdmin() || (
+        isAuthenticated() && (
+          isSameEmpresa(resource.data.get('empresaId', '')) ||
+          (
+            resource.data.get('email', '') is string &&
+            resource.data.get('email', '').lower() == string(request.auth.token.get('email', '')).lower()
+          )
+        )
+      );
+
+      allow create, update, delete: if isSuperAdmin() || (
+        isAuthenticated() &&
+        isAtivo() &&
+        getRole() == 'admin' &&
+        getEmpresaId() == request.resource.data.get('empresaId', '')
+      );
+    }
+
+    // =========================================================================
+    // SOLICITAÇÕES DE DESBLOQUEIO
+    // =========================================================================
+    match /solicitacoesDesbloqueio/{docId} {
+      allow read: if isSuperAdmin() || (
+        isAuthenticated() && (
+          resource.data.get('usuarioId', '') == request.auth.uid ||
+          isEmpresaAdmin(resource.data.get('empresaId', ''))
+        )
+      );
+
+      allow create: if isAuthenticated() &&
+        request.resource.data.usuarioId == request.auth.uid &&
+        request.resource.data.status == 'pendente' &&
+        request.resource.data.empresaId is string &&
+        request.resource.data.empresaId.size() > 0;
+
+      allow update, delete: if isSuperAdmin() || isEmpresaAdmin(resource.data.get('empresaId', ''));
+    }
+
+    // =========================================================================
+    // CONTATOS E SOLICITAÇÕES DE COMPRA
+    // =========================================================================
+    match /contatos/{docId} {
+      allow read: if isSuperAdmin() || isSameEmpresa(resource.data.get('empresaId', ''));
+      allow create: if isSuperAdmin() || (
+        isSameEmpresa(request.resource.data.get('empresaId', '')) &&
+        getRole() in ['admin', 'vendedor']
+      );
+      allow update, delete: if isSuperAdmin() || (
+        isSameEmpresa(resource.data.get('empresaId', '')) &&
+        unchangedEmpresaId() &&
+        getRole() in ['admin', 'vendedor']
+      );
+    }
+
+    match /solicitacoes_compra/{docId} {
+      allow read: if isSuperAdmin() || (
+        isSameEmpresa(resource.data.get('empresaId', '')) &&
+        getRole() in ['admin', 'vendedor', 'leitor']
+      );
+      allow create: if isSuperAdmin() || (
+        isSameEmpresa(request.resource.data.get('empresaId', '')) &&
+        getRole() in ['admin', 'vendedor']
+      );
+      allow update: if isSuperAdmin() || (
+        isSameEmpresa(resource.data.get('empresaId', '')) &&
+        unchangedEmpresaId() &&
+        getRole() in ['admin', 'vendedor']
+      );
+      allow delete: if isSuperAdmin() || isEmpresaAdmin(resource.data.get('empresaId', ''));
+    }
+
+    // =========================================================================
+    // NEGÓCIOS E SUBCOLEÇÃO ATIVIDADES
+    // =========================================================================
+    match /negocios/{docId} {
+      allow read: if isSuperAdmin() || (
+        isSameEmpresa(resource.data.get('empresaId', '')) &&
+        getRole() in ['admin', 'vendedor', 'leitor']
+      );
+
+      allow create: if isSuperAdmin() || (
+        isSameEmpresa(request.resource.data.get('empresaId', '')) && (
+          getRole() == 'admin' ||
+          (
+            getRole() == 'vendedor' && (
+              request.resource.data.get('responsavelId', '') == request.auth.uid ||
+              request.resource.data.get('vendedorId', '') == request.auth.uid
+            )
+          )
+        )
+      );
+
+      allow update: if isSuperAdmin() || (
+        isSameEmpresa(resource.data.get('empresaId', '')) &&
+        unchangedEmpresaId() && (
+          getRole() == 'admin' ||
+          (
+            getRole() == 'vendedor' &&
+            (resource.data.get('responsavelId', '') == request.auth.uid || resource.data.get('vendedorId', '') == request.auth.uid) &&
+            (request.resource.data.get('responsavelId', '') == request.auth.uid || request.resource.data.get('vendedorId', '') == request.auth.uid)
+          )
+        )
+      );
+
+      allow delete: if isSuperAdmin() || (
+        isSameEmpresa(resource.data.get('empresaId', '')) && (
+          getRole() == 'admin' ||
+          (
+            getRole() == 'vendedor' &&
+            (resource.data.get('responsavelId', '') == request.auth.uid || resource.data.get('vendedorId', '') == request.auth.uid)
+          )
+        )
+      );
+
+      match /atividades/{atividadeId} {
+        allow read: if isSuperAdmin() || (
+          isSameEmpresa(get(/databases/$(database)/documents/negocios/$(docId)).data.get('empresaId', '')) &&
+          getRole() in ['admin', 'vendedor', 'leitor']
+        );
+
+        allow create: if isSuperAdmin() || (
+          isSameEmpresa(request.resource.data.get('empresaId', '')) &&
+          isSameEmpresa(get(/databases/$(database)/documents/negocios/$(docId)).data.get('empresaId', '')) &&
+          request.resource.data.autorId == request.auth.uid &&
+          getRole() in ['admin', 'vendedor']
+        );
+
+        allow update, delete: if isSuperAdmin() || (
+          isSameEmpresa(resource.data.get('empresaId', '')) &&
+          unchangedEmpresaId() && (
+            getRole() == 'admin' ||
+            (getRole() == 'vendedor' && resource.data.get('autorId', '') == request.auth.uid)
+          )
+        );
+      }
+    }
+
+    // =========================================================================
+    // TAREFAS, PRODUTOS E CHAMADOS
+    // =========================================================================
+    match /tarefas/{docId} {
+      allow create: if isSuperAdmin() || (
+        isSameEmpresa(request.resource.data.get('empresaId', '')) &&
+        request.resource.data.usuarioId == request.auth.uid &&
+        getRole() in ['admin', 'vendedor']
+      );
+      allow read: if isSuperAdmin() || (
+        isSameEmpresa(resource.data.get('empresaId', '')) &&
+        resource.data.usuarioId == request.auth.uid
+      );
+      allow update: if isSuperAdmin() || (
+        isSameEmpresa(resource.data.get('empresaId', '')) &&
+        unchangedEmpresaId() &&
+        resource.data.usuarioId == request.auth.uid &&
+        request.resource.data.usuarioId == request.auth.uid &&
+        getRole() in ['admin', 'vendedor']
+      );
+      allow delete: if isSuperAdmin() || (
+        isSameEmpresa(resource.data.get('empresaId', '')) &&
+        resource.data.usuarioId == request.auth.uid &&
+        getRole() in ['admin', 'vendedor']
+      );
+    }
+
+    match /produtos/{docId} {
+      allow read: if isSuperAdmin() || isSameEmpresa(resource.data.get('empresaId', ''));
+      allow create: if isSuperAdmin() || (
+        isSameEmpresa(request.resource.data.get('empresaId', '')) &&
+        getRole() in ['admin', 'vendedor']
+      );
+      allow update: if isSuperAdmin() || (
+        isSameEmpresa(resource.data.get('empresaId', '')) &&
+        unchangedEmpresaId() &&
+        getRole() in ['admin', 'vendedor']
+      );
+      allow delete: if isSuperAdmin() || (
+        isSameEmpresa(resource.data.get('empresaId', '')) &&
+        getRole() in ['admin', 'vendedor']
+      );
+    }
+
+    match /chamados/{docId} {
+      allow create: if isSuperAdmin() || (
+        isSameEmpresa(request.resource.data.get('empresaId', '')) &&
+        request.resource.data.usuarioId == request.auth.uid &&
+        request.resource.data.status == 'aberto' &&
+        getRole() in ['admin', 'vendedor', 'leitor']
+      );
+      allow read: if isSuperAdmin() || (
+        isSameEmpresa(resource.data.get('empresaId', '')) && (
+          getRole() == 'admin' ||
+          resource.data.usuarioId == request.auth.uid
+        )
+      );
+      allow update: if isSuperAdmin() || (
+        isSameEmpresa(resource.data.get('empresaId', '')) &&
+        unchangedEmpresaId() && (
+          getRole() == 'admin' ||
+          (
+            resource.data.usuarioId == request.auth.uid &&
+            request.resource.data.usuarioId == request.auth.uid &&
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'respostaSuporte', 'empresaId', 'usuarioId'])
+          )
+        )
+      );
+      allow delete: if isSuperAdmin() || isEmpresaAdmin(resource.data.get('empresaId', ''));
+    }
+
+    // =========================================================================
+    // SESSÕES WHATSAPP (ADMIN SDK / SUPER ADMIN) E AUDITORIA IMUTÁVEL
+    // =========================================================================
+    match /whatsapp_sessoes/{docId} {
+      allow read, write: if isSuperAdmin();
+    }
+
+    match /audit_logs/{docId} {
+      allow read: if isSuperAdmin() || isEmpresaAdmin(resource.data.get('empresaId', ''));
+      allow create: if isSuperAdmin() || (
+        isSameEmpresa(request.resource.data.get('empresaId', '')) &&
+        request.resource.data.get('modulo', '') is string &&
+        request.resource.data.get('modulo', '').size() > 0 &&
+        request.resource.data.get('acao', '') is string &&
+        request.resource.data.get('acao', '').size() > 0 &&
+        getRole() in ['admin', 'vendedor', 'leitor']
+      );
+      allow update, delete: if false;
+    }
+  }
+}

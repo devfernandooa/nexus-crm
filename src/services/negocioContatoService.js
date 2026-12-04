@@ -1,9 +1,9 @@
 /**
  * @fileoverview Serviço de vínculo e deduplicação inteligente entre negócios e contatos/clientes.
  *
- * Garante que novos negócios ou recompras reaproveitem contatos já existentes por
- * telefone normalizado (com ou sem DDI `55` e variação do 9.º dígito), e-mail ou nome,
- * evitando duplicações e sinalizando novo pedido quando o contato já é cliente.
+ * Garante que novos negócios ou recompras reaproveitem contatos já existentes dentro do mesmo
+ * tenant (`empresaId`) por telefone normalizado (com ou sem DDI `55` e variação do 9.º dígito),
+ * e-mail ou nome, evitando duplicações e sinalizando novo pedido quando o contato já é cliente.
  *
  * @module services/negocioContatoService
  */
@@ -19,6 +19,7 @@ import {
   doc,
   serverTimestamp,
 } from 'firebase/firestore';
+import { normalizarTelefoneSemDDI } from '@/services/contatoService';
 
 /**
  * Remove caracteres não numéricos de um telefone.
@@ -87,7 +88,8 @@ function ehPerfilCliente(contato = {}) {
 }
 
 /**
- * Localiza ou cria um contato vinculado a um negócio sem duplicar clientes existentes.
+ * Localiza ou cria um contato vinculado a um negócio sem duplicar clientes existentes
+ * dentro do mesmo tenant (`empresaId`).
  *
  * @async
  * @param {Object} params
@@ -111,6 +113,7 @@ export async function garantirContatoVinculado({
   observacoes = '',
   tipo = 'lead',
 }) {
+  const tenantId = String(empresaId || '').trim();
   const nomeLimpo = String(nomeContato || '').trim();
   const infoCombinada = String(telefoneOuEmail || '').trim();
   const emailLimpo = String(
@@ -122,16 +125,15 @@ export async function garantirContatoVinculado({
     telefone || (!infoCombinada.includes('@') ? infoCombinada : '')
   ).trim();
 
-  if (!empresaId || (!nomeLimpo && !emailLimpo && !somenteDigitos(telefoneBruto))) {
+  if (!tenantId || (!nomeLimpo && !emailLimpo && !somenteDigitos(telefoneBruto))) {
     return { contatoId: null, jaExistia: false, ehCliente: false };
   }
 
   const contatosRef = collection(db, 'contatos');
-  const q = query(contatosRef, where('empresaId', '==', empresaId));
+  const q = query(contatosRef, where('empresaId', '==', tenantId));
   const snap = await getDocs(q);
 
   const variacoesBusca = gerarVariacoesTelefone(telefoneBruto);
-
   let existenteDoc = null;
 
   if (contatoIdSelecionado) {
@@ -156,7 +158,12 @@ export async function garantirContatoVinculado({
         }
 
         const nomeDoc = String(data.nome || '').trim().toLowerCase();
-        if (!emailLimpo && variacoesBusca.size === 0 && nomeLimpo && nomeDoc === nomeLimpo.toLowerCase()) {
+        if (
+          !emailLimpo &&
+          variacoesBusca.size === 0 &&
+          nomeLimpo &&
+          nomeDoc === nomeLimpo.toLowerCase()
+        ) {
           return true;
         }
 
@@ -168,15 +175,14 @@ export async function garantirContatoVinculado({
     const dadosExistentes = existenteDoc.data() || {};
     const jaCliente = ehPerfilCliente(dadosExistentes);
     const obsLimpa = String(observacoes || '').trim();
+    const telSemDdi = normalizarTelefoneSemDDI(telefoneBruto);
 
     const payloadUpdate = {
       ...(nomeLimpo && (!dadosExistentes.nome || dadosExistentes.nome === 'Lead WhatsApp')
         ? { nome: nomeLimpo }
         : {}),
       ...(emailLimpo && !dadosExistentes.email ? { email: emailLimpo } : {}),
-      ...(somenteDigitos(telefoneBruto) && !dadosExistentes.telefone
-        ? { telefone: somenteDigitos(telefoneBruto) }
-        : {}),
+      ...(telSemDdi && !dadosExistentes.telefone ? { telefone: telSemDdi } : {}),
       ...(jaCliente
         ? {
             tipo: 'cliente',
@@ -198,11 +204,11 @@ export async function garantirContatoVinculado({
     };
   }
 
-  const telNormalizado = somenteDigitos(telefoneBruto);
+  const telNormalizado = normalizarTelefoneSemDDI(telefoneBruto);
   const tipoInicial = tipo === 'cliente' ? 'cliente' : 'lead';
 
   const novoContato = await addDoc(contatosRef, {
-    empresaId,
+    empresaId: tenantId,
     nome: nomeLimpo || emailLimpo || telNormalizado,
     telefone: telNormalizado,
     email: emailLimpo,

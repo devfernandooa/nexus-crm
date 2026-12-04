@@ -4,6 +4,7 @@
  * Responsabilidades:
  * - Registrar eventos imutáveis na coleção `audit_logs` do Firestore para ações críticas
  *   (criação, edição, exclusão, assunção de atendimento, importação e exportação).
+ * - Sanitizar campos sensíveis antes de gravar snapshots `antes` e `depois`.
  * - Calcular automaticamente o diff (`antes` vs. `depois`) apenas dos campos modificados.
  * - Fornecer escuta em tempo real (`onSnapshot`) filtrada por empresa para exibição
  *   na página administrativa de Auditoria.
@@ -22,16 +23,8 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 
-/**
- * Nome da coleção no Firestore onde os registros imutáveis de auditoria são gravados.
- * @type {string}
- */
 const COLECAO_AUDITORIA = 'audit_logs';
 
-/**
- * Campos técnicos voláteis ignorados ao calcular diferenças entre versões de um documento.
- * @type {Set<string>}
- */
 const CAMPOS_IGNORADOS_DIFF = new Set([
   'atualizadoEm',
   'updatedAt',
@@ -41,14 +34,43 @@ const CAMPOS_IGNORADOS_DIFF = new Set([
   'timestamp',
 ]);
 
+const CAMPOS_SENSIVEIS_AUDITORIA = new Set([
+  'senha',
+  'password',
+  'token',
+  'accessToken',
+  'refreshToken',
+  'verifyToken',
+  'appSecret',
+  'secret',
+  'apiKey',
+  'privateKey',
+]);
+
+function ehChaveSensivel(chave = '') {
+  const normalizada = String(chave || '').trim();
+  if (CAMPOS_SENSIVEIS_AUDITORIA.has(normalizada)) return true;
+  const lower = normalizada.toLowerCase();
+  return (
+    lower.includes('password') ||
+    lower.includes('senha') ||
+    lower.includes('secret') ||
+    lower.includes('apikey') ||
+    lower.endsWith('token')
+  );
+}
+
 /**
- * Normaliza valores para comparação segura no diff de auditoria (incluindo Timestamps e Dates).
+ * Normaliza e redige valores sensíveis para comparação e persistência segura no diff.
  *
  * @param {unknown} valor - Valor original do campo.
- * @returns {unknown} Valor serializável para comparação e exibição.
+ * @param {number} [profundidade=0] - Controle de profundidade para evitar recursão excessiva.
+ * @returns {unknown} Valor serializável e sanitizado.
  */
-function normalizarValorAuditoria(valor) {
+function normalizarValorAuditoria(valor, profundidade = 0) {
   if (valor === undefined || valor === null) return null;
+  if (profundidade > 5) return '[objeto aninhado]';
+
   if (typeof valor?.toDate === 'function') {
     return valor.toDate().toISOString();
   }
@@ -56,13 +78,16 @@ function normalizarValorAuditoria(valor) {
     return valor.toISOString();
   }
   if (Array.isArray(valor)) {
-    return valor.map((item) => normalizarValorAuditoria(item));
+    return valor.map((item) => normalizarValorAuditoria(item, profundidade + 1));
   }
   if (typeof valor === 'object') {
     const objLimpo = {};
     for (const [k, v] of Object.entries(valor)) {
-      if (!CAMPOS_IGNORADOS_DIFF.has(k)) {
-        objLimpo[k] = normalizarValorAuditoria(v);
+      if (CAMPOS_IGNORADOS_DIFF.has(k)) continue;
+      if (ehChaveSensivel(k)) {
+        objLimpo[k] = '[REDACTED]';
+      } else {
+        objLimpo[k] = normalizarValorAuditoria(v, profundidade + 1);
       }
     }
     return objLimpo;
@@ -79,7 +104,7 @@ function normalizarValorAuditoria(valor) {
  *   antesFiltrado: Object|null,
  *   depoisFiltrado: Object|null,
  *   camposAlterados: string[]
- * }} Objeto contendo os valores modificados e a lista de chaves alteradas.
+ * }}
  */
 export function extrairDiferencas(antes = null, depois = null) {
   if (!antes && !depois) {
@@ -140,15 +165,15 @@ export function extrairDiferencas(antes = null, depois = null) {
  * @async
  * @param {Object} params
  * @param {string} params.empresaId - ID da empresa proprietária do registro.
- * @param {'contatos'|'negocios'|'produtos'|'tarefas'|'equipe'|'whatsapp'|string} params.modulo - Módulo onde ocorreu a ação.
- * @param {'criar'|'atualizar'|'excluir'|'assumir'|'exportar_pdf'|'importar'|string} params.acao - Tipo de operação realizada.
+ * @param {string} params.modulo - Módulo onde ocorreu a ação.
+ * @param {string} params.acao - Tipo de operação realizada.
  * @param {string} [params.entidadeId=''] - ID do documento afetado.
  * @param {string} [params.entidadeNome=''] - Nome ou título legível do item afetado.
  * @param {string} [params.resumo=''] - Descrição curta legível da ação executada.
  * @param {Object|null} [params.usuario=null] - Dados do usuário autenticado (`dadosUsuario` / `user`).
- * @param {Object|null} [params.antes=null] - Estado anterior do registro (para updates/exclusões).
- * @param {Object|null} [params.depois=null] - Estado posterior do registro (para criações/updates).
- * @param {Object} [params.metadados={}] - Informações extras opcionais (ex.: origem, IP, canal).
+ * @param {Object|null} [params.antes=null] - Estado anterior do registro.
+ * @param {Object|null} [params.depois=null] - Estado posterior do registro.
+ * @param {Object} [params.metadados={}] - Informações extras opcionais.
  * @returns {Promise<{sucesso: boolean, id?: string, erro?: string}>}
  */
 export async function registrarAuditoria({
@@ -164,8 +189,18 @@ export async function registrarAuditoria({
   metadados = {},
 }) {
   try {
-    if (!empresaId || !modulo || !acao) {
+    const tenantId = String(empresaId || '').trim();
+    if (!tenantId || !modulo || !acao) {
       return { sucesso: false, erro: 'Parâmetros obrigatórios de auditoria ausentes.' };
+    }
+
+    if (
+      usuario &&
+      !usuario.superAdmin &&
+      usuario.empresaId &&
+      String(usuario.empresaId).trim() !== tenantId
+    ) {
+      return { sucesso: false, erro: 'Tentativa de auditoria fora do tenant do usuário.' };
     }
 
     const { antesFiltrado, depoisFiltrado, camposAlterados } = extrairDiferencas(
@@ -173,7 +208,6 @@ export async function registrarAuditoria({
       depois
     );
 
-    // Evita gravar logs vazios em atualizações onde nenhum campo relevante mudou
     if (acao === 'atualizar' && antes && depois && camposAlterados.length === 0) {
       return { sucesso: true };
     }
@@ -187,7 +221,7 @@ export async function registrarAuditoria({
     const autorPerfil = usuario?.role || usuario?.cargo || usuario?.perfil || '';
 
     const docRef = await addDoc(collection(db, COLECAO_AUDITORIA), {
-      empresaId,
+      empresaId: tenantId,
       modulo: String(modulo).trim().toLowerCase(),
       acao: String(acao).trim().toLowerCase(),
       entidadeId: String(entidadeId || ''),
@@ -215,7 +249,6 @@ export async function registrarAuditoria({
 
 /**
  * Escuta em tempo real os registros de auditoria da empresa ordenados do mais recente para o mais antigo.
- * Ordena no cliente após filtrar por `empresaId` para evitar bloqueio por índice composto no Firestore.
  *
  * @param {string} empresaId - ID da empresa no Firestore.
  * @param {Object} [opcoes={}] - Configurações opcionais da consulta.
@@ -225,7 +258,8 @@ export async function registrarAuditoria({
  * @returns {() => void} Função para encerrar a assinatura em tempo real.
  */
 export function escutarAuditoria(empresaId, opcoes = {}, callback, onError) {
-  if (!empresaId || typeof callback !== 'function') {
+  const tenantId = String(empresaId || '').trim();
+  if (!tenantId || typeof callback !== 'function') {
     return () => {};
   }
 
@@ -233,7 +267,7 @@ export function escutarAuditoria(empresaId, opcoes = {}, callback, onError) {
 
   const q = query(
     collection(db, COLECAO_AUDITORIA),
-    where('empresaId', '==', empresaId),
+    where('empresaId', '==', tenantId),
     limit(limiteRegistros)
   );
 

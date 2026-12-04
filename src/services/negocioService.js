@@ -3,7 +3,7 @@
  * Responsável pelo ciclo de vida comercial (criação, atualização, exclusão, escuta em tempo real),
  * normalização de itens/pedidos, cálculo financeiro seguro (incluindo descontos PIX),
  * classificação automática entre primeiro pedido e recompra, promoção de leads para clientes
- * e registro de trilha de auditoria em `audit_logs`[cite: 11].
+ * e registro de trilha de auditoria em `audit_logs`.
  *
  * @module services/negocioService
  */
@@ -24,29 +24,13 @@ import {
   arrayUnion,
 } from 'firebase/firestore';
 import { registrarAuditoria } from '@/services/auditoriaService';
+import {
+  exigirContextoTenant,
+  resolverEmpresaId,
+  verificarPertencimentoTenant,
+} from '@/services/serviceContext';
 
 const COLECAO_NEGOCIOS = 'negocios';
-
-/**
- * Representa um item normalizado dentro de um pedido/negócio.
- * @typedef {Object} ItemPedidoNormalizado
- * @property {string} id - Identificador único do item no pedido.
- * @property {string} produto - Nome do produto ou serviço.
- * @property {number} quantidade - Quantidade solicitada (mínimo 1).
- * @property {number} valorUnitario - Preço unitário em reais (BRL).
- * @property {number} subtotal - Valor total da linha (`quantidade * valorUnitario`).
- * @property {string} origem - Canal de origem do item (ex.: `'crm'`, `'whatsapp'`, `'telegram'`).
- * @property {string} dataSolicitacao - Timestamp ISO-8601 da inclusão do item.
- */
-
-/**
- * Resultado do diagnóstico de histórico comercial de um contato.
- * @typedef {Object} DiagnosticoPrimeiroPedido
- * @property {boolean} ehPrimeiroPedido - `true` se o contato nunca teve negócios nem histórico de compra.
- * @property {number} quantidadeNegocios - Total de negócios existentes vinculados ao `contatoId` na empresa.
- * @property {boolean} jaEhCliente - `true` se o contato já está marcado como cliente ou possui `ultimaCompraEm`.
- * @property {'primeiro_negocio'|'recompra'} tipoNegocio - Classificação comercial derivada do histórico.
- */
 
 /**
  * Verifica se o status informado representa uma etapa de venda concluída/ganha.
@@ -88,7 +72,7 @@ function formatarMoedaResumo(valor = 0) {
  * @async
  * @param {string} empresaId - Identificador do tenant (empresa) no Firestore.
  * @param {string} contatoId - ID do documento do contato na coleção `contatos`.
- * @returns {Promise<DiagnosticoPrimeiroPedido>} Diagnóstico comercial do contato.
+ * @returns {Promise<{ehPrimeiroPedido: boolean, quantidadeNegocios: number, jaEhCliente: boolean, tipoNegocio: 'primeiro_negocio'|'recompra'}>}
  */
 export async function verificarPrimeiroPedido(empresaId, contatoId) {
   if (!empresaId || !contatoId) {
@@ -113,13 +97,19 @@ export async function verificarPrimeiroPedido(empresaId, contatoId) {
 
   const quantidadeNegocios = negociosSnap.size;
   const contatoData = contatoSnap.exists() ? contatoSnap.data() : {};
-  const statusOuTipo = String(contatoData?.tipo || contatoData?.status || '')
-    .trim()
-    .toLowerCase();
+  const pertenceAoTenant =
+    !contatoData?.empresaId || String(contatoData.empresaId) === String(empresaId);
+
+  const statusOuTipo = pertenceAoTenant
+    ? String(contatoData?.tipo || contatoData?.status || '')
+        .trim()
+        .toLowerCase()
+    : '';
   const jaEhCliente =
-    statusOuTipo === 'cliente' ||
-    statusOuTipo === 'clientes' ||
-    Boolean(contatoData?.ultimaCompraEm);
+    pertenceAoTenant &&
+    (statusOuTipo === 'cliente' ||
+      statusOuTipo === 'clientes' ||
+      Boolean(contatoData?.ultimaCompraEm));
 
   const ehPrimeiroPedido = quantidadeNegocios === 0 && !jaEhCliente;
 
@@ -137,7 +127,7 @@ export async function verificarPrimeiroPedido(empresaId, contatoId) {
  *
  * @param {Array<Object>} [produtos=[]] - Lista de produtos vindos do seletor do formulário/drawer.
  * @param {Array<Object>} [pedidosExistentes=[]] - Lista de pedidos já persistidos no documento.
- * @returns {ItemPedidoNormalizado[]} Lista sanitizada de itens do pedido.
+ * @returns {Array<Object>} Lista sanitizada de itens do pedido.
  */
 export function normalizarPedidos(produtos = [], pedidosExistentes = []) {
   if (
@@ -177,17 +167,29 @@ export function normalizarPedidos(produtos = [], pedidosExistentes = []) {
 
 /**
  * Promove automaticamente um contato (lead) para `Cliente` ao ganhar um negócio,
- * registrando o histórico de produtos adquiridos e o valor da última compra.
+ * validando antes que o contato pertence à mesma empresa.
  *
  * @async
  * @private
  * @param {string} contatoId - ID do documento em `contatos`.
- * @param {ItemPedidoNormalizado[]} [pedidos=[]] - Itens adquiridos no negócio ganho.
+ * @param {string} empresaId - ID da empresa proprietária.
+ * @param {Array<Object>} [pedidos=[]] - Itens adquiridos no negócio ganho.
  * @param {number} [valorNegocio=0] - Valor final fechado no negócio.
  * @returns {Promise<void>}
  */
-async function promoverContatoParaCliente(contatoId, pedidos = [], valorNegocio = 0) {
-  if (!contatoId) return;
+async function promoverContatoParaCliente(
+  contatoId,
+  empresaId,
+  pedidos = [],
+  valorNegocio = 0
+) {
+  if (!contatoId || !empresaId) return;
+
+  const contatoRef = doc(db, 'contatos', contatoId);
+  const contatoSnap = await getDoc(contatoRef);
+  if (!contatoSnap.exists()) return;
+
+  verificarPertencimentoTenant(contatoSnap.data(), empresaId);
 
   const nomesProdutos = (pedidos || [])
     .map((item) => item.produto)
@@ -208,33 +210,28 @@ async function promoverContatoParaCliente(contatoId, pedidos = [], valorNegocio 
     payloadCliente.ultimoValorCompra = Number(valorNegocio);
   }
 
-  await updateDoc(doc(db, 'contatos', contatoId), payloadCliente);
+  await updateDoc(contatoRef, payloadCliente);
 }
 
 /**
- * Cria um novo negócio na coleção `negocios` vinculado ao tenant (`empresaId`),
- * calculando valores brutos, descontos PIX, ordenação inicial no Kanban,
- * classificação automática entre primeiro pedido e recompra e registrando auditoria.
+ * Cria um novo negócio na coleção `negocios` vinculado ao tenant (`empresaId`).
  *
  * @async
  * @param {Object} dados - Dados do negócio a ser criado.
- * @param {string} dados.titulo - Título do negócio.
- * @param {string} [dados.contatoId] - ID do contato vinculado em `contatos`.
- * @param {string} [dados.status] - Etapa inicial do funil Kanban.
- * @param {number|string} [dados.valor] - Valor final negociado.
- * @param {number|string} [dados.valorBruto] - Valor antes de descontos.
- * @param {string} [dados.formaPagamento='cartao'] - Meio de pagamento (`'pix'`, `'cartao'`, `'boleto'`, etc.).
- * @param {number} [dados.descontoPixPercentual=0] - Percentual de desconto aplicado quando `formaPagamento === 'pix'`.
- * @param {Array<Object>} [dados.produtos] - Produtos/serviços selecionados.
- * @param {Array<Object>} [dados.pedidos] - Pedidos pré-formatados.
- * @param {string} [dados.responsavelId] - UID do vendedor responsável.
- * @param {number} [dados.ordem] - Posição inicial no eixo Y do Kanban.
  * @param {string} empresaId - ID da empresa proprietária do registro.
  * @param {Object|null} [usuario=null] - Usuário autenticado que executou a criação.
  * @returns {Promise<{sucesso: boolean, id?: string, tipoNegocio?: string, ehPrimeiroPedido?: boolean, erro?: string}>}
  */
 export async function adicionarNegocio(dados, empresaId, usuario = null) {
   try {
+    const tenantId = usuario
+      ? exigirContextoTenant(empresaId, usuario)
+      : resolverEmpresaId(empresaId);
+
+    if (!tenantId) {
+      return { sucesso: false, erro: 'Empresa não identificada.' };
+    }
+
     const pedidosFormatados = normalizarPedidos(dados.produtos, dados.pedidos);
     const totalPedidos = pedidosFormatados.reduce(
       (acc, item) => acc + Number(item.subtotal || 0),
@@ -259,7 +256,7 @@ export async function adicionarNegocio(dados, empresaId, usuario = null) {
 
     const diagnosticoPedido =
       dados.contatoId && !dados.tipoNegocio
-        ? await verificarPrimeiroPedido(empresaId, dados.contatoId)
+        ? await verificarPrimeiroPedido(tenantId, dados.contatoId)
         : null;
 
     const tipoNegocio =
@@ -271,8 +268,8 @@ export async function adicionarNegocio(dados, empresaId, usuario = null) {
       typeof dados.ehPrimeiroPedido === 'boolean'
         ? dados.ehPrimeiroPedido
         : diagnosticoPedido
-          ? diagnosticoPedido.ehPrimeiroPedido
-          : tipoNegocio === 'primeiro_negocio';
+        ? diagnosticoPedido.ehPrimeiroPedido
+        : tipoNegocio === 'primeiro_negocio';
 
     const ordemInicial =
       typeof dados.ordem === 'number' && !Number.isNaN(dados.ordem)
@@ -281,7 +278,7 @@ export async function adicionarNegocio(dados, empresaId, usuario = null) {
 
     const payloadNegocio = {
       ...dados,
-      empresaId,
+      empresaId: tenantId,
       tipoNegocio,
       ehPrimeiroPedido,
       ordem: ordemInicial,
@@ -300,23 +297,25 @@ export async function adicionarNegocio(dados, empresaId, usuario = null) {
     const docRef = await addDoc(ref, payloadNegocio);
 
     if (ehEtapaGanha(dados.status) && dados.contatoId) {
-      await promoverContatoParaCliente(dados.contatoId, pedidosFormatados, valorFinal);
+      await promoverContatoParaCliente(
+        dados.contatoId,
+        tenantId,
+        pedidosFormatados,
+        valorFinal
+      );
     }
 
-    // Registra criação do negócio na trilha de auditoria
-    if (empresaId) {
-      const tituloNegocio = dados.titulo || dados.nome || docRef.id;
-      await registrarAuditoria({
-        empresaId,
-        modulo: 'negocios',
-        acao: 'criar',
-        entidadeId: docRef.id,
-        entidadeNome: tituloNegocio,
-        resumo: `Criou negócio "${tituloNegocio}" (${formatarMoedaResumo(valorFinal)})`,
-        usuario,
-        depois: { id: docRef.id, ...payloadNegocio },
-      });
-    }
+    const tituloNegocio = dados.titulo || dados.nome || docRef.id;
+    await registrarAuditoria({
+      empresaId: tenantId,
+      modulo: 'negocios',
+      acao: 'criar',
+      entidadeId: docRef.id,
+      entidadeNome: tituloNegocio,
+      resumo: `Criou negócio "${tituloNegocio}" (${formatarMoedaResumo(valorFinal)})`,
+      usuario,
+      depois: { id: docRef.id, ...payloadNegocio },
+    });
 
     return {
       sucesso: true,
@@ -335,7 +334,7 @@ export async function adicionarNegocio(dados, empresaId, usuario = null) {
  * de primeiro pedido vs. recompra do contato vinculado e registrando auditoria.
  *
  * @async
- * @param {Object} dados - Dados do negócio (deve conter `contatoId` quando vinculado a um contato).
+ * @param {Object} dados - Dados do negócio.
  * @param {string} empresaId - ID da empresa no Firestore.
  * @param {Object|null} [usuario=null] - Usuário autenticado que executou a ação.
  * @returns {Promise<{sucesso: boolean, id?: string, tipoNegocio?: string, ehPrimeiroPedido?: boolean, erro?: string}>}
@@ -358,9 +357,7 @@ export async function criarNegocioComTipo(dados, empresaId, usuario = null) {
 }
 
 /**
- * Atualiza um negócio existente no Firestore, recalculando pedidos quando enviados,
- * promovendo o contato vinculado para `Cliente` caso a etapa passe a ser ganha
- * e registrando o diff (`antes` vs. `depois`) na trilha de auditoria.
+ * Atualiza um negócio existente no Firestore preservando `empresaId` e registrando diff na auditoria.
  *
  * @async
  * @param {string} id - ID do documento na coleção `negocios`.
@@ -376,25 +373,40 @@ export async function atualizarNegocio(id, dados, usuario = null) {
 
     const ref = doc(db, COLECAO_NEGOCIOS, id);
     const snapAntes = await getDoc(ref);
-    const dadosAntes = snapAntes.exists()
-      ? { id: snapAntes.id, ...snapAntes.data() }
-      : null;
+    if (!snapAntes.exists()) {
+      return { sucesso: false, erro: 'Negócio não encontrado.' };
+    }
+
+    const dadosAntes = { id: snapAntes.id, ...snapAntes.data() };
+    const tenantId = resolverEmpresaId(dadosAntes.empresaId, usuario);
+
+    if (usuario && tenantId) {
+      exigirContextoTenant(tenantId, usuario);
+      verificarPertencimentoTenant(dadosAntes, tenantId);
+    }
+
+    const {
+      empresaId: _ignorarEmpresaId,
+      dataCriacao: _ignorarDataCriacao,
+      id: _ignorarId,
+      ...camposEditaveis
+    } = dados || {};
 
     const pedidosFormatados =
-      dados.produtos || dados.pedidos
-        ? normalizarPedidos(dados.produtos, dados.pedidos)
+      camposEditaveis.produtos || camposEditaveis.pedidos
+        ? normalizarPedidos(camposEditaveis.produtos, camposEditaveis.pedidos)
         : undefined;
 
     const totalPedidos = pedidosFormatados
       ? pedidosFormatados.reduce((acc, item) => acc + Number(item.subtotal || 0), 0)
       : undefined;
 
-    const formaPagamento = dados.formaPagamento
-      ? String(dados.formaPagamento).toLowerCase()
+    const formaPagamento = camposEditaveis.formaPagamento
+      ? String(camposEditaveis.formaPagamento).toLowerCase()
       : undefined;
 
     const payload = {
-      ...dados,
+      ...camposEditaveis,
       ...(formaPagamento ? { formaPagamento } : {}),
       ...(pedidosFormatados ? { pedidos: pedidosFormatados } : {}),
       ...(totalPedidos !== undefined ? { valorTotal: totalPedidos } : {}),
@@ -403,22 +415,25 @@ export async function atualizarNegocio(id, dados, usuario = null) {
 
     await updateDoc(ref, payload);
 
-    const contatoIdAlvo = dados.contatoId || dadosAntes?.contatoId || '';
-    if (ehEtapaGanha(dados.status) && contatoIdAlvo) {
+    const contatoIdAlvo = camposEditaveis.contatoId || dadosAntes?.contatoId || '';
+    if (ehEtapaGanha(camposEditaveis.status) && contatoIdAlvo && tenantId) {
       await promoverContatoParaCliente(
         contatoIdAlvo,
-        pedidosFormatados || dados.pedidos || dadosAntes?.pedidos || [],
-        dados.valor ?? totalPedidos ?? dadosAntes?.valor ?? 0
+        tenantId,
+        pedidosFormatados || camposEditaveis.pedidos || dadosAntes?.pedidos || [],
+        camposEditaveis.valor ?? totalPedidos ?? dadosAntes?.valor ?? 0
       );
     }
 
-    // Registra edição com destaque caso haja mudança de etapa/status
-    const empresaId = dadosAntes?.empresaId || dados?.empresaId || '';
-    if (empresaId) {
+    if (tenantId) {
       const tituloNegocio =
-        dados.titulo || dados.nome || dadosAntes?.titulo || dadosAntes?.nome || id;
+        camposEditaveis.titulo ||
+        camposEditaveis.nome ||
+        dadosAntes?.titulo ||
+        dadosAntes?.nome ||
+        id;
       const etapaAnterior = dadosAntes?.status || dadosAntes?.etapa || '';
-      const etapaNova = dados.status || dados.etapa || '';
+      const etapaNova = camposEditaveis.status || camposEditaveis.etapa || '';
       const mudouEtapa =
         Boolean(etapaAnterior && etapaNova) && etapaAnterior !== etapaNova;
 
@@ -427,7 +442,7 @@ export async function atualizarNegocio(id, dados, usuario = null) {
         : `Atualizou negócio "${tituloNegocio}"`;
 
       await registrarAuditoria({
-        empresaId,
+        empresaId: tenantId,
         modulo: 'negocios',
         acao: 'atualizar',
         entidadeId: id,
@@ -435,7 +450,7 @@ export async function atualizarNegocio(id, dados, usuario = null) {
         resumo,
         usuario,
         antes: dadosAntes,
-        depois: { ...(dadosAntes || {}), ...payload },
+        depois: { ...dadosAntes, ...payload },
       });
     }
 
@@ -462,18 +477,24 @@ export async function deletarNegocio(id, usuario = null) {
 
     const ref = doc(db, COLECAO_NEGOCIOS, id);
     const snapAntes = await getDoc(ref);
-    const dadosAntes = snapAntes.exists()
-      ? { id: snapAntes.id, ...snapAntes.data() }
-      : null;
+    if (!snapAntes.exists()) {
+      return { sucesso: false, erro: 'Negócio não encontrado.' };
+    }
+
+    const dadosAntes = { id: snapAntes.id, ...snapAntes.data() };
+    const tenantId = resolverEmpresaId(dadosAntes.empresaId, usuario);
+
+    if (usuario && tenantId) {
+      exigirContextoTenant(tenantId, usuario);
+      verificarPertencimentoTenant(dadosAntes, tenantId);
+    }
 
     await deleteDoc(ref);
 
-    // Registra exclusão preservando os dados anteriores do negócio
-    const empresaId = dadosAntes?.empresaId || '';
-    if (empresaId) {
+    if (tenantId) {
       const tituloNegocio = dadosAntes?.titulo || dadosAntes?.nome || id;
       await registrarAuditoria({
-        empresaId,
+        empresaId: tenantId,
         modulo: 'negocios',
         acao: 'excluir',
         entidadeId: id,
@@ -504,7 +525,8 @@ export async function deletarNegocio(id, usuario = null) {
  * @returns {function(): void} Função `unsubscribe` para encerrar o listener.
  */
 export function escutarNegocios(empresaId, userRole, userId, callback) {
-  if (!empresaId) {
+  const idLimpo = String(empresaId || '').trim();
+  if (!idLimpo) {
     callback([]);
     return () => {};
   }
@@ -517,7 +539,7 @@ export function escutarNegocios(empresaId, userRole, userId, callback) {
   }
 
   const ref = collection(db, COLECAO_NEGOCIOS);
-  const constraints = [where('empresaId', '==', empresaId)];
+  const constraints = [where('empresaId', '==', idLimpo)];
 
   if (roleNormalizada === 'vendedor') {
     constraints.push(where('responsavelId', '==', userId));
@@ -546,8 +568,6 @@ export function escutarNegocios(empresaId, userRole, userId, callback) {
 
 /**
  * Conta quantos negócios ativos existem em cada etapa do funil da empresa.
- * Utilizado pelo `ModalConfigurarFunil` para impedir exclusão ou renomeação
- * de etapas que contenham cards ativos.
  *
  * @async
  * @param {string} empresaId - ID da empresa (tenant).
@@ -557,11 +577,12 @@ export function escutarNegocios(empresaId, userRole, userId, callback) {
  */
 export async function buscarContagemNegociosPorEtapa(empresaId, userRole = '', userId = '') {
   try {
-    if (!empresaId) return { sucesso: true, dados: {} };
+    const idLimpo = String(empresaId || '').trim();
+    if (!idLimpo) return { sucesso: true, dados: {} };
 
     const roleNormalizada = String(userRole || '').trim().toLowerCase();
     const ref = collection(db, COLECAO_NEGOCIOS);
-    const constraints = [where('empresaId', '==', empresaId)];
+    const constraints = [where('empresaId', '==', idLimpo)];
 
     if (roleNormalizada === 'vendedor' && userId) {
       constraints.push(where('responsavelId', '==', userId));

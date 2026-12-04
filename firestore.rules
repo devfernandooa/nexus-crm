@@ -10,8 +10,9 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isSuperAdmin() {
-      return isAuthenticated() && request.auth.token.superAdmin == true;
+    function hasSuperAdminClaim() {
+      return isAuthenticated() &&
+        request.auth.token.get('superAdmin', false) == true;
     }
 
     function userDocExists() {
@@ -23,8 +24,19 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data;
     }
 
+    function isSuperAdmin() {
+      return hasSuperAdminClaim() || (
+        userDocExists() &&
+        getUserDoc().get('superAdmin', false) == true &&
+        getUserDoc().get('ativo', true) != false
+      );
+    }
+
     function isAtivo() {
-      return isSuperAdmin() || (userDocExists() && getUserDoc().get('ativo', true) != false);
+      return isSuperAdmin() || (
+        userDocExists() &&
+        getUserDoc().get('ativo', true) != false
+      );
     }
 
     function getEmpresaId() {
@@ -47,6 +59,14 @@ service cloud.firestore {
       return isSameEmpresa(empresaId) && getRole() == 'admin';
     }
 
+    function mantemMesmoEmpresaId() {
+      return request.resource.data.get('empresaId', '') == resource.data.get('empresaId', '');
+    }
+
+    function mantemMesmoSuperAdmin() {
+      return request.resource.data.get('superAdmin', false) == resource.data.get('superAdmin', false);
+    }
+
     // =========================================================================
     // [FIM] FUNÇÕES AUXILIARES DE AUTENTICAÇÃO E PERFIL
     // =========================================================================
@@ -57,15 +77,28 @@ service cloud.firestore {
     match /empresas/{empresaId} {
       allow read: if isSuperAdmin() ||
         isSameEmpresa(empresaId) ||
-        (isAuthenticated() && resource.data.get('ownerId', '') == request.auth.uid) ||
-        (isAuthenticated() && resource.data.get('criadoPor', '') == request.auth.uid);
+        (isAuthenticated() && isAtivo() && resource.data.get('ownerId', '') == request.auth.uid) ||
+        (isAuthenticated() && isAtivo() && resource.data.get('criadoPor', '') == request.auth.uid);
 
-      allow create: if isAuthenticated();
+      allow create: if isAuthenticated() &&
+        request.resource.data.get('nome', '') is string &&
+        request.resource.data.get('nome', '').size() > 0 &&
+        (
+          request.resource.data.get('ownerId', '') == request.auth.uid ||
+          request.resource.data.get('criadoPor', '') == request.auth.uid
+        );
 
-      allow update, delete: if isSuperAdmin() ||
-        isEmpresaAdmin(empresaId) ||
-        (isAuthenticated() && resource.data.get('ownerId', '') == request.auth.uid) ||
-        (isAuthenticated() && resource.data.get('criadoPor', '') == request.auth.uid);
+      allow update: if isSuperAdmin() || (
+        (
+          isEmpresaAdmin(empresaId) ||
+          (isAuthenticated() && isAtivo() && resource.data.get('ownerId', '') == request.auth.uid) ||
+          (isAuthenticated() && isAtivo() && resource.data.get('criadoPor', '') == request.auth.uid)
+        ) &&
+        request.resource.data.get('ownerId', '') == resource.data.get('ownerId', '') &&
+        request.resource.data.get('criadoPor', '') == resource.data.get('criadoPor', '')
+      );
+
+      allow delete: if isSuperAdmin();
     }
     // =========================================================================
     // [FIM] MÓDULO: EMPRESAS
@@ -82,29 +115,43 @@ service cloud.firestore {
         )
       );
 
-      allow create: if isSuperAdmin() ||
-        (isAuthenticated() && request.auth.uid == userId) ||
-        (isEmpresaAdmin(request.resource.data.get('empresaId', '')));
+      // Novo utilizador só pode criar o próprio perfil inicial sem privilégios elevados
+      allow create: if isSuperAdmin() || (
+        isAuthenticated() &&
+        request.auth.uid == userId &&
+        request.resource.data.get('superAdmin', false) == false &&
+        string(request.resource.data.get('role', 'vendedor')).lower() in ['vendedor', 'leitor', 'usuario'] &&
+        request.resource.data.get('empresaId', '') == ''
+      ) || (
+        isEmpresaAdmin(request.resource.data.get('empresaId', '')) &&
+        request.resource.data.get('superAdmin', false) == false &&
+        string(request.resource.data.get('role', '')).lower() in ['admin', 'vendedor', 'leitor']
+      );
 
       allow update: if isSuperAdmin() || (
-        isAuthenticated() && (
-          (isAtivo() && getRole() == 'admin' && getEmpresaId() == resource.data.get('empresaId', '')) ||
-          (
-            isAtivo() &&
-            request.auth.uid == userId &&
-            resource.data.get('empresaId', '') == '' &&
-            request.resource.data.get('ativo', true) != false
-          ) ||
-          (
-            isAtivo() &&
-            request.auth.uid == userId &&
-            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'empresaId', 'ativo'])
-          )
-        )
+        isAuthenticated() && isAtivo() &&
+        getRole() == 'admin' &&
+        getEmpresaId() == resource.data.get('empresaId', '') &&
+        mantemMesmoEmpresaId() &&
+        mantemMesmoSuperAdmin()
+      ) || (
+        isAuthenticated() &&
+        request.auth.uid == userId &&
+        mantemMesmoEmpresaId() &&
+        mantemMesmoSuperAdmin() &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'role',
+          'empresaId',
+          'ativo',
+          'superAdmin'
+        ])
       );
 
       allow delete: if isSuperAdmin() || (
-        isAtivo() && getRole() == 'admin' && getEmpresaId() == resource.data.get('empresaId', '')
+        isAtivo() &&
+        getRole() == 'admin' &&
+        getEmpresaId() == resource.data.get('empresaId', '') &&
+        resource.data.get('superAdmin', false) == false
       );
     }
     // =========================================================================
@@ -115,21 +162,31 @@ service cloud.firestore {
     // [INICIO] MÓDULO: CONVITES
     // =========================================================================
     match /convites/{conviteId} {
-      allow read: if true;
-
-      allow create, update: if isSuperAdmin() || (
-        isAuthenticated() &&
-        isAtivo() &&
-        getRole() == 'admin' &&
-        getEmpresaId() == request.resource.data.get('empresaId', '')
+      allow read: if isSuperAdmin() || (
+        isAuthenticated() && (
+          isSameEmpresa(resource.data.get('empresaId', '')) ||
+          (
+            resource.data.get('email', '') is string &&
+            resource.data.get('email', '').lower() == string(request.auth.token.get('email', '')).lower()
+          )
+        )
       );
 
-      allow delete: if isSuperAdmin() || (
-        isAuthenticated() &&
-        isAtivo() &&
-        getRole() == 'admin' &&
-        getEmpresaId() == resource.data.get('empresaId', '')
+      allow create: if isSuperAdmin() || (
+        isEmpresaAdmin(request.resource.data.get('empresaId', '')) &&
+        request.resource.data.get('email', '') is string &&
+        request.resource.data.get('email', '').size() > 3 &&
+        string(request.resource.data.get('role', '')).lower() in ['admin', 'vendedor', 'leitor'] &&
+        request.resource.data.get('status', 'pendente') == 'pendente'
       );
+
+      allow update: if isSuperAdmin() || (
+        isEmpresaAdmin(resource.data.get('empresaId', '')) &&
+        mantemMesmoEmpresaId() &&
+        request.resource.data.get('email', '') == resource.data.get('email', '')
+      );
+
+      allow delete: if isSuperAdmin() || isEmpresaAdmin(resource.data.get('empresaId', ''));
     }
     // =========================================================================
     // [FIM] MÓDULO: CONVITES
@@ -147,12 +204,17 @@ service cloud.firestore {
       );
 
       allow create: if isAuthenticated() &&
-        request.resource.data.usuarioId == request.auth.uid &&
-        request.resource.data.status == 'pendente' &&
-        request.resource.data.empresaId is string &&
-        request.resource.data.empresaId.size() > 0;
+        request.resource.data.get('usuarioId', '') == request.auth.uid &&
+        request.resource.data.get('status', '') == 'pendente' &&
+        request.resource.data.get('empresaId', '') is string &&
+        request.resource.data.get('empresaId', '').size() > 0;
 
-      allow update, delete: if isSuperAdmin() || isEmpresaAdmin(resource.data.get('empresaId', ''));
+      allow update: if isSuperAdmin() || (
+        isEmpresaAdmin(resource.data.get('empresaId', '')) &&
+        mantemMesmoEmpresaId()
+      );
+
+      allow delete: if isSuperAdmin() || isEmpresaAdmin(resource.data.get('empresaId', ''));
     }
     // =========================================================================
     // [FIM] MÓDULO: SOLICITAÇÕES DE DESBLOQUEIO DE CONTA
@@ -162,14 +224,23 @@ service cloud.firestore {
     // [INICIO] MÓDULO: CONTATOS
     // =========================================================================
     match /contatos/{docId} {
-      allow read: if isSuperAdmin() || isSameEmpresa(resource.data.get('empresaId', ''));
+      allow read: if isSuperAdmin() || (
+        isSameEmpresa(resource.data.get('empresaId', '')) &&
+        getRole() in ['admin', 'vendedor', 'leitor']
+      );
 
       allow create: if isSuperAdmin() || (
         isSameEmpresa(request.resource.data.get('empresaId', '')) &&
         getRole() in ['admin', 'vendedor']
       );
 
-      allow update, delete: if isSuperAdmin() || (
+      allow update: if isSuperAdmin() || (
+        isSameEmpresa(resource.data.get('empresaId', '')) &&
+        mantemMesmoEmpresaId() &&
+        getRole() in ['admin', 'vendedor']
+      );
+
+      allow delete: if isSuperAdmin() || (
         isSameEmpresa(resource.data.get('empresaId', '')) &&
         getRole() in ['admin', 'vendedor']
       );
@@ -187,8 +258,14 @@ service cloud.firestore {
         getRole() in ['admin', 'vendedor', 'leitor']
       );
 
-      allow create, update: if isSuperAdmin() || (
+      allow create: if isSuperAdmin() || (
         isSameEmpresa(request.resource.data.get('empresaId', '')) &&
+        getRole() in ['admin', 'vendedor']
+      );
+
+      allow update: if isSuperAdmin() || (
+        isSameEmpresa(resource.data.get('empresaId', '')) &&
+        mantemMesmoEmpresaId() &&
         getRole() in ['admin', 'vendedor']
       );
 
@@ -221,7 +298,7 @@ service cloud.firestore {
 
       allow update: if isSuperAdmin() || (
         isSameEmpresa(resource.data.get('empresaId', '')) &&
-        isSameEmpresa(request.resource.data.get('empresaId', '')) && (
+        mantemMesmoEmpresaId() && (
           getRole() == 'admin' ||
           (
             getRole() == 'vendedor' &&
@@ -251,11 +328,19 @@ service cloud.firestore {
         allow create: if isSuperAdmin() || (
           isSameEmpresa(request.resource.data.get('empresaId', '')) &&
           isSameEmpresa(get(/databases/$(database)/documents/negocios/$(docId)).data.get('empresaId', '')) &&
-          request.resource.data.autorId == request.auth.uid &&
+          request.resource.data.get('autorId', '') == request.auth.uid &&
           getRole() in ['admin', 'vendedor']
         );
 
-        allow update, delete: if isSuperAdmin() || (
+        allow update: if isSuperAdmin() || (
+          isSameEmpresa(resource.data.get('empresaId', '')) &&
+          mantemMesmoEmpresaId() && (
+            getRole() == 'admin' ||
+            (getRole() == 'vendedor' && resource.data.get('autorId', '') == request.auth.uid)
+          )
+        );
+
+        allow delete: if isSuperAdmin() || (
           isSameEmpresa(resource.data.get('empresaId', '')) && (
             getRole() == 'admin' ||
             (getRole() == 'vendedor' && resource.data.get('autorId', '') == request.auth.uid)
@@ -274,26 +359,26 @@ service cloud.firestore {
     match /tarefas/{docId} {
       allow create: if isSuperAdmin() || (
         isSameEmpresa(request.resource.data.get('empresaId', '')) &&
-        request.resource.data.usuarioId == request.auth.uid &&
+        request.resource.data.get('usuarioId', '') == request.auth.uid &&
         getRole() in ['admin', 'vendedor']
       );
 
       allow read: if isSuperAdmin() || (
         isSameEmpresa(resource.data.get('empresaId', '')) &&
-        resource.data.usuarioId == request.auth.uid
+        resource.data.get('usuarioId', '') == request.auth.uid
       );
 
       allow update: if isSuperAdmin() || (
         isSameEmpresa(resource.data.get('empresaId', '')) &&
-        isSameEmpresa(request.resource.data.get('empresaId', '')) &&
-        resource.data.usuarioId == request.auth.uid &&
-        request.resource.data.usuarioId == request.auth.uid &&
+        mantemMesmoEmpresaId() &&
+        resource.data.get('usuarioId', '') == request.auth.uid &&
+        request.resource.data.get('usuarioId', '') == request.auth.uid &&
         getRole() in ['admin', 'vendedor']
       );
 
       allow delete: if isSuperAdmin() || (
         isSameEmpresa(resource.data.get('empresaId', '')) &&
-        resource.data.usuarioId == request.auth.uid &&
+        resource.data.get('usuarioId', '') == request.auth.uid &&
         getRole() in ['admin', 'vendedor']
       );
     }
@@ -305,10 +390,19 @@ service cloud.firestore {
     // [INICIO] MÓDULO: PRODUTOS
     // =========================================================================
     match /produtos/{docId} {
-      allow read: if isSuperAdmin() || isSameEmpresa(resource.data.get('empresaId', ''));
+      allow read: if isSuperAdmin() || (
+        isSameEmpresa(resource.data.get('empresaId', '')) &&
+        getRole() in ['admin', 'vendedor', 'leitor']
+      );
 
-      allow create, update: if isSuperAdmin() || (
+      allow create: if isSuperAdmin() || (
         isSameEmpresa(request.resource.data.get('empresaId', '')) &&
+        getRole() in ['admin', 'vendedor']
+      );
+
+      allow update: if isSuperAdmin() || (
+        isSameEmpresa(resource.data.get('empresaId', '')) &&
+        mantemMesmoEmpresaId() &&
         getRole() in ['admin', 'vendedor']
       );
 
@@ -327,25 +421,25 @@ service cloud.firestore {
     match /chamados/{docId} {
       allow create: if isSuperAdmin() || (
         isSameEmpresa(request.resource.data.get('empresaId', '')) &&
-        request.resource.data.usuarioId == request.auth.uid &&
-        request.resource.data.status == 'aberto' &&
+        request.resource.data.get('usuarioId', '') == request.auth.uid &&
+        request.resource.data.get('status', '') == 'aberto' &&
         getRole() in ['admin', 'vendedor', 'leitor']
       );
 
       allow read: if isSuperAdmin() || (
         isSameEmpresa(resource.data.get('empresaId', '')) && (
           getRole() == 'admin' ||
-          resource.data.usuarioId == request.auth.uid
+          resource.data.get('usuarioId', '') == request.auth.uid
         )
       );
 
       allow update: if isSuperAdmin() || (
         isSameEmpresa(resource.data.get('empresaId', '')) &&
-        isSameEmpresa(request.resource.data.get('empresaId', '')) && (
+        mantemMesmoEmpresaId() && (
           getRole() == 'admin' ||
           (
-            resource.data.usuarioId == request.auth.uid &&
-            request.resource.data.usuarioId == request.auth.uid &&
+            resource.data.get('usuarioId', '') == request.auth.uid &&
+            request.resource.data.get('usuarioId', '') == request.auth.uid &&
             !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'respostaSuporte', 'empresaId', 'usuarioId'])
           )
         )
@@ -375,6 +469,10 @@ service cloud.firestore {
 
       allow create: if isSuperAdmin() || (
         isSameEmpresa(request.resource.data.get('empresaId', '')) &&
+        request.resource.data.get('modulo', '') is string &&
+        request.resource.data.get('modulo', '').size() > 0 &&
+        request.resource.data.get('acao', '') is string &&
+        request.resource.data.get('acao', '').size() > 0 &&
         getRole() in ['admin', 'vendedor', 'leitor']
       );
 

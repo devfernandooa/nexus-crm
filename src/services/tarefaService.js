@@ -1,8 +1,9 @@
 /**
- * @fileoverview Serviço de gerenciamento de Tarefas e Lembretes do Nexus Hub.
+ * @fileoverview Serviço de gerenciamento de Tarefas e Lembretes do Nexus CRM.
  *
  * Responsabilidades:
- * - Criar, atualizar, excluir e escutar em tempo real as tarefas do usuário na coleção `tarefas`.
+ * - Criar, atualizar, excluir e escutar em tempo real as tarefas do usuário na coleção `tarefas`
+ *   com isolamento por `empresaId` e `usuarioId`.
  * - Calcular alertas e lembretes com base em data, hora de vencimento e antecedência configurada.
  * - Registrar eventos imutáveis na trilha de auditoria (`modulo: 'tarefas'`) com snapshots `antes` / `depois`.
  *
@@ -23,6 +24,11 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { registrarAuditoria } from '@/services/auditoriaService';
+import {
+  exigirContextoTenant,
+  resolverEmpresaId,
+  verificarPertencimentoTenant,
+} from '@/services/serviceContext';
 
 const COLECAO_TAREFAS = 'tarefas';
 
@@ -61,20 +67,34 @@ function obterTimestampVencimento(tarefa) {
  */
 export async function adicionarTarefa(dados, empresaId, usuarioId, usuario = null) {
   try {
-    if (!empresaId || !usuarioId) {
+    const tenantId = usuario
+      ? exigirContextoTenant(empresaId, usuario)
+      : resolverEmpresaId(empresaId);
+    const donoId = String(usuarioId || usuario?.uid || '').trim();
+
+    if (!tenantId || !donoId) {
       return { sucesso: false, erro: 'Usuário ou empresa não identificados.' };
     }
 
-    const statusInicial = dados?.status || (dados?.concluida ? 'concluida' : 'pendente');
-    const concluidaInicial = statusInicial === 'concluida' || Boolean(dados?.concluida);
+    const {
+      empresaId: _ignorarEmpresaId,
+      usuarioId: _ignorarUsuarioId,
+      id: _ignorarId,
+      ...camposTarefa
+    } = dados || {};
+
+    const statusInicial =
+      camposTarefa?.status || (camposTarefa?.concluida ? 'concluida' : 'pendente');
+    const concluidaInicial =
+      statusInicial === 'concluida' || Boolean(camposTarefa?.concluida);
 
     const payloadBase = {
-      ...dados,
+      ...camposTarefa,
       status: statusInicial,
       concluida: concluidaInicial,
-      empresaId,
-      usuarioId,
-      criadoPor: usuarioId,
+      empresaId: tenantId,
+      usuarioId: donoId,
+      criadoPor: donoId,
     };
 
     const ref = collection(db, COLECAO_TAREFAS);
@@ -84,11 +104,11 @@ export async function adicionarTarefa(dados, empresaId, usuarioId, usuario = nul
       atualizadoEm: serverTimestamp(),
     });
 
-    const tituloTarefa = String(dados?.titulo || 'Tarefa').trim();
-    const autorAuditoria = usuario || { uid: usuarioId, empresaId };
+    const tituloTarefa = String(camposTarefa?.titulo || 'Tarefa').trim();
+    const autorAuditoria = usuario || { uid: donoId, empresaId: tenantId };
 
     await registrarAuditoria({
-      empresaId,
+      empresaId: tenantId,
       modulo: 'tarefas',
       acao: 'criar',
       entidadeId: docRef.id,
@@ -132,27 +152,44 @@ export async function atualizarTarefa(id, dados, usuario = null, snapshotAnterio
       }
     }
 
+    const tenantId = resolverEmpresaId(antes?.empresaId || dados?.empresaId, usuario);
+    if (usuario && tenantId) {
+      exigirContextoTenant(tenantId, usuario);
+      if (antes) verificarPertencimentoTenant(antes, tenantId);
+    }
+
+    const {
+      empresaId: _ignorarEmpresaId,
+      usuarioId: _ignorarUsuarioId,
+      id: _ignorarId,
+      dataCriacao: _ignorarCriacao,
+      ...camposEditaveis
+    } = dados || {};
+
     await updateDoc(ref, {
-      ...dados,
+      ...camposEditaveis,
       atualizadoEm: serverTimestamp(),
     });
 
-    const empresaId = antes?.empresaId || dados?.empresaId || usuario?.empresaId;
-    const tituloTarefa = String(dados?.titulo || antes?.titulo || 'Tarefa').trim();
-    const depois = { ...(antes || {}), ...dados, id };
+    const tituloTarefa = String(camposEditaveis?.titulo || antes?.titulo || 'Tarefa').trim();
+    const depois = { ...(antes || {}), ...camposEditaveis, id };
 
-    if (empresaId) {
+    if (tenantId) {
       let resumo = `Atualizou a tarefa "${tituloTarefa}".`;
-      if (antes && dados?.concluida !== undefined && Boolean(antes.concluida) !== Boolean(dados.concluida)) {
-        resumo = dados.concluida
+      if (
+        antes &&
+        camposEditaveis?.concluida !== undefined &&
+        Boolean(antes.concluida) !== Boolean(camposEditaveis.concluida)
+      ) {
+        resumo = camposEditaveis.concluida
           ? `Concluiu a tarefa "${tituloTarefa}".`
           : `Reabriu a tarefa "${tituloTarefa}".`;
-      } else if (antes && dados?.status && antes.status !== dados.status) {
-        resumo = `Moveu a tarefa "${tituloTarefa}" para "${dados.status}".`;
+      } else if (antes && camposEditaveis?.status && antes.status !== camposEditaveis.status) {
+        resumo = `Moveu a tarefa "${tituloTarefa}" para "${camposEditaveis.status}".`;
       }
 
       await registrarAuditoria({
-        empresaId,
+        empresaId: tenantId,
         modulo: 'tarefas',
         acao: 'atualizar',
         entidadeId: id,
@@ -196,14 +233,19 @@ export async function deletarTarefa(id, usuario = null, snapshotAnterior = null)
       }
     }
 
+    const tenantId = resolverEmpresaId(antes?.empresaId, usuario);
+    if (usuario && tenantId) {
+      exigirContextoTenant(tenantId, usuario);
+      if (antes) verificarPertencimentoTenant(antes, tenantId);
+    }
+
     await deleteDoc(ref);
 
-    const empresaId = antes?.empresaId || usuario?.empresaId;
     const tituloTarefa = String(antes?.titulo || id).trim();
 
-    if (empresaId) {
+    if (tenantId) {
       await registrarAuditoria({
-        empresaId,
+        empresaId: tenantId,
         modulo: 'tarefas',
         acao: 'excluir',
         entidadeId: id,
@@ -232,13 +274,15 @@ export async function deletarTarefa(id, usuario = null, snapshotAnterior = null)
  * @returns {() => void} Função para encerrar a assinatura em tempo real.
  */
 export function escutarTarefas(empresaId, usuarioId, callback) {
-  if (!empresaId || !usuarioId) return () => {};
+  const tenantId = resolverEmpresaId(empresaId);
+  const donoId = String(usuarioId || '').trim();
+  if (!tenantId || !donoId || typeof callback !== 'function') return () => {};
 
   const ref = collection(db, COLECAO_TAREFAS);
   const q = query(
     ref,
-    where('empresaId', '==', empresaId),
-    where('usuarioId', '==', usuarioId)
+    where('empresaId', '==', tenantId),
+    where('usuarioId', '==', donoId)
   );
 
   const unsubscribe = onSnapshot(q, (snapshot) => {

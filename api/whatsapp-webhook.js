@@ -1,76 +1,80 @@
 /**
- * @fileoverview Webhook do WhatsApp Business Cloud API para o Nexus Hub.
+ * @fileoverview Webhook da WhatsApp Business Cloud API para o Nexus CRM.
  *
- * Prioriza o reaproveitamento de clientes já cadastrados (por telefone normalizado,
- * e-mail ou nome/empresa) para evitar duplicação e criação indevida de "Novo Lead",
- * sinalizando "Novo Pedido" e gerando alerta em `solicitacoes_compra`.
+ * Responsabilidades:
+ * - Validar verificação de webhook (`GET`) via `WHATSAPP_VERIFY_TOKEN`.
+ * - Validar assinatura HMAC-SHA256 (`x-hub-signature-256`) via `_webhookGuard.js`.
+ * - Resolver o tenant (`empresaId`) sem fallback silencioso em produção e aplicar
+ *   idempotência transacional por evento em `webhook_eventos`.
+ * - Extrair dados com IA (Groq / Gemini com fallback), identificar recompra de clientes
+ *   existentes ou criar/atualizar leads e negócios isolados por `empresaId`, e enviar
+ *   resposta automática via Graph API.
  *
  * @module api/whatsapp-webhook
  */
 
-import { initializeApp, cert, getApps } from 'firebase-admin/app';
-import { getFirestore, Timestamp, FieldValue } from 'firebase-admin/firestore';
+import { Timestamp, FieldValue } from 'firebase-admin/firestore';
+import { getAdminDb } from './_auth.js';
+import {
+  validarAssinaturaMeta,
+  verificarERegistrarIdempotencia,
+} from './_webhookGuard.js';
 
-/**
- * Constrói a credencial do Firebase Admin a partir das variáveis de ambiente.
- *
- * @returns {import('firebase-admin/app').ServiceAccount}
- * @throws {Error} Quando nenhuma credencial válida está configurada.
- */
-function obterCredencialFirebase() {
-  if (
-    process.env.FIREBASE_PROJECT_ID &&
-    process.env.FIREBASE_CLIENT_EMAIL &&
-    process.env.FIREBASE_PRIVATE_KEY
-  ) {
-    return {
-      projectId: process.env.FIREBASE_PROJECT_ID,
-      clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
-      privateKey: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, '\n'),
-    };
-  }
-
-  if (process.env.FIREBASE_SERVICE_ACCOUNT_KEY) {
-    const parsed = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
-    if (parsed.private_key && typeof parsed.private_key === 'string') {
-      parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
-    }
-    return parsed;
-  }
-
-  throw new Error(
-    'Credenciais do Firebase ausentes: configure FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL e FIREBASE_PRIVATE_KEY na Vercel.'
-  );
-}
-
-if (!getApps().length) {
-  initializeApp({
-    credential: cert(obterCredencialFirebase()),
-  });
-}
-
-const db = getFirestore();
+const db = getAdminDb();
 
 const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN;
 const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
+const WHATSAPP_APP_SECRET = process.env.WHATSAPP_APP_SECRET;
 const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
 const GROQ_API_KEY = process.env.GROQ_API_KEY;
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
-const DEFAULT_EMPRESA_ID =
-  process.env.DEFAULT_EMPRESA_ID || 'agrotec-produtos-servicos-agropecuarios';
 const TIMEOUT_IA_MS = 6000;
 
 /**
- * Converte valores numéricos ou monetários em PT-BR para número finito com fallback.
+ * Resolve o ID da empresa (tenant) associada ao webhook do WhatsApp.
+ * Em produção, exige `WHATSAPP_EMPRESA_ID` explicitamente.
+ *
+ * @returns {string} ID da empresa ou string vazia quando não configurado.
+ */
+function resolverEmpresaWhatsApp() {
+  const configurada = String(process.env.WHATSAPP_EMPRESA_ID || '').trim();
+  if (configurada) return configurada;
+
+  if (process.env.NODE_ENV !== 'production') {
+    return String(process.env.DEFAULT_EMPRESA_ID || '').trim();
+  }
+
+  return '';
+}
+
+/**
+ * Valida a assinatura da requisição recebida da Meta.
+ * Fora de produção, permite execução local caso `WHATSAPP_APP_SECRET` não esteja definido.
+ *
+ * @param {Object} req - Requisição HTTP.
+ * @returns {boolean}
+ */
+function assinaturaMetaValida(req) {
+  if (!WHATSAPP_APP_SECRET) {
+    return process.env.NODE_ENV !== 'production';
+  }
+
+  return validarAssinaturaMeta(
+    req,
+    req.headers?.['x-hub-signature-256'],
+    WHATSAPP_APP_SECRET
+  );
+}
+
+/**
+ * Converte valores numéricos ou strings monetárias em número finito com fallback seguro.
  *
  * @param {unknown} valor
  * @param {number} [fallback=0]
  * @returns {number}
  */
 function toNumeroSeguro(valor, fallback = 0) {
-  if (typeof valor === 'number') {
-    return Number.isFinite(valor) ? valor : fallback;
-  }
+  if (typeof valor === 'number') return Number.isFinite(valor) ? valor : fallback;
   if (typeof valor === 'string') {
     const limpo = valor
       .replace(/[R$\s]/gi, '')
@@ -83,7 +87,7 @@ function toNumeroSeguro(valor, fallback = 0) {
 }
 
 /**
- * Normaliza texto para comparação sem acentos, caixa alta ou espaços duplicados.
+ * Normaliza texto para comparações insensíveis a caixa, acentos e múltiplos espaços.
  *
  * @param {unknown} valor
  * @returns {string}
@@ -98,7 +102,7 @@ function normalizarTexto(valor) {
 }
 
 /**
- * Extrai apenas dígitos de um valor.
+ * Extrai apenas dígitos de uma string.
  *
  * @param {unknown} valor
  * @returns {string}
@@ -108,7 +112,7 @@ function somenteDigitos(valor) {
 }
 
 /**
- * Normaliza telefone adicionando DDI `55` quando contém DDD + número local.
+ * Normaliza número de telefone adicionando DDI `55` quando contém 10 ou 11 dígitos.
  *
  * @param {string} tel
  * @returns {string}
@@ -123,7 +127,7 @@ function normalizarTelefone(tel) {
 }
 
 /**
- * Gera variações numéricas de telefone (com/sem `55` e com/sem 9.º dígito).
+ * Gera variações de telefone brasileiro (com/sem `55` e com/sem 9.º dígito).
  *
  * @param {string} tel
  * @returns {Set<string>}
@@ -160,7 +164,7 @@ function gerarVariacoesTelefone(tel) {
 }
 
 /**
- * Verifica se o documento de contato representa um cliente já cadastrado.
+ * Indica se o contato já possui perfil de cliente.
  *
  * @param {Object} [contato={}]
  * @returns {boolean}
@@ -172,7 +176,7 @@ function ehContatoCliente(contato = {}) {
 }
 
 /**
- * Normaliza um item de pedido/produto cruzando com o catálogo da empresa.
+ * Normaliza um item de pedido cruzando com o catálogo de produtos da empresa.
  *
  * @param {Object} item
  * @param {Array<Object>} [catalogo=[]]
@@ -215,7 +219,7 @@ function normalizarItemComCatalogo(item, catalogo = [], idx = 0, origem = 'whats
 }
 
 /**
- * Identifica se a mensagem é apenas saudação ou agradecimento curto.
+ * Identifica saudações ou agradecimentos simples que não representam pedido explícito.
  *
  * @param {string} [texto='']
  * @returns {boolean}
@@ -228,9 +232,8 @@ function ehSaudacaoOuAgradecimento(texto = '') {
 }
 
 /**
- * Busca os produtos/serviços cadastrados da empresa.
+ * Busca até 30 produtos cadastrados da empresa para apoiar a extração e precificação.
  *
- * @async
  * @param {string} empresaId
  * @returns {Promise<Array<Object>>}
  */
@@ -242,40 +245,24 @@ async function buscarProdutosEmpresa(empresaId) {
       .limit(30)
       .get();
 
-    return snap.docs.map((doc) => ({
-      id: doc.id,
-      nome: doc.data().nome || '',
-      preco: toNumeroSeguro(doc.data().preco, 0),
-      tipo: doc.data().tipo || 'Produto',
+    return snap.docs.map((docSnap) => ({
+      id: docSnap.id,
+      nome: docSnap.data().nome || '',
+      preco: toNumeroSeguro(docSnap.data().preco, 0),
+      tipo: docSnap.data().tipo || 'Produto',
     }));
   } catch (err) {
-    console.warn('⚠️ Não foi possível listar produtos:', err.message);
+    console.warn('Não foi possível listar produtos:', err.message);
     return [];
   }
 }
 
 /**
- * Localiza um cliente já existente na empresa e marca "Novo Pedido" + alerta
- * em `solicitacoes_compra`, sem criar um novo card de "Novo Lead".
+ * Verifica se o contato já é cliente dentro do tenant e registra sinalização de novo
+ * pedido e solicitação de compra quando aplicável.
  *
- * @async
  * @param {Object} params
- * @param {FirebaseFirestore.Firestore} params.db
- * @param {string} params.empresaId
- * @param {string} [params.telefone='']
- * @param {string} [params.email='']
- * @param {string} [params.nome='']
- * @param {string} [params.empresaCliente='']
- * @param {string} [params.descricaoPedido='']
- * @param {number} [params.quantidade=1]
- * @param {number} [params.valorEstimado=0]
- * @param {string|null} [params.negocioId=null]
- * @returns {Promise<{
- *   matchedCliente: boolean,
- *   contatoId: string|null,
- *   clienteNome: string,
- *   alertaGerado: boolean
- * }>}
+ * @returns {Promise<{matchedCliente: boolean, contatoId: string|null, clienteNome: string, alertaGerado: boolean}>}
  */
 export async function processarRecompraOuNovoPedidoCliente({
   db: firestoreDb = db,
@@ -290,12 +277,7 @@ export async function processarRecompraOuNovoPedidoCliente({
   negocioId = null,
 }) {
   if (!firestoreDb || !empresaId) {
-    return {
-      matchedCliente: false,
-      contatoId: null,
-      clienteNome: nome || '',
-      alertaGerado: false,
-    };
+    return { matchedCliente: false, contatoId: null, clienteNome: nome || '', alertaGerado: false };
   }
 
   const snap = await firestoreDb
@@ -303,23 +285,9 @@ export async function processarRecompraOuNovoPedidoCliente({
     .where('empresaId', '==', empresaId)
     .get();
 
-  if (snap.empty) {
-    return {
-      matchedCliente: false,
-      contatoId: null,
-      clienteNome: nome || '',
-      alertaGerado: false,
-    };
-  }
-
   const docsClientes = snap.docs.filter((d) => ehContatoCliente(d.data() || {}));
   if (docsClientes.length === 0) {
-    return {
-      matchedCliente: false,
-      contatoId: null,
-      clienteNome: nome || '',
-      alertaGerado: false,
-    };
+    return { matchedCliente: false, contatoId: null, clienteNome: nome || '', alertaGerado: false };
   }
 
   const variacoesBusca = gerarVariacoesTelefone(telefone);
@@ -328,7 +296,6 @@ export async function processarRecompraOuNovoPedidoCliente({
   const empresaBusca = normalizarTexto(empresaCliente);
   const nomesIgnorados = new Set(['', 'lead whatsapp', 'contato', 'cliente']);
 
-  // 1. Telefone normalizado entre clientes
   let clienteDoc =
     docsClientes.find((d) => {
       const variacoesDoc = gerarVariacoesTelefone(
@@ -340,41 +307,29 @@ export async function processarRecompraOuNovoPedidoCliente({
       return false;
     }) || null;
 
-  // 2. E-mail entre clientes
   if (!clienteDoc && emailBusca) {
     clienteDoc =
-      docsClientes.find(
-        (d) => normalizarTexto((d.data() || {}).email) === emailBusca
-      ) || null;
+      docsClientes.find((d) => normalizarTexto((d.data() || {}).email) === emailBusca) || null;
   }
 
-  // 3. Nome + empresa (ou nome) entre clientes
   if (!clienteDoc && nomeBusca && !nomesIgnorados.has(nomeBusca)) {
     clienteDoc =
       docsClientes.find((d) => {
         const data = d.data() || {};
-        const nomeDoc = normalizarTexto(data.nome);
+        if (normalizarTexto(data.nome) !== nomeBusca) return false;
         const empDoc = normalizarTexto(data.empresa);
-        if (nomeDoc !== nomeBusca) return false;
-        if (empresaBusca && empDoc) return empDoc === empresaBusca;
-        return true;
+        return empresaBusca && empDoc ? empDoc === empresaBusca : true;
       }) || null;
   }
 
   if (!clienteDoc) {
-    return {
-      matchedCliente: false,
-      contatoId: null,
-      clienteNome: nome || '',
-      alertaGerado: false,
-    };
+    return { matchedCliente: false, contatoId: null, clienteNome: nome || '', alertaGerado: false };
   }
 
   const dadosCliente = clienteDoc.data() || {};
   const clienteNome = dadosCliente.nome || nome || 'Cliente';
   const qtdSegura = Math.max(1, Number(quantidade) || 1);
-  const textoPedido =
-    String(descricaoPedido || '').trim() || 'Solicitou novo pedido via WhatsApp';
+  const textoPedido = String(descricaoPedido || '').trim() || 'Solicitou novo pedido via WhatsApp';
   const resumoPedido = `${qtdSegura}x ${textoPedido}`;
 
   await clienteDoc.ref.update({
@@ -411,9 +366,8 @@ export async function processarRecompraOuNovoPedidoCliente({
 }
 
 /**
- * Localiza qualquer contato já existente na empresa (cliente ou lead) para evitar duplicidade.
+ * Localiza um contato existente no tenant por telefone, e-mail ou nome.
  *
- * @async
  * @param {Object} params
  * @returns {Promise<Object|null>}
  */
@@ -424,11 +378,7 @@ async function localizarContatoExistente({
   nome = '',
   empresaCliente = '',
 }) {
-  const snap = await db
-    .collection('contatos')
-    .where('empresaId', '==', empresaId)
-    .get();
-
+  const snap = await db.collection('contatos').where('empresaId', '==', empresaId).get();
   if (snap.empty) return null;
 
   const variacoesBusca = gerarVariacoesTelefone(telefone);
@@ -459,12 +409,12 @@ async function localizarContatoExistente({
   if (nomeBusca && !nomesIgnorados.has(nomeBusca)) {
     for (const docSnap of snap.docs) {
       const data = docSnap.data() || {};
-      const nomeDoc = normalizarTexto(data.nome);
       const empDoc = normalizarTexto(data.empresa);
-      if (nomeDoc === nomeBusca) {
-        if (!empresaBusca || !empDoc || empDoc === empresaBusca) {
-          return { id: docSnap.id, ref: docSnap.ref, ...data };
-        }
+      if (
+        normalizarTexto(data.nome) === nomeBusca &&
+        (!empresaBusca || !empDoc || empDoc === empresaBusca)
+      ) {
+        return { id: docSnap.id, ref: docSnap.ref, ...data };
       }
     }
   }
@@ -473,9 +423,9 @@ async function localizarContatoExistente({
 }
 
 /**
- * Extrai intenção, produto, quantidade e dados do contato a partir da mensagem recebida.
+ * Extrai intenção, dados de contato e resposta curta usando Groq ou Gemini,
+ * com fallback local quando nenhuma chave ou provedor responde a tempo.
  *
- * @async
  * @param {Object} params
  * @returns {Promise<Object>}
  */
@@ -487,11 +437,7 @@ async function extrairDadosLead({
   contatoExistente,
   historico,
 }) {
-  const listaProdutos =
-    produtos.length > 0
-      ? produtos.map((p) => `- ${p.nome} (R$ ${p.preco})`).join('\n')
-      : 'Sementes de pastagem, fertilizantes NPK, nutrição animal, defensivos/adjuvantes, irrigação e assistência técnica';
-
+  const nomeConhecido = contatoExistente?.nome || nomePerfilWa || 'Lead WhatsApp';
   const resumoHistorico = Array.isArray(historico)
     ? historico
         .slice(-6)
@@ -499,37 +445,20 @@ async function extrairDadosLead({
         .join('\n')
     : '';
 
-  const nomeConhecido = contatoExistente?.nome || nomePerfilWa || 'Lead WhatsApp';
+  const listaProdutos =
+    produtos.length > 0
+      ? produtos.map((p) => `- ${p.nome} (R$ ${p.preco})`).join('\n')
+      : 'Catálogo de produtos e serviços da empresa';
 
-  const promptSistema = `Você é o assistente comercial da Agrotec (produtos e serviços agropecuários) no WhatsApp.
-Responda de forma humana, natural, cordial e objetiva — sem repetir saudações se a conversa já estiver em andamento.
-
-Contexto do cliente:
-- Já cadastrado no CRM: ${
-    contatoExistente
-      ? `SIM (Nome: ${contatoExistente.nome}, Tipo: ${contatoExistente.tipo || 'lead'}, Status: ${contatoExistente.status || 'Novo'})`
-      : 'NÃO'
-  }
-- Histórico recente:
+  const promptSistema = `Você é um assistente comercial no WhatsApp. Responda de forma objetiva e cordial em português.
+Contato cadastrado: ${contatoExistente ? `SIM (${contatoExistente.nome})` : 'NÃO'}
+Histórico:
 ${resumoHistorico || '(Primeira mensagem)'}
-
-Produtos cadastrados no CRM:
+Produtos:
 ${listaProdutos}
+Retorne APENAS JSON válido com: nome, telefone, interesse, quantidade, empresa, email, respostaCurta.`;
 
-Analise a mensagem atual e retorne ESTRITAMENTE em JSON válido:
-{
-  "nome": "Nome do cliente (mantenha '${nomeConhecido}' se já conhecido e não houver nome novo no texto)",
-  "telefone": "Apenas dígitos com DDI/DDD, padrão '${telefoneRemetente}'",
-  "interesse": "Produto, serviço ou pedido específico identificado. Se for apenas saudação ('oi', 'bom dia') ou agradecimento ('obrigado'), retorne '' (string vazia)",
-  "quantidade": 1,
-  "empresa": "Nome da fazenda/empresa se mencionado, ou ''",
-  "email": "E-mail se mencionado, ou ''",
-  "respostaCurta": "Resposta humanizada e direta para enviar ao cliente no WhatsApp"
-}
-
-Responda APENAS com o JSON, sem markdown ou texto extra.`;
-
-  const promptUsuario = `Remetente WhatsApp: ${nomePerfilWa} (${telefoneRemetente})\nMensagem atual: "${textoMensagem}"`;
+  const promptUsuario = `Remetente: ${nomePerfilWa} (${telefoneRemetente})\nMensagem: "${textoMensagem}"`;
 
   if (GROQ_API_KEY) {
     try {
@@ -550,14 +479,15 @@ Responda APENAS com o JSON, sem markdown ou texto extra.`;
           response_format: { type: 'json_object' },
         }),
       });
-
       if (resp.ok) {
         const data = await resp.json();
-        const raw = data.choices?.[0]?.message?.content || '{}';
-        return { ...JSON.parse(raw), provedorIA: 'groq' };
+        return {
+          ...JSON.parse(data.choices?.[0]?.message?.content || '{}'),
+          provedorIA: 'groq',
+        };
       }
     } catch (err) {
-      console.warn('⚠️ Falha/timeout na Groq, tentando Gemini:', err.message);
+      console.warn('Falha/timeout na Groq:', err.message);
     }
   }
 
@@ -575,20 +505,20 @@ Responda APENAS com o JSON, sem markdown ou texto extra.`;
           }),
         }
       );
-
       if (resp.ok) {
         const data = await resp.json();
-        const raw = data.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-        return { ...JSON.parse(raw), provedorIA: 'gemini' };
+        return {
+          ...JSON.parse(data.candidates?.[0]?.content?.parts?.[0]?.text || '{}'),
+          provedorIA: 'gemini',
+        };
       }
     } catch (err) {
-      console.warn('⚠️ Falha/timeout no Gemini, usando fallback local:', err.message);
+      console.warn('Falha/timeout no Gemini:', err.message);
     }
   }
 
   const apenasSaudacao = ehSaudacaoOuAgradecimento(textoMensagem);
   const primeiroNome = nomeConhecido.split(/\s+/)[0];
-
   return {
     nome: nomeConhecido,
     telefone: telefoneRemetente,
@@ -598,15 +528,14 @@ Responda APENAS com o JSON, sem markdown ou texto extra.`;
     email: '',
     provedorIA: 'fallback',
     respostaCurta: apenasSaudacao
-      ? `Oi, ${primeiroNome}! Tudo bem? Como posso te ajudar hoje na Agrotec?`
-      : `Perfeito, ${primeiroNome}! Já anotei sua solicitação sobre "${textoMensagem}" para a equipe comercial da Agrotec.`,
+      ? `Olá, ${primeiroNome}! Como posso ajudar hoje?`
+      : `Recebi sua mensagem sobre "${textoMensagem}" e encaminhei para o atendimento.`,
   };
 }
 
 /**
- * Processa contato/cliente e negócio sem criar lead duplicado quando o cliente já existe.
+ * Cria ou atualiza contato e negócio no Firestore dentro do `empresaId` resolvido.
  *
- * @async
  * @param {Object} params
  * @returns {Promise<Object>}
  */
@@ -620,8 +549,7 @@ async function gerarOuAtualizarLeadNoCRM({
 }) {
   const agora = Timestamp.now();
   const agoraIso = new Date().toISOString();
-  const telefoneFinal =
-    normalizarTelefone(dados.telefone) || normalizarTelefone(remetenteWa);
+  const telefoneFinal = normalizarTelefone(dados.telefone) || normalizarTelefone(remetenteWa);
   const interesseFinal = (dados.interesse || '').trim();
   const emailFinal = (dados.email || '').trim();
   const empresaCliente = (dados.empresa || '').trim();
@@ -639,7 +567,6 @@ async function gerarOuAtualizarLeadNoCRM({
 
   let negocioId = sessaoAtual?.ultimoNegocioId || null;
 
-  // 1. Verifica primeiro se é um cliente já existente para marcar NOVO PEDIDO e gerar alerta
   const recompraResult = await processarRecompraOuNovoPedidoCliente({
     db,
     empresaId,
@@ -655,9 +582,8 @@ async function gerarOuAtualizarLeadNoCRM({
 
   let contatoId = recompraResult.contatoId;
   let nomeFinal = recompraResult.clienteNome || (dados.nome || '').trim() || 'Lead WhatsApp';
-  let ehCliente = recompraResult.matchedCliente;
+  const ehCliente = recompraResult.matchedCliente;
 
-  // 2. Se não casou como cliente, busca qualquer contato existente (lead) para não duplicar
   if (!contatoId) {
     const encontrado = await localizarContatoExistente({
       empresaId,
@@ -669,7 +595,6 @@ async function gerarOuAtualizarLeadNoCRM({
 
     if (encontrado) {
       contatoId = encontrado.id;
-      ehCliente = ehContatoCliente(encontrado);
       if (
         encontrado.nome &&
         encontrado.nome !== 'Lead WhatsApp' &&
@@ -677,22 +602,10 @@ async function gerarOuAtualizarLeadNoCRM({
       ) {
         nomeFinal = encontrado.nome;
       }
-
       await encontrado.ref.update({
         nome: nomeFinal,
         ...(empresaCliente && { empresa: empresaCliente }),
         ...(emailFinal && !encontrado.email && { email: emailFinal }),
-        ...(ehCliente
-          ? {
-              tipo: 'cliente',
-              status: 'Cliente',
-              ...(temPedidoValido && {
-                novoPedidoCliente: true,
-                novoPedidoDescricao: `${quantidade}x ${interesseFinal}`,
-                novoPedidoEm: FieldValue.serverTimestamp(),
-              }),
-            }
-          : {}),
         atualizadoEm: FieldValue.serverTimestamp(),
       });
     } else {
@@ -718,148 +631,74 @@ async function gerarOuAtualizarLeadNoCRM({
     }
   }
 
-  // 3. Registra ou atualiza negócio quando houver pedido válido
   if (itemPedido) {
-    let negocioAbertoRef = null;
-    let negAntigoData = null;
-
-    if (negocioId) {
-      const negSnap = await db.collection('negocios').doc(negocioId).get();
-      if (negSnap.exists) {
-        const negData = negSnap.data();
-        const statusAtual = String(negData.status || negData.etapa || '').toLowerCase();
-        if (!statusAtual.includes('ganh') && !statusAtual.includes('perd')) {
-          negocioAbertoRef = negSnap.ref;
-          negAntigoData = negData;
-        }
-      }
-    }
-
-    if (negocioAbertoRef && negAntigoData) {
-      const pedidosAtuais = Array.isArray(negAntigoData.pedidos)
-        ? negAntigoData.pedidos.map((p, idx) =>
-            normalizarItemComCatalogo(p, catalogoProdutos, idx, 'whatsapp')
-          )
-        : [];
-      const pedidosAtualizados = [...pedidosAtuais, itemPedido];
-      const valorTotalAtualizado = pedidosAtualizados.reduce(
-        (acc, p) => acc + toNumeroSeguro(p.subtotal, 0),
-        0
-      );
-
-      await negocioAbertoRef.update({
-        titulo: `${itemPedido.nome} - ${nomeFinal}`,
-        contatoId,
-        contato: nomeFinal,
-        contatoNome: nomeFinal,
-        tipoNegocio: ehCliente ? 'recompra' : 'primeiro_negocio',
-        ehPrimeiroPedido: !ehCliente,
-        pedidos: pedidosAtualizados,
-        produtos: pedidosAtualizados,
-        valor: valorTotalAtualizado,
-        valorTotal: valorTotalAtualizado,
-        atualizadoEm: FieldValue.serverTimestamp(),
-      });
-    } else {
-      const valorInicial = toNumeroSeguro(itemPedido.subtotal, 0);
-      const novoNegocio = await db.collection('negocios').add({
-        empresaId,
-        titulo: `${itemPedido.nome} - ${nomeFinal}`,
-        contatoId,
-        contato: nomeFinal,
-        contatoNome: nomeFinal,
-        telefone: telefoneFinal,
-        status: 'prospeccao',
-        etapa: ehCliente ? 'Recompra' : 'Novo Lead',
-        tipoNegocio: ehCliente ? 'recompra' : 'primeiro_negocio',
-        ehPrimeiroPedido: !ehCliente,
-        valor: valorInicial,
-        valorTotal: valorInicial,
-        origem: 'whatsapp',
-        pedidos: [itemPedido],
-        produtos: [itemPedido],
-        observacoes: `Mensagem original: "${textoOriginal}"`,
-        descricao: `Mensagem original: "${textoOriginal}"`,
-        dataCriacao: agora,
-        atualizadoEm: FieldValue.serverTimestamp(),
-      });
-      negocioId = novoNegocio.id;
-
-      if (!ehCliente) {
-        await db.collection('solicitacoes_compra').add({
-          empresaId,
-          contatoId,
-          negocioId,
-          contatoNome: nomeFinal,
-          clienteNome: nomeFinal,
-          produto: `${itemPedido.quantidade}x ${itemPedido.nome}`,
-          telefone: telefoneFinal,
-          tipoSolicitacao: 'primeiro_negocio',
-          origem: 'whatsapp',
-          itens: [itemPedido],
-          valorEstimado: valorInicial,
-          lida: false,
-          criadoEm: FieldValue.serverTimestamp(),
-        });
-      }
-    }
+    const valorInicial = toNumeroSeguro(itemPedido.subtotal, 0);
+    const novoNegocio = await db.collection('negocios').add({
+      empresaId,
+      titulo: `${itemPedido.nome} - ${nomeFinal}`,
+      contatoId,
+      contato: nomeFinal,
+      contatoNome: nomeFinal,
+      telefone: telefoneFinal,
+      status: 'prospeccao',
+      etapa: ehCliente ? 'Recompra' : 'Novo Lead',
+      tipoNegocio: ehCliente ? 'recompra' : 'primeiro_negocio',
+      ehPrimeiroPedido: !ehCliente,
+      valor: valorInicial,
+      valorTotal: valorInicial,
+      origem: 'whatsapp',
+      pedidos: [itemPedido],
+      produtos: [itemPedido],
+      observacoes: `Mensagem original: "${textoOriginal}"`,
+      dataCriacao: agora,
+      atualizadoEm: FieldValue.serverTimestamp(),
+    });
+    negocioId = novoNegocio.id;
   }
 
-  return {
-    contatoId,
-    negocioId,
-    nomeFinal,
-    telefoneFinal,
-    interesseFinal,
-    ehCliente,
-    alertaGerado: recompraResult.alertaGerado,
-  };
+  return { contatoId, negocioId, nomeFinal, telefoneFinal, interesseFinal, ehCliente };
 }
 
 /**
- * Envia mensagem de texto pelo WhatsApp Business Cloud API.
+ * Envia mensagem de texto ao destinatário via WhatsApp Cloud API.
  *
- * @async
- * @param {string} para
- * @param {string} texto
+ * @param {string} para - Telefone de destino.
+ * @param {string} texto - Conteúdo da mensagem.
  * @returns {Promise<void>}
  */
 async function tentarResponderWhatsApp(para, texto) {
   if (!WHATSAPP_TOKEN || !PHONE_NUMBER_ID || !para || !texto) return;
-
   try {
-    const resp = await fetch(
-      `https://graph.facebook.com/v25.0/${PHONE_NUMBER_ID}/messages`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${WHATSAPP_TOKEN}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          messaging_product: 'whatsapp',
-          to: para,
-          type: 'text',
-          text: { body: texto },
-        }),
-      }
-    );
-
+    const resp = await fetch(`https://graph.facebook.com/v25.0/${PHONE_NUMBER_ID}/messages`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${WHATSAPP_TOKEN}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        to: para,
+        type: 'text',
+        text: { body: texto },
+      }),
+    });
     if (!resp.ok) {
-      console.error(`❌ Falha ao enviar mensagem WhatsApp (HTTP ${resp.status}):`, await resp.text());
+      console.error(
+        `Falha ao enviar mensagem WhatsApp (HTTP ${resp.status}):`,
+        await resp.text()
+      );
     }
   } catch (err) {
-    console.error('❌ Exceção ao tentar responder WhatsApp:', err.message);
+    console.error('Exceção ao tentar responder WhatsApp:', err.message);
   }
 }
 
 /**
- * Handler HTTP principal da rota `/api/whatsapp-webhook`.
+ * Handler HTTP serverless do webhook do WhatsApp.
  *
- * @async
- * @param {import('next').NextApiRequest} req
- * @param {import('next').NextApiResponse} res
- * @returns {Promise<void>}
+ * @param {Object} req
+ * @param {Object} res
+ * @returns {Promise<Object>}
  */
 export default async function handler(req, res) {
   if (req.method === 'GET') {
@@ -867,7 +706,7 @@ export default async function handler(req, res) {
     const token = req.query['hub.verify_token'];
     const challenge = req.query['hub.challenge'];
 
-    if (mode === 'subscribe' && token === VERIFY_TOKEN) {
+    if (mode === 'subscribe' && VERIFY_TOKEN && token === VERIFY_TOKEN) {
       return res.status(200).send(challenge);
     }
     return res.status(403).send('Forbidden');
@@ -875,6 +714,15 @@ export default async function handler(req, res) {
 
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method Not Allowed' });
+  }
+
+  if (!assinaturaMetaValida(req)) {
+    return res.status(401).json({ error: 'Invalid webhook signature' });
+  }
+
+  const empresaId = resolverEmpresaWhatsApp();
+  if (!empresaId) {
+    return res.status(503).json({ error: 'Tenant do webhook WhatsApp não configurado.' });
   }
 
   try {
@@ -885,7 +733,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ status: 'ignored_event' });
     }
 
-    const messageId = message.id || '';
+    const messageId = String(message.id || '');
     const remetenteWa = message.from;
     const telefoneNorm = normalizarTelefone(remetenteWa);
     const nomePerfilWa = value?.contacts?.[0]?.profile?.name || '';
@@ -899,15 +747,20 @@ export default async function handler(req, res) {
       return res.status(200).json({ status: 'empty_message' });
     }
 
-    const sessaoRef = db.collection('whatsapp_sessoes').doc(telefoneNorm);
-    const sessaoSnap = await sessaoRef.get();
-    const sessaoAtual = sessaoSnap.exists ? sessaoSnap.data() : {};
-
-    if (messageId && sessaoAtual.ultimoMessageId === messageId) {
+    const eventoId = messageId || `${telefoneNorm}_${msgTimestamp(message)}`;
+    const jaDuplicado = await verificarERegistrarIdempotencia(
+      'whatsapp',
+      eventoId,
+      empresaId
+    );
+    if (jaDuplicado) {
       return res.status(200).json({ status: 'duplicated_message' });
     }
 
-    const empresaId = DEFAULT_EMPRESA_ID;
+    const sessaoRef = db.collection('whatsapp_sessoes').doc(`${empresaId}_${telefoneNorm}`);
+    const sessaoSnap = await sessaoRef.get();
+    const sessaoAtual = sessaoSnap.exists ? sessaoSnap.data() : {};
+
     const contatoExistente = await localizarContatoExistente({
       empresaId,
       telefone: telefoneNorm,
@@ -915,9 +768,7 @@ export default async function handler(req, res) {
     });
 
     const produtos = await buscarProdutosEmpresa(empresaId);
-    const historicoAtual = Array.isArray(sessaoAtual.historico)
-      ? sessaoAtual.historico
-      : [];
+    const historicoAtual = Array.isArray(sessaoAtual.historico) ? sessaoAtual.historico : [];
 
     const dadosExtraidos = await extrairDadosLead({
       textoMensagem,
@@ -964,12 +815,15 @@ export default async function handler(req, res) {
 
     await tentarResponderWhatsApp(remetenteWa, respostaFinal);
 
-    return res.status(200).json({
-      status: 'processado',
-      lead: resultadoLead,
-    });
+    return res.status(200).json({ status: 'processado', lead: resultadoLead });
   } catch (error) {
-    console.error('❌ Erro ao processar webhook WhatsApp:', error);
-    return res.status(200).json({ status: 'erro_tratado', error: error.message });
+    console.error('Erro ao processar webhook WhatsApp:', error);
+    return res
+      .status(500)
+      .json({ status: 'erro', error: 'Erro interno ao processar webhook.' });
   }
+}
+
+function msgTimestamp(message) {
+  return String(message?.timestamp || Date.now());
 }
