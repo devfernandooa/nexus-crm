@@ -1,3 +1,14 @@
+/**
+ * @fileoverview Página de Configurações do Nexus Hub.
+ *
+ * Responsabilidades:
+ * - Gerenciar dados da conta do usuário e resumo empresarial.
+ * - Conduzir o cadastro e edição progressiva da empresa em 4 etapas (dados, contato/endereço, redes e pagamento simulado).
+ * - Permitir alteração de senha e preferências visuais/experimentais da empresa (tema e gadget de cotação do boi gordo).
+ *
+ * @module pages/Configuracoes
+ */
+
 import { useState, useEffect } from 'react';
 import { useSearchParams, useLocation } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
@@ -32,6 +43,10 @@ import {
 } from 'lucide-react';
 import { updatePassword } from 'firebase/auth';
 import { auth } from '@/firebase-config';
+import {
+  UFS_COTACAO_BOI,
+  salvarConfiguracaoCotacaoBoi,
+} from '@/services/cotacaoBoiService';
 
 const ETAPAS_EMPRESA = [
   { id: 1, titulo: 'Dados da Empresa', curto: 'Empresa', icon: Building },
@@ -40,11 +55,18 @@ const ETAPAS_EMPRESA = [
   { id: 4, titulo: 'Pagamento', curto: 'Pagamento', icon: CreditCard },
 ];
 
+/**
+ * Componente principal de Configurações da conta, empresa e preferências.
+ *
+ * @returns {JSX.Element}
+ */
 export default function Configuracoes() {
   const { user, dadosUsuario, dadosEmpresa, cadastroEmpresaCompleto } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const [searchParams] = useSearchParams();
   const location = useLocation();
+
+  const isAdminEmpresa = String(dadosUsuario?.role || '').toLowerCase() === 'admin';
 
   const [abaAtiva, setAbaAtiva] = useState('conta');
   const [etapaEmpresa, setEtapaEmpresa] = useState(1);
@@ -91,6 +113,11 @@ export default function Configuracoes() {
   const [novaSenha, setNovaSenha] = useState('');
   const [confirmarSenha, setConfirmarSenha] = useState('');
   const [salvandoSenha, setSalvandoSenha] = useState(false);
+
+  // Estados de Preferências / Experimento da Empresa (Cotação do Boi)
+  const [gadgetBoiAtivo, setGadgetBoiAtivo] = useState(false);
+  const [gadgetBoiUf, setGadgetBoiUf] = useState('BA');
+  const [salvandoGadgetBoi, setSalvandoGadgetBoi] = useState(false);
 
   useEffect(() => {
     const abaQuery = searchParams.get('aba') || location.state?.aba;
@@ -147,9 +174,19 @@ export default function Configuracoes() {
       if (dadosEmpresa.pagamentoSimulado?.finalCartao) {
         setFinalCartao(dadosEmpresa.pagamentoSimulado.finalCartao);
       }
+
+      const configBoi = dadosEmpresa.gadgetsConfig?.cotacaoBoi;
+      setGadgetBoiAtivo(Boolean(configBoi?.ativo));
+      setGadgetBoiUf(String(configBoi?.uf || dadosEmpresa.estado || 'BA').toUpperCase());
     }
   }, [user, dadosUsuario, dadosEmpresa]);
 
+  /**
+   * Valida os campos obrigatórios de uma etapa do cadastro progressivo da empresa.
+   *
+   * @param {number} etapa - Número da etapa (1 a 4).
+   * @returns {boolean} `true` se válida, `false` caso contrário.
+   */
   function validarEtapaAtual(etapa) {
     if (etapa === 1) {
       if (!razaoSocial.trim()) {
@@ -222,15 +259,31 @@ export default function Configuracoes() {
     return true;
   }
 
+  /**
+   * Avança para a próxima etapa após validar a etapa atual.
+   *
+   * @returns {void}
+   */
   function handleAvancarEtapa() {
     if (!validarEtapaAtual(etapaEmpresa)) return;
     setEtapaEmpresa((prev) => Math.min(ETAPAS_EMPRESA.length, prev + 1));
   }
 
+  /**
+   * Retorna para a etapa anterior do cadastro da empresa.
+   *
+   * @returns {void}
+   */
   function handleVoltarEtapa() {
     setEtapaEmpresa((prev) => Math.max(1, prev - 1));
   }
 
+  /**
+   * Permite navegar diretamente entre etapas já concluídas, já salvas ou imediatamente seguinte válida.
+   *
+   * @param {number} idDestino - ID da etapa de destino.
+   * @returns {void}
+   */
   function handleSelecionarEtapaDireta(idDestino) {
     if (idDestino <= etapaEmpresa || cadastroEmpresaCompleto) {
       setEtapaEmpresa(idDestino);
@@ -241,6 +294,13 @@ export default function Configuracoes() {
     }
   }
 
+  /**
+   * Salva alterações do perfil do usuário (e do responsável da empresa quando for admin).
+   *
+   * @async
+   * @param {import('react').FormEvent} e
+   * @returns {Promise<void>}
+   */
   async function handleSalvarPerfil(e) {
     e.preventDefault();
     if (!user?.uid) return;
@@ -264,6 +324,13 @@ export default function Configuracoes() {
     setSalvandoPerfil(false);
   }
 
+  /**
+   * Avança entre etapas ou persiste os dados completos da empresa no Firestore.
+   *
+   * @async
+   * @param {import('react').FormEvent} e
+   * @returns {Promise<void>}
+   */
   async function handleSalvarEmpresa(e) {
     e.preventDefault();
     if (!dadosUsuario?.empresaId) return;
@@ -358,6 +425,13 @@ export default function Configuracoes() {
     setSalvandoEmpresa(false);
   }
 
+  /**
+   * Atualiza a senha do usuário autenticado no Firebase Auth.
+   *
+   * @async
+   * @param {import('react').FormEvent} e
+   * @returns {Promise<void>}
+   */
   async function handleSalvarSenha(e) {
     e.preventDefault();
     if (novaSenha !== confirmarSenha) {
@@ -382,9 +456,40 @@ export default function Configuracoes() {
     }
   }
 
+  /**
+   * Alterna o tema da interface caso difira do tema selecionado.
+   *
+   * @param {'light'|'dark'} temaDesejado
+   * @returns {void}
+   */
   function handleSelecionarTema(temaDesejado) {
     if (theme !== temaDesejado) {
       toggleTheme();
+    }
+  }
+
+  /**
+   * Salva na empresa a preferência experimental do gadget de cotação do boi gordo.
+   *
+   * @async
+   * @param {import('react').FormEvent} e
+   * @returns {Promise<void>}
+   */
+  async function handleSalvarGadgetBoi(e) {
+    e.preventDefault();
+    if (!isAdminEmpresa || !dadosUsuario?.empresaId) return;
+
+    setSalvandoGadgetBoi(true);
+    const res = await salvarConfiguracaoCotacaoBoi(dadosUsuario.empresaId, {
+      ativo: gadgetBoiAtivo,
+      uf: gadgetBoiUf,
+    });
+    setSalvandoGadgetBoi(false);
+
+    if (res.sucesso) {
+      toast.success('Preferência do gadget salva para a empresa!');
+    } else {
+      toast.error(res.erro || 'Erro ao salvar preferência do gadget.');
     }
   }
 
@@ -398,10 +503,10 @@ export default function Configuracoes() {
     'block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1';
 
   const btnPrimaryClass =
-    'bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-60 shadow-2xs';
+    'bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-60 shadow-2xs cursor-pointer';
 
   const btnSecondaryClass =
-    'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors';
+    'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer';
 
   const abas = [
     { id: 'conta', label: 'Conta', icon: <User size={15} /> },
@@ -457,7 +562,7 @@ export default function Configuracoes() {
               key={aba.id}
               type="button"
               onClick={() => setAbaAtiva(aba.id)}
-              className={`flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all ${
+              className={`flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
                 ativa
                   ? 'bg-white dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 shadow-2xs border border-emerald-200/70 dark:border-emerald-500/25'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -522,7 +627,7 @@ export default function Configuracoes() {
                     <button
                       type="button"
                       onClick={() => setAbaAtiva('empresa')}
-                      className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-600 dark:text-emerald-400 dark:hover:text-emerald-300"
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-600 dark:text-emerald-400 dark:hover:text-emerald-300 cursor-pointer"
                     >
                       Gerenciar <ArrowUpRight size={13} />
                     </button>
@@ -579,7 +684,7 @@ export default function Configuracoes() {
                   onClick={() =>
                     toast('Para excluir a conta definitivamente, entre em contato com o suporte.')
                   }
-                  className="text-red-600 hover:text-red-500 dark:text-red-400 text-xs sm:text-sm font-medium flex items-center gap-1.5 transition-colors"
+                  className="text-red-600 hover:text-red-500 dark:text-red-400 text-xs sm:text-sm font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <Trash2 size={15} /> Excluir Conta
                 </button>
@@ -617,7 +722,7 @@ export default function Configuracoes() {
                     key={etapa.id}
                     type="button"
                     onClick={() => handleSelecionarEtapaDireta(etapa.id)}
-                    className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-left transition-all ${
+                    className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-left transition-all cursor-pointer ${
                       atual
                         ? 'border-emerald-500 bg-emerald-50/80 dark:bg-emerald-500/15 text-emerald-900 dark:text-emerald-200 shadow-2xs'
                         : concluida
@@ -934,7 +1039,7 @@ export default function Configuracoes() {
                         type="button"
                         aria-pressed={selecionada}
                         onClick={() => setFormaPagamento(opcao.id)}
-                        className={`text-left p-3.5 rounded-xl border-2 transition-all flex flex-col justify-between gap-1.5 ${
+                        className={`text-left p-3.5 rounded-xl border-2 transition-all flex flex-col justify-between gap-1.5 cursor-pointer ${
                           selecionada
                             ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-500/10 text-slate-900 dark:text-white'
                             : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-emerald-300'
@@ -998,7 +1103,7 @@ export default function Configuracoes() {
                     onClick={() =>
                       toast('A exclusão da empresa deve ser confirmada pelo administrador principal.')
                     }
-                    className="text-red-600 hover:text-red-500 dark:text-red-400 text-xs sm:text-sm font-medium flex items-center gap-1.5 transition-colors"
+                    className="text-red-600 hover:text-red-500 dark:text-red-400 text-xs sm:text-sm font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <Trash2 size={15} /> Excluir Empresa
                   </button>
@@ -1070,7 +1175,7 @@ export default function Configuracoes() {
 
         {/* ABA: Preferências */}
         {abaAtiva === 'preferencias' && (
-          <div className="space-y-4">
+          <div className="space-y-6">
             <div>
               <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-1">
                 Aparência
@@ -1082,7 +1187,7 @@ export default function Configuracoes() {
                 <button
                   type="button"
                   onClick={() => handleSelecionarTema('light')}
-                  className={`py-3.5 px-4 rounded-xl border-2 transition-all flex flex-col items-center gap-2 ${
+                  className={`py-3.5 px-4 rounded-xl border-2 transition-all flex flex-col items-center gap-2 cursor-pointer ${
                     theme === 'light'
                       ? 'border-emerald-500 bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                       : 'border-slate-200 dark:border-slate-700 hover:border-emerald-300 text-slate-600 dark:text-slate-400'
@@ -1102,7 +1207,7 @@ export default function Configuracoes() {
                 <button
                   type="button"
                   onClick={() => handleSelecionarTema('dark')}
-                  className={`py-3.5 px-4 rounded-xl border-2 transition-all flex flex-col items-center gap-2 ${
+                  className={`py-3.5 px-4 rounded-xl border-2 transition-all flex flex-col items-center gap-2 cursor-pointer ${
                     theme === 'dark'
                       ? 'border-emerald-500 bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                       : 'border-slate-200 dark:border-slate-700 hover:border-emerald-300 text-slate-600 dark:text-slate-400'
@@ -1120,6 +1225,72 @@ export default function Configuracoes() {
                 </button>
               </div>
             </div>
+
+            {/* Experimento da Empresa: Gadget Cotação do Boi Gordo */}
+            <form
+              onSubmit={handleSalvarGadgetBoi}
+              className="pt-5 border-t border-slate-100 dark:border-slate-800 max-w-xl space-y-3.5"
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Experimentos da Empresa: Cotação do Boi Gordo
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Exibe no Dashboard um cartão experimental com referência da arroba por UF.
+                  </p>
+                </div>
+                <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
+                  Experimental
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                <label className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60 inline-flex items-center gap-2 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={gadgetBoiAtivo}
+                    disabled={!isAdminEmpresa}
+                    onChange={(e) => setGadgetBoiAtivo(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <span>Exibir no Dashboard</span>
+                </label>
+
+                <div>
+                  <label className={labelClass}>Praça / UF de referência</label>
+                  <select
+                    value={gadgetBoiUf}
+                    disabled={!isAdminEmpresa}
+                    onChange={(e) => setGadgetBoiUf(e.target.value)}
+                    className={`${inputClass} h-9 py-1`}
+                  >
+                    {UFS_COTACAO_BOI.map((item) => (
+                      <option key={item.uf} value={item.uf}>
+                        {item.uf} — {item.nome}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {!isAdminEmpresa ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Apenas o administrador da empresa pode alterar esta preferência.
+                </p>
+              ) : (
+                <div className="pt-1">
+                  <button
+                    type="submit"
+                    disabled={salvandoGadgetBoi}
+                    className={btnPrimaryClass}
+                  >
+                    <Save size={15} />{' '}
+                    {salvandoGadgetBoi ? 'Salvando...' : 'Salvar Preferência do Gadget'}
+                  </button>
+                </div>
+              )}
+            </form>
           </div>
         )}
       </div>

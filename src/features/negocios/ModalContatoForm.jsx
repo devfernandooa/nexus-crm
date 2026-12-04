@@ -1,15 +1,42 @@
+/**
+ * @fileoverview Modal de criação e edição de Contatos (Leads e Clientes) do Nexus Hub.
+ *
+ * Responsabilidades:
+ * - Carregar vendedores ativos da empresa em tempo real para atribuição de responsável.
+ * - Suportar alternância entre Pessoa Física (CPF) e Pessoa Jurídica (CNPJ), máscaras de
+ *   documento/telefone/CEP, consulta automática ao ViaCEP e detecção de canal/etiqueta.
+ * - Exibir atalho de ícone para a trilha de auditoria filtrada do contato em edição
+ *   (quando acessado por administrador).
+ *
+ * @module features/negocios/ModalContatoForm
+ */
+
 import { useState, useEffect, useMemo, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { db } from '@/firebase-config';
 import { normalizarTelefoneSemDDI } from '@/services/contatoService';
+import { useAuth } from '@/hooks/useAuth';
 import Modal from '@/components/ui/Modal';
 import toast from 'react-hot-toast';
-import { Pencil, Plus, Tag, MapPin, Loader2 } from 'lucide-react';
+import { Pencil, Plus, Tag, MapPin, Loader2, ShieldCheck } from 'lucide-react';
 
+/**
+ * Remove caracteres não numéricos de uma string.
+ *
+ * @param {string} [valor=''] - Valor bruto com possível máscara.
+ * @returns {string} Sequência contendo apenas dígitos.
+ */
 function somenteDigitos(valor = '') {
   return String(valor || '').replace(/\D/g, '');
 }
 
+/**
+ * Formata uma sequência numérica no padrão CPF (`000.000.000-00`).
+ *
+ * @param {string} [valor=''] - CPF bruto ou formatado.
+ * @returns {string} CPF formatado.
+ */
 function formatarCpf(valor = '') {
   const d = somenteDigitos(valor).slice(0, 11);
   return d
@@ -18,6 +45,12 @@ function formatarCpf(valor = '') {
     .replace(/(\d{3})(\d{1,2})$/, '$1-$2');
 }
 
+/**
+ * Formata uma sequência numérica no padrão CNPJ (`00.000.000/0000-00`).
+ *
+ * @param {string} [valor=''] - CNPJ bruto ou formatado.
+ * @returns {string} CNPJ formatado.
+ */
 function formatarCnpj(valor = '') {
   const d = somenteDigitos(valor).slice(0, 14);
   return d
@@ -27,12 +60,24 @@ function formatarCnpj(valor = '') {
     .replace(/(\d{4})(\d{1,2})$/, '$1-$2');
 }
 
+/**
+ * Formata um CEP brasileiro (`00000-000`).
+ *
+ * @param {string} [valor=''] - CEP bruto ou formatado.
+ * @returns {string} CEP formatado.
+ */
 function formatarCep(valor = '') {
   const d = somenteDigitos(valor).slice(0, 8);
   if (d.length <= 5) return d;
   return `${d.slice(0, 5)}-${d.slice(5)}`;
 }
 
+/**
+ * Formata telefone brasileiro (10 ou 11 dígitos) removendo eventual DDI `55` durante a digitação.
+ *
+ * @param {string} telefone - Número bruto ou formatado.
+ * @returns {string} Telefone formatado para exibição/edição.
+ */
 function formatarTelefonePadrao(telefone) {
   let limpo = somenteDigitos(telefone);
   if ((limpo.length === 12 || limpo.length === 13) && limpo.startsWith('55')) {
@@ -56,6 +101,13 @@ function formatarTelefonePadrao(telefone) {
   return `(${limpo}`;
 }
 
+/**
+ * Detecta automaticamente a etiqueta de canal (`WhatsApp`, `Instagram`, `Telegram` ou `Outro`)
+ * a partir dos campos explícitos ou do contexto textual.
+ *
+ * @param {Object} [dados={}] - Dados do contato ou formulário.
+ * @returns {'WhatsApp'|'Instagram'|'Telegram'|'Outro'}
+ */
 function detectarEtiquetaMeioContato(dados = {}) {
   const meioExplicito = String(dados.meioContato || dados.canal || dados.origem || '')
     .trim()
@@ -89,6 +141,12 @@ function detectarEtiquetaMeioContato(dados = {}) {
   return 'Outro';
 }
 
+/**
+ * Monta uma string resumida legível de endereço a partir dos campos estruturados.
+ *
+ * @param {Object} [endereco={}] - Campos de endereço detalhado.
+ * @returns {string} Endereço resumido separado por ` • `.
+ */
 function montarEnderecoResumo({
   cep = '',
   logradouro = '',
@@ -124,6 +182,12 @@ function montarEnderecoResumo({
   return partes.join(' • ');
 }
 
+/**
+ * Retorna as classes Tailwind da badge correspondente ao canal de contato.
+ *
+ * @param {string} etiqueta - Nome do canal (`WhatsApp`, `Instagram`, `Telegram`, `Outro`).
+ * @returns {string}
+ */
 function classeEtiquetaCanal(etiqueta) {
   switch (etiqueta) {
     case 'WhatsApp':
@@ -137,6 +201,18 @@ function classeEtiquetaCanal(etiqueta) {
   }
 }
 
+/**
+ * Modal de formulário para criação ou edição de um contato (Lead ou Cliente).
+ *
+ * @param {Object} props
+ * @param {boolean} props.isOpen - Controla a visibilidade do modal.
+ * @param {() => void} props.onClose - Callback para fechar o modal.
+ * @param {(dados: Object, ehEdicao: boolean) => Promise<void>|void} props.onSalvar - Callback de persistência do contato.
+ * @param {Object|null} [props.contatoInicial=null] - Dados do contato em modo de edição.
+ * @param {string} props.empresaId - ID da empresa para consulta de vendedores.
+ * @param {string} [props.uidAtual=''] - UID padrão caso nenhum vendedor seja selecionado.
+ * @returns {JSX.Element}
+ */
 export default function ModalContatoForm({
   isOpen,
   onClose,
@@ -145,6 +221,15 @@ export default function ModalContatoForm({
   empresaId,
   uidAtual = '',
 }) {
+  const navigate = useNavigate();
+  const { dadosUsuario } = useAuth();
+
+  const ehAdmin = ['admin', 'administrador'].includes(
+    String(dadosUsuario?.role || dadosUsuario?.cargo || dadosUsuario?.perfil || '')
+      .trim()
+      .toLowerCase()
+  );
+
   const [vendedores, setVendedores] = useState([]);
   const [tipoPessoa, setTipoPessoa] = useState('PF');
   const [cpf, setCpf] = useState('');
@@ -177,6 +262,20 @@ export default function ModalContatoForm({
   const [observacoes, setObservacoes] = useState('');
   const [salvando, setSalvando] = useState(false);
 
+  /**
+   * Redireciona o administrador para a página de Auditoria filtrada pelo contato em edição.
+   *
+   * @returns {void}
+   */
+  function handleVerAuditoriaContato() {
+    if (!contatoInicial?.id) return;
+    if (onClose) onClose();
+    navigate(
+      `/app/auditoria?modulo=contatos&entidadeId=${encodeURIComponent(contatoInicial.id)}`
+    );
+  }
+
+  // Escuta membros ativos da empresa elegíveis para assumir/responsabilizar contatos
   useEffect(() => {
     if (!empresaId) return;
     const q = query(collection(db, 'usuarios'), where('empresaId', '==', empresaId));
@@ -201,6 +300,7 @@ export default function ModalContatoForm({
     return () => unsub();
   }, [empresaId]);
 
+  // Preenche ou reseta os campos do formulário sempre que o modal abre
   useEffect(() => {
     if (!isOpen) return;
 
@@ -294,6 +394,14 @@ export default function ModalContatoForm({
     [meioContato, observacoes]
   );
 
+  /**
+   * Consulta o serviço público ViaCEP para preencher logradouro, bairro, cidade e UF.
+   *
+   * @async
+   * @param {string} cepEntrada - CEP digitado pelo usuário.
+   * @param {boolean} [exibirAvisoErro=true] - Exibe toast caso o CEP seja inválido ou não encontrado.
+   * @returns {Promise<void>}
+   */
   async function consultarViaCep(cepEntrada, exibirAvisoErro = true) {
     const digitos = somenteDigitos(cepEntrada);
     if (digitos.length !== 8) {
@@ -343,6 +451,12 @@ export default function ModalContatoForm({
     }
   }
 
+  /**
+   * Atualiza o estado do CEP e dispara a consulta automática ao atingir 8 dígitos.
+   *
+   * @param {string} valor - Novo valor do campo CEP.
+   * @returns {void}
+   */
   function handleCepChange(valor) {
     const formatado = formatarCep(valor);
     setCep(formatado);
@@ -354,6 +468,13 @@ export default function ModalContatoForm({
     }
   }
 
+  /**
+   * Normaliza e envia o payload do contato para criação ou edição.
+   *
+   * @async
+   * @param {import('react').FormEvent<HTMLFormElement>} e - Evento de submissão do formulário.
+   * @returns {Promise<void>}
+   */
   async function handleSubmit(e) {
     e.preventDefault();
     setSalvando(true);
@@ -452,27 +573,44 @@ export default function ModalContatoForm({
             <h3 className="text-[11px] font-bold uppercase tracking-wider !text-slate-500 dark:!text-slate-400 m-0">
               Tipo de Pessoa e Documento
             </h3>
-            <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700">
-              <button
-                type="button"
-                onClick={() => setTipoPessoa('PF')}
-                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors ${tipoPessoa === 'PF'
-                  ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950'
-                  : 'text-slate-600 dark:text-slate-300'
+
+            <div className="flex items-center gap-2">
+              {ehAdmin && contatoInicial?.id && (
+                <button
+                  type="button"
+                  onClick={handleVerAuditoriaContato}
+                  title="Ver auditoria deste contato"
+                  aria-label="Ver auditoria deste contato"
+                  className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 hover:text-emerald-600 hover:border-emerald-200 hover:bg-emerald-50 dark:text-slate-400 dark:hover:text-emerald-300 dark:hover:border-emerald-500/30 dark:hover:bg-emerald-500/15 transition-colors"
+                >
+                  <ShieldCheck size={15} />
+                </button>
+              )}
+
+              <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setTipoPessoa('PF')}
+                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors ${
+                    tipoPessoa === 'PF'
+                      ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950'
+                      : 'text-slate-600 dark:text-slate-300'
                   }`}
-              >
-                Pessoa Física (CPF)
-              </button>
-              <button
-                type="button"
-                onClick={() => setTipoPessoa('PJ')}
-                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors ${tipoPessoa === 'PJ'
-                  ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950'
-                  : 'text-slate-600 dark:text-slate-300'
+                >
+                  Pessoa Física (CPF)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTipoPessoa('PJ')}
+                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors ${
+                    tipoPessoa === 'PJ'
+                      ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950'
+                      : 'text-slate-600 dark:text-slate-300'
                   }`}
-              >
-                Pessoa Jurídica (CNPJ)
-              </button>
+                >
+                  Pessoa Jurídica (CNPJ)
+                </button>
+              </div>
             </div>
           </div>
 
@@ -644,7 +782,9 @@ export default function ModalContatoForm({
           <div className="mt-2 flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
             <span>Etiqueta aplicada automaticamente:</span>
             <span
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${classeEtiquetaCanal(etiquetaAutomatica)}`}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${classeEtiquetaCanal(
+                etiquetaAutomatica
+              )}`}
             >
               <Tag size={10} />
               {etiquetaAutomatica}
