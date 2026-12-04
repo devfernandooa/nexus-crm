@@ -12,7 +12,7 @@ export function useInactivityLogout(
 
     const onLogoutRef = useRef(onLogout);
     const onWarningRef = useRef(onWarning);
-    const lastActivityRef = useRef(Date.now());
+    const lastActivityRef = useRef(null);
     const lastResetCallRef = useRef(0);
     const expiredRef = useRef(false);
 

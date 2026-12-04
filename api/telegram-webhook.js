@@ -477,7 +477,7 @@ function fallbackRoteiroHumanizado({ mensagem, contatoExistente, itensAtuais }) 
     }
   }
 
-  let respostaTelegram = '';
+  let respostaTelegram;
 
   if (encerrarPedido) {
     if (temItensEmAberto) {
