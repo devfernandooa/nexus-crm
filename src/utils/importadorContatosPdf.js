@@ -116,7 +116,7 @@ function extrairCamposDaLinha(texto = '') {
 
   // 5. Limpeza de separadores residuais e divisão por pipes / múltiplos espaços
   const segmentos = restante
-    .replace(/\s*[\|•·]\s*/g, ' | ')
+    .replace(/\s*[|•·]\s*/g, ' | ')
     .replace(/\s{2,}/g, ' ')
     .trim()
     .split(/\s+\|\s+/)
@@ -209,8 +209,8 @@ export function construirLinhasPreviewPdf({
 
     const temDadoContatoDireto = Boolean(
       extraido.telefone.length >= 8 ||
-        emailLimpo ||
-        extraido.documentoDigitos.length >= 11
+      emailLimpo ||
+      extraido.documentoDigitos.length >= 11
     );
 
     const temIdentificador = Boolean(
@@ -233,15 +233,15 @@ export function construirLinhasPreviewPdf({
         normalizarTelefoneSemDDI(contatoExistente.telefone) === extraido.telefone
         ? 'Telefone já cadastrado'
         : emailLimpo &&
-            String(contatoExistente.email || '').trim().toLowerCase() === emailLimpo
+          String(contatoExistente.email || '').trim().toLowerCase() === emailLimpo
           ? 'E-mail já cadastrado'
           : extraido.documentoDigitos &&
-              somenteDigitos(
-                contatoExistente.documento ||
-                  contatoExistente.cpf ||
-                  contatoExistente.cnpj ||
-                  ''
-              ) === extraido.documentoDigitos
+            somenteDigitos(
+              contatoExistente.documento ||
+              contatoExistente.cpf ||
+              contatoExistente.cnpj ||
+              ''
+            ) === extraido.documentoDigitos
             ? 'CPF/CNPJ já cadastrado'
             : 'Nome já cadastrado'
       : '';

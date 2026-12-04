@@ -1,10 +1,13 @@
 {
-  "version": "1.5.0",
-  "data": "2026-12-03T14:56:42.770Z",
-  "obrigatoria": false,
-  "destaques": [
-    "Lembretes com horário e escala de cores por prazo em Minhas Tarefas",
-    "Isolamento individual de tarefas por usuário",
-    "Melhorias de performance e segurança"
+  "version": "1.6.0",
+  "releaseDate": "2026-12-03",
+  "channel": "pro",
+  "branch": "main",
+  "highlights": [
+    "Correção de ReferenceError no escopo do gadget de cotação do boi gordo no Dashboard",
+    "Refatoração visual do Dashboard com diferenciação de KPIs, Contatos Recentes, Pulso Comercial e coluna lateral",
+    "Registro de auditoria na atualização da meta mensal (modulo: 'dashboard')",
+    "Controle de acessibilidade visual com hook useEscalaFonte e componente ControleFonte (A- / A+ / reset)",
+    "Documentação JSDoc adicionada nos serviços e componentes modificados"
   ]
 }

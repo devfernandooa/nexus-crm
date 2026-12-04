@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { escutarNegocios, atualizarNegocio, deletarNegocio } from '@/services/negocioService';
 import { buscarConfiguracoesEmpresa } from '@/services/empresaService';
 import { migrarFunilAntigo } from '@/utils/funilUtils';
@@ -22,7 +22,7 @@ const ordenarPorEixoY = (lista = []) =>
         return String(a?.id || '').localeCompare(String(b?.id || ''));
     });
 
-export function useNegociosKanban(empresaId, userRole, userId) {
+export function useNegociosKanban(empresaId, userRole, userId, usuario = null) {
     const [negocios, setNegocios] = useState([]);
     const [loading, setLoading] = useState(true);
     const [negocioDetalhes, setNegocioDetalhes] = useState(null);
@@ -31,18 +31,24 @@ export function useNegociosKanban(empresaId, userRole, userId) {
     const [colunasDinamicas, setColunasDinamicas] = useState([]);
     const [loadingFunil, setLoadingFunil] = useState(true);
 
+    const idsMigradosRef = useRef(new Set());
+
     // Carregar Funil Dinâmico
     useEffect(() => {
         if (!empresaId) {
             setLoadingFunil(false);
             return;
         }
+
+        let ativo = true;
         setLoadingFunil(true);
+
         const carregarFunil = async () => {
             try {
                 const res = await buscarConfiguracoesEmpresa(empresaId);
-                const etapasBrutas = res.dados?.etapasFunil || [];
+                if (!ativo) return;
 
+                const etapasBrutas = res.dados?.etapasFunil || [];
                 const etapasFormatadas = migrarFunilAntigo(etapasBrutas);
 
                 const colunas = etapasFormatadas.map((etapa, index) => {
@@ -63,13 +69,17 @@ export function useNegociosKanban(empresaId, userRole, userId) {
             } catch (error) {
                 console.error('Erro ao carregar funil:', error);
             } finally {
-                setLoadingFunil(false);
+                if (ativo) setLoadingFunil(false);
             }
         };
+
         carregarFunil();
+        return () => {
+            ativo = false;
+        };
     }, [empresaId]);
 
-    // Carregar Negócios
+    // Carregar Negócios em tempo real
     useEffect(() => {
         if (!empresaId || !userRole || !userId) {
             setLoading(false);
@@ -85,32 +95,42 @@ export function useNegociosKanban(empresaId, userRole, userId) {
         return () => unsubscribe();
     }, [empresaId, userRole, userId]);
 
-    // Migração Automática de status por nome para slug
+    // Migração pontual de status legado (nome da etapa -> id/slug) sem re-disparos repetitivos
     useEffect(() => {
         if (colunasDinamicas.length === 0 || negocios.length === 0) return;
 
         const mapaMigracao = {};
         colunasDinamicas.forEach((c) => {
-            mapaMigracao[c.titulo] = c.id;
-            mapaMigracao[c.id] = c.id;
+            if (c.titulo) mapaMigracao[c.titulo] = c.id;
+            if (c.id) mapaMigracao[c.id] = c.id;
         });
 
-        const negociosParaMigrar = negocios.filter(
-            (n) => mapaMigracao[n.status] && mapaMigracao[n.status] !== n.status
+        const candidatos = negocios.filter(
+            (n) =>
+                n?.id &&
+                !idsMigradosRef.current.has(n.id) &&
+                mapaMigracao[n.status] &&
+                mapaMigracao[n.status] !== n.status
         );
 
-        if (negociosParaMigrar.length > 0) {
-            const executarMigracao = async () => {
-                await Promise.all(
-                    negociosParaMigrar.map((n) =>
-                        atualizarNegocio(n.id, { status: mapaMigracao[n.status] })
-                    )
-                );
-                toast.success(`${negociosParaMigrar.length} negócios atualizados para o novo funil!`);
-            };
-            executarMigracao();
-        }
-    }, [colunasDinamicas, negocios]);
+        if (candidatos.length === 0) return;
+
+        candidatos.forEach((n) => idsMigradosRef.current.add(n.id));
+
+        const executarMigracao = async () => {
+            const resultados = await Promise.all(
+                candidatos.map((n) =>
+                    atualizarNegocio(n.id, { status: mapaMigracao[n.status] }, usuario)
+                )
+            );
+            const migradosComSucesso = resultados.filter((r) => r?.sucesso).length;
+            if (migradosComSucesso > 0) {
+                toast.success(`${migradosComSucesso} negócios atualizados para o novo funil!`);
+            }
+        };
+
+        executarMigracao();
+    }, [colunasDinamicas, negocios, usuario]);
 
     // KPIs baseados no TIPO da coluna
     const kpiData = useMemo(() => {
@@ -171,16 +191,21 @@ export function useNegociosKanban(empresaId, userRole, userId) {
     }, [negocios, colunasDinamicas]);
 
     const persistirOrdemColuna = async (cardsOrdenados, novoStatus = null) => {
-        const atualizacoes = cardsOrdenados.map((card, idx) => {
-            const payload = { ordem: idx };
-            if (novoStatus && card.status !== novoStatus) {
-                payload.status = novoStatus;
-            }
-            return atualizarNegocio(card.id, payload);
-        });
+        if (!Array.isArray(cardsOrdenados) || cardsOrdenados.length === 0) {
+            return true;
+        }
 
-        const resultados = await Promise.all(atualizacoes);
-        return resultados.every((r) => r.sucesso);
+        const resultados = await Promise.all(
+            cardsOrdenados.map((card, idx) => {
+                const payload = { ordem: idx };
+                if (novoStatus && card.status !== novoStatus) {
+                    payload.status = novoStatus;
+                }
+                return atualizarNegocio(card.id, payload, usuario);
+            })
+        );
+
+        return resultados.every((r) => r?.sucesso);
     };
 
     const handleDragEnd = async (result) => {
@@ -253,17 +278,27 @@ export function useNegociosKanban(empresaId, userRole, userId) {
             prev.map((n) => (mapaAtualizados.has(n.id) ? { ...n, ...mapaAtualizados.get(n.id) } : n))
         );
 
-        const ok = await Promise.all([
-            persistirOrdemColuna(origemComOrdem),
-            persistirOrdemColuna(destinoComOrdem, destination.droppableId),
-        ]).then(([r1, r2]) => r1 && r2);
+        // Atualiza primeiro o card movido com o novo status; se ele falhar, reverte tudo
+        const resCardMovido = await atualizarNegocio(
+            draggableId,
+            { status: destination.droppableId, ordem: destination.index },
+            usuario
+        );
 
-        if (ok) {
-            toast.success(`Movido para ${colunaDestino.titulo}!`);
-        } else {
+        if (!resCardMovido?.sucesso) {
             setNegocios(negociosAnteriores);
-            toast.error('Erro ao mover.');
+            toast.error(resCardMovido?.erro || 'Erro ao mover negócio.');
+            return;
         }
+
+        toast.success(`Movido para ${colunaDestino.titulo}!`);
+
+        // Sincroniza a ordem dos demais cards em segundo plano sem derrubar o movimento já salvo
+        const demaisDestino = destinoComOrdem.filter((c) => c.id !== draggableId);
+        await Promise.all([
+            persistirOrdemColuna(origemComOrdem),
+            persistirOrdemColuna(demaisDestino, destination.droppableId),
+        ]);
     };
 
     const handleMoverBotao = async (negocioId, direcao, colunaAtualId) => {
@@ -274,8 +309,10 @@ export function useNegociosKanban(empresaId, userRole, userId) {
             if (ultimaEtapaAberta) await moverStatus(negocioId, ultimaEtapaAberta.id);
             return;
         }
+
         const indexAtual = colunasDinamicas.findIndex((c) => c.id === colunaAtualId);
         if (indexAtual === -1) return;
+
         const novoIndex = direcao === 'next' ? indexAtual + 1 : indexAtual - 1;
         if (novoIndex >= 0 && novoIndex < colunasDinamicas.length) {
             await moverStatus(negocioId, colunasDinamicas[novoIndex].id);
@@ -285,12 +322,25 @@ export function useNegociosKanban(empresaId, userRole, userId) {
     const moverStatus = async (id, novoStatus) => {
         const cardsDestino = negocios.filter((n) => n.status === novoStatus && n.id !== id);
         const novaOrdem = cardsDestino.length;
-        const resultado = await atualizarNegocio(id, { status: novoStatus, ordem: novaOrdem });
-        if (resultado.sucesso) {
-            const nomeColuna = colunasDinamicas.find((c) => c.id === novoStatus)?.titulo || novoStatus;
+        const negociosAnteriores = negocios;
+
+        setNegocios((prev) =>
+            prev.map((n) => (n.id === id ? { ...n, status: novoStatus, ordem: novaOrdem } : n))
+        );
+
+        const resultado = await atualizarNegocio(
+            id,
+            { status: novoStatus, ordem: novaOrdem },
+            usuario
+        );
+
+        if (resultado?.sucesso) {
+            const nomeColuna =
+                colunasDinamicas.find((c) => c.id === novoStatus)?.titulo || novoStatus;
             toast.success(`Movido para ${nomeColuna}!`);
         } else {
-            toast.error('Erro ao mover.');
+            setNegocios(negociosAnteriores);
+            toast.error(resultado?.erro || 'Erro ao mover.');
         }
     };
 
@@ -300,13 +350,15 @@ export function useNegociosKanban(empresaId, userRole, userId) {
     };
 
     const confirmarDelecao = async () => {
-        const resultado = await deletarNegocio(idParaDeletar);
-        if (resultado.sucesso) {
+        if (!idParaDeletar) return;
+        const resultado = await deletarNegocio(idParaDeletar, usuario);
+        if (resultado?.sucesso) {
             toast.success('Excluído!');
             setIsConfirmOpen(false);
             if (negocioDetalhes?.id === idParaDeletar) setNegocioDetalhes(null);
+            setIdParaDeletar(null);
         } else {
-            toast.error('Erro ao excluir.');
+            toast.error(resultado?.erro || 'Erro ao excluir.');
         }
     };
 

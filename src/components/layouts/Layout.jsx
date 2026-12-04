@@ -16,7 +16,7 @@ export default function Layout() {
   const [mostrarAvisoSessao, setMostrarAvisoSessao] = useState(false);
   const [segundosRestantes, setSegundosRestantes] = useState(60);
 
-  const ultimaAtividadeRef = useRef(Date.now());
+  const ultimaAtividadeRef = useRef(null);
   const expirouRef = useRef(false);
   const avisoAbertoRef = useRef(false);
   const navigate = useNavigate();
