@@ -83,12 +83,11 @@ export async function atualizarEmpresa(empresaId, dadosAtualizados, usuario = nu
     const snapAntes = await getDoc(empresaRef);
     const dadosAntes = snapAntes.exists() ? { id: snapAntes.id, ...snapAntes.data() } : null;
 
-    const {
-      id: _ignorarId,
-      empresaId: _ignorarEmpresaId,
-      criadoEm: _ignorarCriadoEm,
-      ...camposEditaveis
-    } = dadosAtualizados || {};
+    // Impede mutação de identificadores imutáveis e data de criação.
+    const camposEditaveis = { ...(dadosAtualizados || {}) };
+    delete camposEditaveis.id;
+    delete camposEditaveis.empresaId;
+    delete camposEditaveis.criadoEm;
 
     const payload = {
       ...camposEditaveis,
@@ -139,12 +138,11 @@ export async function concluirCadastroEmpresa(empresaId, payload, usuario = null
     const snapAntes = await getDoc(empresaRef);
     const dadosAntes = snapAntes.exists() ? { id: snapAntes.id, ...snapAntes.data() } : null;
 
-    const {
-      id: _ignorarId,
-      empresaId: _ignorarEmpresaId,
-      criadoEm: _ignorarCriadoEm,
-      ...camposCadastro
-    } = payload || {};
+    // Impede mutação de identificadores imutáveis e data de criação.
+    const camposCadastro = { ...(payload || {}) };
+    delete camposCadastro.id;
+    delete camposCadastro.empresaId;
+    delete camposCadastro.criadoEm;
 
     const dadosConclusao = {
       ...camposCadastro,

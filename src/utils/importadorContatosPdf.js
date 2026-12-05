@@ -1,3 +1,14 @@
+/**
+ * @fileoverview Utilitário de extração, normalização e pré-visualização de contatos a partir de PDF.
+ *
+ * Responsabilidades:
+ * - Ler páginas de ficheiros PDF com `pdfjs-dist` e reagrupar fragmentos de texto por linha visual.
+ * - Extrair campos estruturados (e-mail, CPF/CNPJ, CEP, telefone, nome, empresa e observações).
+ * - Cruzar com contatos existentes e montar linhas de pré-visualização prontas para importação.
+ *
+ * @module utils/importadorContatosPdf
+ */
+
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { normalizarTelefoneSemDDI } from '@/services/contatoService';
@@ -11,16 +22,35 @@ import {
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
+/**
+ * Remove caracteres não numéricos de um valor.
+ *
+ * @param {string} [valor=''] - Texto bruto.
+ * @returns {string} Apenas dígitos.
+ */
 function somenteDigitos(valor = '') {
   return String(valor || '').replace(/\D/g, '');
 }
 
+/**
+ * Normaliza o status padrão de importação para os valores aceitos pelo CRM.
+ *
+ * @param {string} statusPadrao - Status selecionado na configuração da importação.
+ * @returns {'Cliente'|'Em Atendimento'|'Novo'} Status normalizado.
+ */
 function normalizarStatusPdf(statusPadrao) {
   if (statusPadrao === 'Cliente') return 'Cliente';
   if (statusPadrao === 'Em Atendimento') return 'Em Atendimento';
   return 'Novo';
 }
 
+/**
+ * Agrupa itens de texto extraídos de uma página PDF em linhas ordenadas de cima para baixo
+ * e da esquerda para a direita.
+ *
+ * @param {Array<Object>} [items=[]] - Itens retornados por `page.getTextContent()`.
+ * @returns {Array<string>} Linhas de texto reconstruídas.
+ */
 function agruparItensEmLinhas(items = []) {
   const linhasPorY = [];
   const toleranciaY = 4;
@@ -54,6 +84,13 @@ function agruparItensEmLinhas(items = []) {
     .filter(Boolean);
 }
 
+/**
+ * Extrai todas as linhas de texto de um ficheiro PDF acompanhadas do número da página.
+ *
+ * @async
+ * @param {File} arquivo - Ficheiro PDF selecionado pelo utilizador.
+ * @returns {Promise<Array<{pagina: number, texto: string}>>} Lista de linhas extraídas.
+ */
 export async function extrairLinhasTextoPdf(arquivo) {
   const arrayBuffer = await arquivo.arrayBuffer();
   const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
@@ -77,6 +114,12 @@ export async function extrairLinhasTextoPdf(arquivo) {
   return linhasExtraidas;
 }
 
+/**
+ * Identifica e separa campos de contato a partir de uma linha de texto extraída do PDF.
+ *
+ * @param {string} [texto=''] - Linha textual reconstruída.
+ * @returns {Object} Campos extraídos e normalizados da linha.
+ */
 function extrairCamposDaLinha(texto = '') {
   let restante = ` ${String(texto || '').trim()} `;
 
@@ -116,7 +159,7 @@ function extrairCamposDaLinha(texto = '') {
 
   // 5. Limpeza de separadores residuais e divisão por pipes / múltiplos espaços
   const segmentos = restante
-    .replace(/\s*[\|•·]\s*/g, ' | ')
+    .replace(/\s*[|•·]\s*/g, ' | ')
     .replace(/\s{2,}/g, ' ')
     .trim()
     .split(/\s+\|\s+/)
@@ -140,6 +183,12 @@ function extrairCamposDaLinha(texto = '') {
   };
 }
 
+/**
+ * Normaliza um nome removendo acentos, caixa alta e espaços duplicados para comparação.
+ *
+ * @param {string} [texto=''] - Nome bruto.
+ * @returns {string} Chave normalizada para correspondência.
+ */
 function normalizarChaveNome(texto = '') {
   return String(texto || '')
     .trim()
@@ -149,6 +198,16 @@ function normalizarChaveNome(texto = '') {
     .replace(/\s+/g, ' ');
 }
 
+/**
+ * Constrói a estrutura de pré-visualização das linhas extraídas do PDF, sinalizando
+ * duplicidades com contatos já cadastrados e pré-selecionando registos válidos.
+ *
+ * @param {Object} params - Parâmetros de construção da pré-visualização.
+ * @param {Array<{pagina: number, texto: string}>} [params.linhasExtraidas=[]] - Linhas do PDF.
+ * @param {Array<Object>} [params.contatosExistentes=[]] - Contatos já existentes na empresa.
+ * @param {Object} [params.config={}] - Configurações padrão da importação.
+ * @returns {Array<Object>} Linhas formatadas para revisão na interface.
+ */
 export function construirLinhasPreviewPdf({
   linhasExtraidas = [],
   contatosExistentes = [],
@@ -209,8 +268,8 @@ export function construirLinhasPreviewPdf({
 
     const temDadoContatoDireto = Boolean(
       extraido.telefone.length >= 8 ||
-        emailLimpo ||
-        extraido.documentoDigitos.length >= 11
+      emailLimpo ||
+      extraido.documentoDigitos.length >= 11
     );
 
     const temIdentificador = Boolean(
@@ -233,15 +292,15 @@ export function construirLinhasPreviewPdf({
         normalizarTelefoneSemDDI(contatoExistente.telefone) === extraido.telefone
         ? 'Telefone já cadastrado'
         : emailLimpo &&
-            String(contatoExistente.email || '').trim().toLowerCase() === emailLimpo
+          String(contatoExistente.email || '').trim().toLowerCase() === emailLimpo
           ? 'E-mail já cadastrado'
           : extraido.documentoDigitos &&
-              somenteDigitos(
-                contatoExistente.documento ||
-                  contatoExistente.cpf ||
-                  contatoExistente.cnpj ||
-                  ''
-              ) === extraido.documentoDigitos
+            somenteDigitos(
+              contatoExistente.documento ||
+              contatoExistente.cpf ||
+              contatoExistente.cnpj ||
+              ''
+            ) === extraido.documentoDigitos
             ? 'CPF/CNPJ já cadastrado'
             : 'Nome já cadastrado'
       : '';

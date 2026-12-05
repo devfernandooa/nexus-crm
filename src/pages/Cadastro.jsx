@@ -1,10 +1,40 @@
+/**
+ * @fileoverview Página de cadastro de nova conta e empresa (ou vinculação via convite)
+ * no Nexus Hub.
+ *
+ * @module pages/Cadastro
+ */
+
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { criarContaComEmpresa } from '../services/authService';
 import AuthLayout from '../components/layouts/AuthLayout';
-import { Mail, Lock, Eye, EyeOff, Building, User, CheckCircle2, AlertCircle } from 'lucide-react';
+import {
+    Mail,
+    Lock,
+    Eye,
+    EyeOff,
+    Building,
+    User,
+    CheckCircle2,
+    AlertCircle,
+    Ticket,
+} from 'lucide-react';
 
+/**
+ * Componente de formulário para criação de conta de utilizador e empresa,
+ * com suporte a token de convite via query string (`?token=` ou `?convite=`).
+ *
+ * @returns {JSX.Element}
+ */
 export default function Cadastro() {
+    const [searchParams] = useSearchParams();
+    const tokenConviteUrl = (
+        searchParams.get('token') ||
+        searchParams.get('convite') ||
+        ''
+    ).trim();
+
     const [nome, setNome] = useState('');
     const [nomeEmpresa, setNomeEmpresa] = useState('');
     const [email, setEmail] = useState('');
@@ -18,6 +48,13 @@ export default function Cadastro() {
     const senhasDiferentes = confirmarSenha.length > 0 && senha !== confirmarSenha;
     const senhasIguais = confirmarSenha.length > 0 && senha === confirmarSenha;
 
+    /**
+     * Valida os campos do formulário e aciona o provisionamento da conta.
+     *
+     * @async
+     * @param {import('react').FormEvent} e - Evento de submissão do formulário.
+     * @returns {Promise<void>}
+     */
     async function handleSubmit(e) {
         e.preventDefault();
         setErro('');
@@ -36,12 +73,17 @@ export default function Cadastro() {
                 nome.trim(),
                 'Outros',
                 email.trim(),
-                senha
+                senha,
+                tokenConviteUrl
             );
             if (resultado?.sucesso) {
                 navigate('/app');
             } else {
-                setErro(resultado?.mensagem || resultado?.erro || 'Erro ao criar conta. Verifique os dados.');
+                setErro(
+                    resultado?.mensagem ||
+                    resultado?.erro ||
+                    'Erro ao criar conta. Verifique os dados.'
+                );
             }
         } catch {
             setErro('Erro ao criar conta. Verifique os dados e tente novamente.');
@@ -53,13 +95,15 @@ export default function Cadastro() {
     const inputBase =
         'min-h-[44px] w-full bg-slate-50/70 dark:bg-slate-900/65 border rounded-lg py-2.5 pl-10 text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:ring-2 transition-all';
     const inputNormal = `${inputBase} pr-4 border-slate-300 dark:border-slate-700/90 focus:ring-emerald-500 focus:border-emerald-500 focus:bg-white dark:focus:bg-slate-900`;
-    const labelClass = 'block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1';
-    const iconClass = 'absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500 pointer-events-none';
+    const labelClass =
+        'block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1';
+    const iconClass =
+        'absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500 pointer-events-none';
 
     const confirmInputClass = senhasDiferentes
         ? `${inputBase} pr-10 border-red-400 dark:border-red-500/80 focus:ring-red-500/40 focus:border-red-500 focus:bg-white dark:focus:bg-slate-900`
         : senhasIguais
-            ? `${inputBase} pr-10 border-emerald-400 dark:border-emerald-500/80 focus:ring-emerald-500 focus:border-emerald-500 focus:bg-white dark:focus:bg-slate-900`
+            ? `${inputBase} pr-10 border-emerald-400 dark:border-emerald-500/80 focus:ring-emerald-500/40 focus:border-emerald-500 focus:bg-white dark:focus:bg-slate-900`
             : `${inputBase} pr-10 border-slate-300 dark:border-slate-700/90 focus:ring-emerald-500 focus:border-emerald-500 focus:bg-white dark:focus:bg-slate-900`;
 
     return (
@@ -77,6 +121,15 @@ export default function Cadastro() {
                     Cadastre-se para começar a usar o Nexus Hub.
                 </p>
             </div>
+
+            {tokenConviteUrl && (
+                <div className="mb-3.5 px-3 py-2 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-300 text-xs flex items-center gap-2">
+                    <Ticket size={15} className="shrink-0" />
+                    <span>
+                        Convite detectado: use o mesmo e-mail convidado para vincular-se à empresa.
+                    </span>
+                </div>
+            )}
 
             <form onSubmit={handleSubmit} className="space-y-3 sm:space-y-3.5 text-left">
                 <div>
@@ -96,7 +149,9 @@ export default function Cadastro() {
                 </div>
 
                 <div>
-                    <label className={labelClass}>Nome da Empresa</label>
+                    <label className={labelClass}>
+                        Nome da Empresa {tokenConviteUrl ? '(opcional via convite)' : ''}
+                    </label>
                     <div className="relative">
                         <Building className={iconClass} size={16} />
                         <input
@@ -106,7 +161,7 @@ export default function Cadastro() {
                             onChange={(e) => setNomeEmpresa(e.target.value)}
                             className={inputNormal}
                             placeholder="Nome da sua empresa"
-                            required
+                            required={!tokenConviteUrl}
                         />
                     </div>
                 </div>

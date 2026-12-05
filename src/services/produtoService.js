@@ -1,4 +1,3 @@
-
 /**
  * @fileoverview Serviço de gerenciamento do catálogo de Produtos e Serviços do Nexus CRM.
  *
@@ -52,7 +51,11 @@ export async function adicionarProduto(dados, empresaId, usuario = null) {
       return { sucesso: false, erro: 'Empresa não identificada.' };
     }
 
-    const { empresaId: _ignorarEmpresaId, id: _ignorarId, ...camposItem } = dados || {};
+    // Impede que identificadores externos sobrescrevam o documento criado no Firestore.
+    const camposItem = { ...(dados || {}) };
+    delete camposItem.empresaId;
+    delete camposItem.id;
+
     const ref = collection(db, COLECAO_PRODUTOS);
     const payload = {
       ...camposItem,
@@ -114,12 +117,11 @@ export async function atualizarProduto(id, dados, usuario = null, snapshotAnteri
       if (antes) verificarPertencimentoTenant(antes, tenantId);
     }
 
-    const {
-      empresaId: _ignorarEmpresaId,
-      id: _ignorarId,
-      dataCriacao: _ignorarCriacao,
-      ...camposEditaveis
-    } = dados || {};
+    // Impede mutação de identificadores imutáveis e data de criação.
+    const camposEditaveis = { ...(dados || {}) };
+    delete camposEditaveis.empresaId;
+    delete camposEditaveis.id;
+    delete camposEditaveis.dataCriacao;
 
     const payloadAtualizacao = {
       ...camposEditaveis,
@@ -217,7 +219,7 @@ export async function deletarProduto(id, usuario = null, snapshotAnterior = null
  */
 export function escutarProdutos(empresaId, callback) {
   const tenantId = resolverEmpresaId(empresaId);
-  if (!tenantId || typeof callback !== 'function') return () => {};
+  if (!tenantId || typeof callback !== 'function') return () => { };
 
   const ref = collection(db, COLECAO_PRODUTOS);
   const q = query(ref, where('empresaId', '==', tenantId));

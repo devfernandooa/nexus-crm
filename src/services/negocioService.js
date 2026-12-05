@@ -102,8 +102,8 @@ export async function verificarPrimeiroPedido(empresaId, contatoId) {
 
   const statusOuTipo = pertenceAoTenant
     ? String(contatoData?.tipo || contatoData?.status || '')
-        .trim()
-        .toLowerCase()
+      .trim()
+      .toLowerCase()
     : '';
   const jaEhCliente =
     pertenceAoTenant &&
@@ -268,8 +268,8 @@ export async function adicionarNegocio(dados, empresaId, usuario = null) {
       typeof dados.ehPrimeiroPedido === 'boolean'
         ? dados.ehPrimeiroPedido
         : diagnosticoPedido
-        ? diagnosticoPedido.ehPrimeiroPedido
-        : tipoNegocio === 'primeiro_negocio';
+          ? diagnosticoPedido.ehPrimeiroPedido
+          : tipoNegocio === 'primeiro_negocio';
 
     const ordemInicial =
       typeof dados.ordem === 'number' && !Number.isNaN(dados.ordem)
@@ -385,12 +385,11 @@ export async function atualizarNegocio(id, dados, usuario = null) {
       verificarPertencimentoTenant(dadosAntes, tenantId);
     }
 
-    const {
-      empresaId: _ignorarEmpresaId,
-      dataCriacao: _ignorarDataCriacao,
-      id: _ignorarId,
-      ...camposEditaveis
-    } = dados || {};
+    // Impede mutação de identificadores imutáveis e data de criação.
+    const camposEditaveis = { ...(dados || {}) };
+    delete camposEditaveis.empresaId;
+    delete camposEditaveis.dataCriacao;
+    delete camposEditaveis.id;
 
     const pedidosFormatados =
       camposEditaveis.produtos || camposEditaveis.pedidos
@@ -528,14 +527,14 @@ export function escutarNegocios(empresaId, userRole, userId, callback) {
   const idLimpo = String(empresaId || '').trim();
   if (!idLimpo) {
     callback([]);
-    return () => {};
+    return () => { };
   }
 
   const roleNormalizada = String(userRole || '').trim().toLowerCase();
 
   if (roleNormalizada === 'vendedor' && !userId) {
     callback([]);
-    return () => {};
+    return () => { };
   }
 
   const ref = collection(db, COLECAO_NEGOCIOS);

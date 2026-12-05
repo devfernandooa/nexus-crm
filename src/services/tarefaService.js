@@ -76,12 +76,11 @@ export async function adicionarTarefa(dados, empresaId, usuarioId, usuario = nul
       return { sucesso: false, erro: 'Usuário ou empresa não identificados.' };
     }
 
-    const {
-      empresaId: _ignorarEmpresaId,
-      usuarioId: _ignorarUsuarioId,
-      id: _ignorarId,
-      ...camposTarefa
-    } = dados || {};
+    // Impede que identificadores externos sobrescrevam o contexto autenticado de tenant/usuário.
+    const camposTarefa = { ...(dados || {}) };
+    delete camposTarefa.empresaId;
+    delete camposTarefa.usuarioId;
+    delete camposTarefa.id;
 
     const statusInicial =
       camposTarefa?.status || (camposTarefa?.concluida ? 'concluida' : 'pendente');
@@ -158,13 +157,12 @@ export async function atualizarTarefa(id, dados, usuario = null, snapshotAnterio
       if (antes) verificarPertencimentoTenant(antes, tenantId);
     }
 
-    const {
-      empresaId: _ignorarEmpresaId,
-      usuarioId: _ignorarUsuarioId,
-      id: _ignorarId,
-      dataCriacao: _ignorarCriacao,
-      ...camposEditaveis
-    } = dados || {};
+    // Impede mutação de identificadores imutáveis e data de criação.
+    const camposEditaveis = { ...(dados || {}) };
+    delete camposEditaveis.empresaId;
+    delete camposEditaveis.usuarioId;
+    delete camposEditaveis.id;
+    delete camposEditaveis.dataCriacao;
 
     await updateDoc(ref, {
       ...camposEditaveis,
@@ -276,7 +274,7 @@ export async function deletarTarefa(id, usuario = null, snapshotAnterior = null)
 export function escutarTarefas(empresaId, usuarioId, callback) {
   const tenantId = resolverEmpresaId(empresaId);
   const donoId = String(usuarioId || '').trim();
-  if (!tenantId || !donoId || typeof callback !== 'function') return () => {};
+  if (!tenantId || !donoId || typeof callback !== 'function') return () => { };
 
   const ref = collection(db, COLECAO_TAREFAS);
   const q = query(

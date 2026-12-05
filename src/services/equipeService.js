@@ -1,11 +1,10 @@
-
 /**
  * @fileoverview Serviço de gestão de Equipe, Convites e Desbloqueios do Nexus CRM.
  *
  * Responsabilidades:
  * - Gerenciar nome da equipe, membros (`usuarios`), convites com token/expiração (`convites`),
  *   redistribuição de negócios por responsável e solicitações de desbloqueio (`solicitacoesDesbloqueio`).
- * - Aplicar validações de contexto multi-tenant e registrar eventos auditáveis em `audit_logs`.
+ * - Aplicar validações de contexto multi-tenant, permissão administrativa e registrar eventos auditáveis em `audit_logs`.
  *
  * @module services/equipeService
  */
@@ -40,6 +39,7 @@ const COLECAO_NEGOCIOS = 'negocios';
 const COLECAO_SOLICITACOES = 'solicitacoesDesbloqueio';
 const PRAZO_CONVITE_MS = 7 * 24 * 60 * 60 * 1000;
 const ROLES_VALIDOS = new Set(['admin', 'vendedor', 'leitor']);
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
  * Gera um token aleatório criptograficamente forte para convites de acesso.
@@ -58,6 +58,20 @@ function gerarTokenConviteSeguro() {
 }
 
 /**
+ * Verifica se o usuário autenticado possui permissão administrativa para gerenciar
+ * membros, convites, redistribuições e desbloqueios da equipe.
+ *
+ * @param {Object|null} usuario - Perfil do usuário autenticado.
+ * @returns {boolean} `true` quando não há contexto de usuário (chamada interna), `superAdmin === true` ou `role === 'admin'`.
+ */
+function podeGerenciarEquipe(usuario) {
+  if (!usuario) return true;
+  if (usuario.superAdmin === true) return true;
+  const role = String(usuario.role || '').trim().toLowerCase();
+  return role === 'admin';
+}
+
+/**
  * Escuta em tempo real o nome da equipe/empresa no Firestore.
  *
  * @param {string} empresaId - ID da empresa.
@@ -66,7 +80,7 @@ function gerarTokenConviteSeguro() {
  */
 export function escutarNomeEquipe(empresaId, callback) {
   const tenantId = resolverEmpresaId(empresaId);
-  if (!tenantId || typeof callback !== 'function') return () => {};
+  if (!tenantId || typeof callback !== 'function') return () => { };
   const empresaRef = doc(db, COLECAO_EMPRESAS, tenantId);
 
   return onSnapshot(empresaRef, (snap) => {
@@ -90,6 +104,10 @@ export function escutarNomeEquipe(empresaId, callback) {
  */
 export async function salvarNomeEquipe(empresaId, nomeEquipe, usuario = null) {
   try {
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem alterar o nome da equipe.' };
+    }
+
     const tenantId = usuario
       ? exigirContextoTenant(empresaId, usuario)
       : resolverEmpresaId(empresaId);
@@ -149,6 +167,10 @@ export async function salvarNomeEquipe(empresaId, nomeEquipe, usuario = null) {
  */
 export async function criarConvite(email, empresaId, role, usuario = null) {
   try {
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem enviar convites.' };
+    }
+
     const tenantId = usuario
       ? exigirContextoTenant(empresaId, usuario)
       : resolverEmpresaId(empresaId);
@@ -157,7 +179,7 @@ export async function criarConvite(email, empresaId, role, usuario = null) {
     }
 
     const emailLimpo = String(email || '').trim().toLowerCase();
-    if (!emailLimpo || !emailLimpo.includes('@')) {
+    if (!emailLimpo || !EMAIL_REGEX.test(emailLimpo)) {
       return { sucesso: false, erro: 'Informe um e-mail válido para o convite.' };
     }
 
@@ -230,6 +252,10 @@ export async function criarConvite(email, empresaId, role, usuario = null) {
  */
 export async function adicionarMembroEquipe(empresaId, dadosMembro, usuario = null) {
   try {
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem adicionar membros.' };
+    }
+
     const tenantId = usuario
       ? exigirContextoTenant(empresaId, usuario)
       : resolverEmpresaId(empresaId);
@@ -243,7 +269,9 @@ export async function adicionarMembroEquipe(empresaId, dadosMembro, usuario = nu
     const roleLimpo = ROLES_VALIDOS.has(roleBruto) ? roleBruto : 'vendedor';
 
     if (!nomeLimpo) return { sucesso: false, erro: 'Informe o nome do membro.' };
-    if (!emailLimpo) return { sucesso: false, erro: 'Informe o e-mail do membro.' };
+    if (!emailLimpo || !EMAIL_REGEX.test(emailLimpo)) {
+      return { sucesso: false, erro: 'Informe um e-mail válido para o membro.' };
+    }
 
     const usuariosRef = collection(db, COLECAO_USUARIOS);
     const q = query(
@@ -263,6 +291,7 @@ export async function adicionarMembroEquipe(empresaId, dadosMembro, usuario = nu
       telefone: telefoneLimpo,
       cargo: cargoLimpo,
       role: roleLimpo,
+      superAdmin: false,
       empresaId: tenantId,
       ativo: true,
       dataCriacao: serverTimestamp(),
@@ -297,7 +326,7 @@ export async function adicionarMembroEquipe(empresaId, dadosMembro, usuario = nu
  */
 export function escutarEquipe(empresaId, callback) {
   const tenantId = resolverEmpresaId(empresaId);
-  if (!tenantId || typeof callback !== 'function') return () => {};
+  if (!tenantId || typeof callback !== 'function') return () => { };
   const usuariosRef = collection(db, COLECAO_USUARIOS);
   const q = query(usuariosRef, where('empresaId', '==', tenantId));
 
@@ -316,7 +345,7 @@ export function escutarEquipe(empresaId, callback) {
  */
 export function escutarConvites(empresaId, callback) {
   const tenantId = resolverEmpresaId(empresaId);
-  if (!tenantId || typeof callback !== 'function') return () => {};
+  if (!tenantId || typeof callback !== 'function') return () => { };
   const convitesRef = collection(db, COLECAO_CONVITES);
   const q = query(
     convitesRef,
@@ -341,6 +370,10 @@ export function escutarConvites(empresaId, callback) {
  */
 export async function cancelarConvite(id, usuario = null, snapshotAnterior = null) {
   try {
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem cancelar convites.' };
+    }
+
     if (!id) return { sucesso: false, erro: 'Convite não identificado.' };
 
     const conviteRef = doc(db, COLECAO_CONVITES, id);
@@ -384,6 +417,71 @@ export async function cancelarConvite(id, usuario = null, snapshotAnterior = nul
 }
 
 /**
+ * Reenvia um convite pendente atualizando o carimbo de reenvio e regista o evento na auditoria.
+ *
+ * @async
+ * @param {string} id - ID do documento em `convites`.
+ * @param {Object|null} [usuario=null] - Usuário autenticado que solicitou o reenvio.
+ * @param {Object|null} [snapshotAnterior=null] - Snapshot opcional do convite.
+ * @returns {Promise<{sucesso: boolean, erro?: string}>}
+ */
+export async function reenviarConvite(id, usuario = null, snapshotAnterior = null) {
+  try {
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem reenviar convites.' };
+    }
+
+    if (!id) {
+      return { sucesso: false, erro: 'Convite não identificado.' };
+    }
+
+    const conviteRef = doc(db, COLECAO_CONVITES, id);
+    let antes = snapshotAnterior;
+
+    if (!antes) {
+      const snap = await getDoc(conviteRef);
+      if (snap.exists()) {
+        antes = { id: snap.id, ...snap.data() };
+      }
+    }
+
+    const empresaId = resolverEmpresaId(antes?.empresaId, usuario);
+    if (usuario && empresaId) {
+      exigirContextoTenant(empresaId, usuario);
+      if (antes) verificarPertencimentoTenant(antes, empresaId);
+    }
+
+    await updateDoc(conviteRef, {
+      reenviadoEm: serverTimestamp(),
+    });
+
+    const emailConvite = String(antes?.email || id).trim();
+
+    if (empresaId) {
+      await registrarAuditoria({
+        empresaId,
+        modulo: 'equipe',
+        acao: 'atualizar',
+        entidadeId: id,
+        entidadeNome: emailConvite,
+        resumo: `Reenviou o convite pendente para ${emailConvite}.`,
+        usuario,
+        antes,
+        depois: {
+          ...(antes || {}),
+          id,
+          status: antes?.status || 'pendente',
+        },
+      });
+    }
+
+    return { sucesso: true };
+  } catch (error) {
+    return { sucesso: false, erro: error.message };
+  }
+}
+
+/**
  * Atualiza dados cadastrais ou papel (`role`) de um membro da equipe sem alterar `empresaId`.
  *
  * @async
@@ -400,6 +498,10 @@ export async function atualizarDadosMembro(
   snapshotAnterior = null
 ) {
   try {
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem alterar membros.' };
+    }
+
     if (!uid) return { sucesso: false, erro: 'Membro não identificado.' };
 
     const userRef = doc(db, COLECAO_USUARIOS, uid);
@@ -439,6 +541,7 @@ export async function atualizarDadosMembro(
       ...(roleCandidato !== undefined && ROLES_VALIDOS.has(roleCandidato)
         ? { role: roleCandidato }
         : {}),
+      superAdmin: false,
       atualizadoEm: serverTimestamp(),
     };
 
@@ -503,6 +606,10 @@ export async function alternarStatusMembro(
   snapshotAnterior = null
 ) {
   try {
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem alterar o status de membros.' };
+    }
+
     if (!uid) return { sucesso: false, erro: 'Membro não identificado.' };
 
     const userRef = doc(db, COLECAO_USUARIOS, uid);
@@ -633,6 +740,10 @@ export async function redistribuirNegociosResponsavel(
   usuario = null
 ) {
   try {
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem redistribuir negócios.' };
+    }
+
     const tenantId = usuario
       ? exigirContextoTenant(empresaId, usuario)
       : resolverEmpresaId(empresaId);
@@ -718,6 +829,10 @@ export async function removerMembroEquipe(
   usuario = null
 ) {
   try {
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem remover membros.' };
+    }
+
     if (!uid) {
       return { sucesso: false, erro: 'Membro não identificado.' };
     }
@@ -784,6 +899,11 @@ export async function removerMembroEquipe(
  *
  * @async
  * @param {Object} params
+ * @param {string} params.usuarioId - UID do usuário solicitante.
+ * @param {string} [params.nome] - Nome do usuário solicitante.
+ * @param {string} [params.email] - E-mail do usuário solicitante.
+ * @param {string} params.empresaId - ID da empresa vinculada.
+ * @param {string} [params.mensagem] - Justificativa opcional (limitada a 500 caracteres).
  * @returns {Promise<{sucesso: boolean, jaPendente?: boolean, id?: string, erro?: string}>}
  */
 export async function solicitarDesbloqueioConta({
@@ -798,6 +918,8 @@ export async function solicitarDesbloqueioConta({
     if (!usuarioId || !tenantId) {
       return { sucesso: false, erro: 'Dados da conta ou empresa não identificados.' };
     }
+
+    const mensagemLimpa = String(mensagem || '').trim().slice(0, 500);
 
     const solicitacoesRef = collection(db, COLECAO_SOLICITACOES);
     const q = query(
@@ -820,7 +942,7 @@ export async function solicitarDesbloqueioConta({
       nome: String(nome || '').trim(),
       email: String(email || '').trim().toLowerCase(),
       empresaId: tenantId,
-      mensagem: String(mensagem || '').trim(),
+      mensagem: mensagemLimpa,
       status: 'pendente',
       criadoEm: serverTimestamp(),
     });
@@ -840,7 +962,7 @@ export async function solicitarDesbloqueioConta({
  */
 export function escutarSolicitacoesDesbloqueio(empresaId, callback) {
   const tenantId = resolverEmpresaId(empresaId);
-  if (!tenantId || typeof callback !== 'function') return () => {};
+  if (!tenantId || typeof callback !== 'function') return () => { };
   const solicitacoesRef = collection(db, COLECAO_SOLICITACOES);
   const q = query(
     solicitacoesRef,
@@ -878,6 +1000,10 @@ export async function aprovarSolicitacaoDesbloqueio(
   solicitacaoObj = null
 ) {
   try {
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem aprovar desbloqueios.' };
+    }
+
     if (!solicitacaoId || !usuarioId) {
       return { sucesso: false, erro: 'Solicitação ou usuário não identificado.' };
     }
@@ -912,9 +1038,9 @@ export async function aprovarSolicitacaoDesbloqueio(
 
     const nomeAlvo = String(
       dadosSolicitacao?.nome ||
-        dadosUsuarioAntes?.nome ||
-        dadosSolicitacao?.email ||
-        usuarioId
+      dadosUsuarioAntes?.nome ||
+      dadosSolicitacao?.email ||
+      usuarioId
     ).trim();
 
     if (empresaId) {
@@ -952,6 +1078,10 @@ export async function recusarSolicitacaoDesbloqueio(
   solicitacaoObj = null
 ) {
   try {
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem recusar desbloqueios.' };
+    }
+
     if (!solicitacaoId) {
       return { sucesso: false, erro: 'Solicitação não identificada.' };
     }

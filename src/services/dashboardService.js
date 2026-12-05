@@ -21,6 +21,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { registrarAuditoria } from '@/services/auditoriaService';
+import { resolverEmpresaId } from '@/services/serviceContext';
 import { identificarSituacaoNegocio } from '@/utils/negocioStatus';
 
 const COLECAO_EMPRESAS = 'empresas';
@@ -32,8 +33,8 @@ const COLECAO_USUARIOS = 'usuarios';
 /**
  * Converte valores numéricos ou strings monetárias/numéricas em número finito.
  *
- * @param {number|string|null|undefined} valor
- * @returns {number}
+ * @param {number|string|null|undefined} valor - Valor bruto a ser convertido.
+ * @returns {number} Número finito ou `0` quando inválido.
  */
 function parseValorSeguro(valor) {
   if (typeof valor === 'number') {
@@ -54,8 +55,8 @@ function parseValorSeguro(valor) {
 /**
  * Converte Timestamps do Firestore, `Date` ou strings em instância válida de `Date`.
  *
- * @param {*} candidato
- * @returns {Date|null}
+ * @param {*} candidato - Valor de data bruto.
+ * @returns {Date|null} Instância válida de `Date` ou `null`.
  */
 function extrairData(candidato) {
   if (!candidato) return null;
@@ -73,8 +74,8 @@ function extrairData(candidato) {
 /**
  * Formata uma data no padrão `AAAA-MM` para chave de meta mensal.
  *
- * @param {Date} [date=new Date()]
- * @returns {string}
+ * @param {Date} [date=new Date()] - Data de referência.
+ * @returns {string} Chave no formato `AAAA-MM`.
  */
 function obterChaveAnoMes(date = new Date()) {
   const ano = date.getFullYear();
@@ -85,8 +86,8 @@ function obterChaveAnoMes(date = new Date()) {
 /**
  * Formata valor numérico em moeda `BRL` para resumos de auditoria.
  *
- * @param {number} valor
- * @returns {string}
+ * @param {number} valor - Valor numérico.
+ * @returns {string} Valor formatado em `pt-BR` (`R$`).
  */
 function formatarMoedaAuditoria(valor) {
   return new Intl.NumberFormat('pt-BR', {
@@ -98,10 +99,10 @@ function formatarMoedaAuditoria(valor) {
 /**
  * Verifica se uma data pertence ao ano e índice de mês (0-11) informados.
  *
- * @param {Date|null} date
- * @param {number} ano
- * @param {number} mesIndex
- * @returns {boolean}
+ * @param {Date|null} date - Data a verificar.
+ * @param {number} ano - Ano de referência.
+ * @param {number} mesIndex - Índice do mês (`0` a `11`).
+ * @returns {boolean} `true` se pertencer ao ano e mês indicados.
  */
 function pertenceAoMes(date, ano, mesIndex) {
   if (!date) return false;
@@ -111,9 +112,9 @@ function pertenceAoMes(date, ano, mesIndex) {
 /**
  * Calcula variação percentual entre o período atual e o anterior.
  *
- * @param {number} atual
- * @param {number} anterior
- * @param {{ inverterSinal?: boolean }} [opcoes={}]
+ * @param {number} atual - Valor do período atual.
+ * @param {number} anterior - Valor do período anterior.
+ * @param {{ inverterSinal?: boolean }} [opcoes={}] - Opções de cálculo (ex.: inverter semântica para tarefas pendentes).
  * @returns {{ variacaoPct: number, rotulo: string, status: 'positivo'|'negativo'|'neutro', atual: number, anterior: number }}
  */
 function calcularComparativoPercentual(atual, anterior, { inverterSinal = false } = {}) {
@@ -167,8 +168,10 @@ export async function atualizarMetaMensalEmpresa(
   usuario = null,
   metaAnteriorInformada = null
 ) {
+  const tenantId = resolverEmpresaId(empresaId, usuario);
   const valorMeta = parseValorSeguro(novaMeta);
-  if (!empresaId) {
+
+  if (!tenantId) {
     return { sucesso: false, erro: 'Empresa não identificada.' };
   }
   if (!Number.isFinite(valorMeta) || valorMeta <= 0) {
@@ -177,7 +180,7 @@ export async function atualizarMetaMensalEmpresa(
 
   try {
     const chaveMes = obterChaveAnoMes(dataRef);
-    const empresaRef = doc(db, COLECAO_EMPRESAS, empresaId);
+    const empresaRef = doc(db, COLECAO_EMPRESAS, tenantId);
 
     let metaAnteriorNum =
       metaAnteriorInformada !== null && metaAnteriorInformada !== undefined
@@ -198,17 +201,17 @@ export async function atualizarMetaMensalEmpresa(
     });
 
     const nomeEmpresa = String(
-      usuario?.nomeEmpresa || usuario?.empresaNome || empresaId
+      usuario?.nomeEmpresa || usuario?.empresaNome || tenantId
     ).trim();
 
     await registrarAuditoria({
-      empresaId,
+      empresaId: tenantId,
       modulo: 'dashboard',
       acao: 'atualizar',
-      entidadeId: empresaId,
+      entidadeId: tenantId,
       entidadeNome: `Meta Mensal (${chaveMes})`,
       resumo: `Ajustou a meta mensal (${chaveMes}) de ${formatarMoedaAuditoria(metaAnteriorNum)} para ${formatarMoedaAuditoria(valorMeta)}.`,
-      usuario: usuario || { empresaId, nome: nomeEmpresa },
+      usuario: usuario || { empresaId: tenantId, nome: nomeEmpresa },
       antes: {
         chaveMes,
         metaMensal: metaAnteriorNum,
@@ -231,12 +234,15 @@ export async function atualizarMetaMensalEmpresa(
  *
  * @async
  * @param {string} empresaId - ID da empresa.
- * @returns {Promise<Array<Object>>}
+ * @returns {Promise<Array<Object>>} Lista de até 5 contatos recentes.
  */
 export async function buscarContatosRecentes(empresaId) {
+  const tenantId = resolverEmpresaId(empresaId);
+  if (!tenantId) return [];
+
   try {
     const contatosRef = collection(db, COLECAO_CONTATOS);
-    const q = query(contatosRef, where('empresaId', '==', empresaId));
+    const q = query(contatosRef, where('empresaId', '==', tenantId));
     const snapshot = await getDocs(q);
 
     const contatos = snapshot.docs.map((docItem) => ({
@@ -262,10 +268,11 @@ export async function buscarContatosRecentes(empresaId) {
  *
  * @param {string} empresaId - ID da empresa.
  * @param {(resumo: Object) => void} callback - Função chamada sempre que alguma coleção mudar.
- * @returns {() => void} Função para encerrar as assinaturas.
+ * @returns {() => void} Função para encerrar as assinaturas (`unsubscribe`).
  */
 export function escutarDadosDashboard(empresaId, callback) {
-  if (!empresaId) return () => {};
+  const tenantId = resolverEmpresaId(empresaId);
+  if (!tenantId || typeof callback !== 'function') return () => { };
 
   let docsContatos = [];
   let docsNegocios = [];
@@ -283,7 +290,6 @@ export function escutarDadosDashboard(empresaId, callback) {
     const mesAnterior = mesAnteriorDate.getMonth();
     const chaveMesAtual = obterChaveAnoMes(agora);
 
-    // Contatos
     const totalContatos = docsContatos.length;
     const contatosMesAtual = docsContatos.filter((c) =>
       pertenceAoMes(extrairData(c.dataCriacao || c.criadoEm), anoAtual, mesAtual)
@@ -292,7 +298,6 @@ export function escutarDadosDashboard(empresaId, callback) {
       pertenceAoMes(extrairData(c.dataCriacao || c.criadoEm), anoAnterior, mesAnterior)
     ).length;
 
-    // Negócios
     let negociosAbertos = 0;
     let negociosGanhos = 0;
     let receitaGanhaTotal = 0;
@@ -324,7 +329,6 @@ export function escutarDadosDashboard(empresaId, callback) {
       }
     });
 
-    // Tarefas pendentes
     const tarefasPendentesDocs = docsTarefas.filter(
       (t) => !t.concluida && t.status !== 'concluida'
     );
@@ -344,11 +348,10 @@ export function escutarDadosDashboard(empresaId, callback) {
       )
     ).length;
 
-    // Meta mensal (por mês ou padrão da empresa; fallback 10000)
     const metaConfigurada = parseValorSeguro(
       empresaDocData?.metasMensais?.[chaveMesAtual] ??
-        empresaDocData?.metaMensal ??
-        10000
+      empresaDocData?.metaMensal ??
+      10000
     );
     const metaMensal = metaConfigurada > 0 ? metaConfigurada : 10000;
     const receitaMetaAlcance =
@@ -390,7 +393,7 @@ export function escutarDadosDashboard(empresaId, callback) {
   };
 
   const unsubContatos = onSnapshot(
-    query(collection(db, COLECAO_CONTATOS), where('empresaId', '==', empresaId)),
+    query(collection(db, COLECAO_CONTATOS), where('empresaId', '==', tenantId)),
     (snap) => {
       docsContatos = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       emitirResumo();
@@ -398,7 +401,7 @@ export function escutarDadosDashboard(empresaId, callback) {
   );
 
   const unsubNegocios = onSnapshot(
-    query(collection(db, COLECAO_NEGOCIOS), where('empresaId', '==', empresaId)),
+    query(collection(db, COLECAO_NEGOCIOS), where('empresaId', '==', tenantId)),
     (snap) => {
       docsNegocios = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       emitirResumo();
@@ -406,7 +409,7 @@ export function escutarDadosDashboard(empresaId, callback) {
   );
 
   const unsubTarefas = onSnapshot(
-    query(collection(db, COLECAO_TAREFAS), where('empresaId', '==', empresaId)),
+    query(collection(db, COLECAO_TAREFAS), where('empresaId', '==', tenantId)),
     (snap) => {
       docsTarefas = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       emitirResumo();
@@ -418,7 +421,7 @@ export function escutarDadosDashboard(empresaId, callback) {
   );
 
   const unsubUsuarios = onSnapshot(
-    query(collection(db, COLECAO_USUARIOS), where('empresaId', '==', empresaId)),
+    query(collection(db, COLECAO_USUARIOS), where('empresaId', '==', tenantId)),
     (snap) => {
       totalUsuarios = Math.max(1, snap.size);
       emitirResumo();
@@ -430,7 +433,7 @@ export function escutarDadosDashboard(empresaId, callback) {
   );
 
   const unsubEmpresa = onSnapshot(
-    doc(db, COLECAO_EMPRESAS, empresaId),
+    doc(db, COLECAO_EMPRESAS, tenantId),
     (snap) => {
       empresaDocData = snap.exists() ? { id: snap.id, ...snap.data() } : null;
       emitirResumo();

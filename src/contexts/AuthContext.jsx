@@ -40,7 +40,7 @@ function verificarCadastroEmpresaCompleto(empresa) {
 /**
  * Provedor de estado de autenticação, perfil do usuário e empresa ativa.
  *
- * @param {Object} props
+ * @param {Object} props - Propriedades do provedor.
  * @param {import('react').ReactNode} props.children - Componentes filhos da aplicação.
  * @returns {JSX.Element}
  */
@@ -51,7 +51,6 @@ export function AuthProvider({ children }) {
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  // Escuta mudanças no estado de autenticação do Firebase Auth e atualiza custom claims
   useEffect(() => {
     let active = true;
 
@@ -89,11 +88,18 @@ export function AuthProvider({ children }) {
     };
   }, []);
 
-  // Escuta em tempo real o documento do usuário autenticado em `usuarios/{uid}`
   useEffect(() => {
+    let ativo = true;
+
     if (!user?.uid) {
-      setDadosUsuario(null);
-      return;
+      queueMicrotask(() => {
+        if (!ativo) return;
+        setDadosUsuario(null);
+        setDadosEmpresa(null);
+      });
+      return () => {
+        ativo = false;
+      };
     }
 
     const userRef = doc(db, 'usuarios', user.uid);
@@ -101,8 +107,14 @@ export function AuthProvider({ children }) {
     const unsubscribeUser = onSnapshot(
       userRef,
       (snapshot) => {
+        if (!ativo) return;
         if (snapshot.exists()) {
-          setDadosUsuario({ id: snapshot.id, ...snapshot.data() });
+          const data = snapshot.data();
+          setDadosUsuario({
+            id: snapshot.id,
+            ...data,
+            ativo: data?.ativo !== false,
+          });
         } else {
           console.warn('Documento do usuário não encontrado no Firestore.');
           setDadosUsuario(null);
@@ -111,21 +123,31 @@ export function AuthProvider({ children }) {
         setLoading(false);
       },
       (error) => {
+        if (!ativo) return;
         console.error('Erro ao buscar usuário:', error.message);
         setDadosUsuario(null);
+        setDadosEmpresa(null);
         setLoading(false);
       }
     );
 
-    return () => unsubscribeUser();
+    return () => {
+      ativo = false;
+      unsubscribeUser();
+    };
   }, [user?.uid]);
 
-  // Escuta em tempo real o documento da empresa vinculada a `dadosUsuario.empresaId`
   useEffect(() => {
+    let ativo = true;
     const empresaId = dadosUsuario?.empresaId;
-    if (!empresaId) {
-      setDadosEmpresa(null);
-      return;
+
+    if (!empresaId || dadosUsuario?.ativo === false) {
+      queueMicrotask(() => {
+        if (ativo) setDadosEmpresa(null);
+      });
+      return () => {
+        ativo = false;
+      };
     }
 
     const empresaRef = doc(db, 'empresas', empresaId);
@@ -133,6 +155,7 @@ export function AuthProvider({ children }) {
     const unsubscribeEmpresa = onSnapshot(
       empresaRef,
       (snapshot) => {
+        if (!ativo) return;
         if (snapshot.exists()) {
           setDadosEmpresa({ id: snapshot.id, ...snapshot.data() });
         } else {
@@ -140,12 +163,17 @@ export function AuthProvider({ children }) {
         }
       },
       (error) => {
+        if (!ativo) return;
         console.error('Erro ao buscar empresa:', error.message);
+        setDadosEmpresa(null);
       }
     );
 
-    return () => unsubscribeEmpresa();
-  }, [dadosUsuario?.empresaId]);
+    return () => {
+      ativo = false;
+      unsubscribeEmpresa();
+    };
+  }, [dadosUsuario?.empresaId, dadosUsuario?.ativo]);
 
   /**
    * Encerra a sessão no Firebase Auth e exibe feedback apropriado ao usuário.

@@ -20,8 +20,6 @@ import {
   verificarERegistrarIdempotencia,
 } from './_webhookGuard.js';
 
-const db = getAdminDb();
-
 const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN;
 const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
 const WHATSAPP_APP_SECRET = process.env.WHATSAPP_APP_SECRET;
@@ -29,6 +27,15 @@ const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
 const GROQ_API_KEY = process.env.GROQ_API_KEY;
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 const TIMEOUT_IA_MS = 6000;
+
+/**
+ * Obtém a instância do Firestore Admin SDK sob demanda.
+ *
+ * @returns {import('firebase-admin/firestore').Firestore}
+ */
+function obterDb() {
+  return getAdminDb();
+}
 
 /**
  * Resolve o ID da empresa (tenant) associada ao webhook do WhatsApp.
@@ -238,6 +245,7 @@ function ehSaudacaoOuAgradecimento(texto = '') {
  * @returns {Promise<Array<Object>>}
  */
 async function buscarProdutosEmpresa(empresaId) {
+  const db = obterDb();
   try {
     const snap = await db
       .collection('produtos')
@@ -265,7 +273,7 @@ async function buscarProdutosEmpresa(empresaId) {
  * @returns {Promise<{matchedCliente: boolean, contatoId: string|null, clienteNome: string, alertaGerado: boolean}>}
  */
 export async function processarRecompraOuNovoPedidoCliente({
-  db: firestoreDb = db,
+  db: firestoreDb = obterDb(),
   empresaId,
   telefone = '',
   email = '',
@@ -378,6 +386,7 @@ async function localizarContatoExistente({
   nome = '',
   empresaCliente = '',
 }) {
+  const db = obterDb();
   const snap = await db.collection('contatos').where('empresaId', '==', empresaId).get();
   if (snap.empty) return null;
 
@@ -440,9 +449,9 @@ async function extrairDadosLead({
   const nomeConhecido = contatoExistente?.nome || nomePerfilWa || 'Lead WhatsApp';
   const resumoHistorico = Array.isArray(historico)
     ? historico
-        .slice(-6)
-        .map((h) => `${h.role === 'assistant' ? 'Atendente' : 'Cliente'}: ${h.text}`)
-        .join('\n')
+      .slice(-6)
+      .map((h) => `${h.role === 'assistant' ? 'Atendente' : 'Cliente'}: ${h.text}`)
+      .join('\n')
     : '';
 
   const listaProdutos =
@@ -534,7 +543,8 @@ Retorne APENAS JSON válido com: nome, telefone, interesse, quantidade, empresa,
 }
 
 /**
- * Cria ou atualiza contato e negócio no Firestore dentro do `empresaId` resolvido.
+ * Cria ou atualiza contato e negócio no Firestore dentro do `empresaId` resolvido,
+ * evitando duplicar negócios em mensagens consecutivas da mesma sessão.
  *
  * @param {Object} params
  * @returns {Promise<Object>}
@@ -547,6 +557,7 @@ async function gerarOuAtualizarLeadNoCRM({
   sessaoAtual,
   catalogoProdutos,
 }) {
+  const db = obterDb();
   const agora = Timestamp.now();
   const agoraIso = new Date().toISOString();
   const telefoneFinal = normalizarTelefone(dados.telefone) || normalizarTelefone(remetenteWa);
@@ -558,11 +569,11 @@ async function gerarOuAtualizarLeadNoCRM({
 
   const itemPedido = temPedidoValido
     ? normalizarItemComCatalogo(
-        { produto: interesseFinal, quantidade, dataSolicitacao: agoraIso },
-        catalogoProdutos,
-        0,
-        'whatsapp'
-      )
+      { produto: interesseFinal, quantidade, dataSolicitacao: agoraIso },
+      catalogoProdutos,
+      0,
+      'whatsapp'
+    )
     : null;
 
   let negocioId = sessaoAtual?.ultimoNegocioId || null;
@@ -632,6 +643,34 @@ async function gerarOuAtualizarLeadNoCRM({
   }
 
   if (itemPedido) {
+    if (negocioId) {
+      const negocioRef = db.collection('negocios').doc(negocioId);
+      const negocioSnap = await negocioRef.get();
+      if (negocioSnap.exists && negocioSnap.data()?.empresaId === empresaId) {
+        const atual = negocioSnap.data();
+        const pedidosAtuais = Array.isArray(atual.pedidos) ? atual.pedidos : [];
+        const pedidosAtualizados = [...pedidosAtuais, itemPedido];
+        const valorTotal = pedidosAtualizados.reduce(
+          (acc, p) => acc + toNumeroSeguro(p.subtotal, 0),
+          0
+        );
+
+        await negocioRef.update({
+          contatoId,
+          contato: nomeFinal,
+          contatoNome: nomeFinal,
+          telefone: telefoneFinal,
+          pedidos: pedidosAtualizados,
+          produtos: pedidosAtualizados,
+          valor: valorTotal,
+          valorTotal,
+          observacoes: `${atual.observacoes || ''} | Nova mensagem: "${textoOriginal}"`.trim(),
+          atualizadoEm: FieldValue.serverTimestamp(),
+        });
+        return { contatoId, negocioId, nomeFinal, telefoneFinal, interesseFinal, ehCliente };
+      }
+    }
+
     const valorInicial = toNumeroSeguro(itemPedido.subtotal, 0);
     const novoNegocio = await db.collection('negocios').add({
       empresaId,
@@ -726,6 +765,7 @@ export default async function handler(req, res) {
   }
 
   try {
+    const db = obterDb();
     const value = req.body?.entry?.[0]?.changes?.[0]?.value;
     const message = value?.messages?.[0];
 

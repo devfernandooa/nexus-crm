@@ -1,4 +1,15 @@
-import { useState, useEffect, useRef } from 'react';
+/**
+ * @fileoverview Componente de notificações em tempo real de novos leads e solicitações de compra.
+ *
+ * Responsabilidades:
+ * - Escutar alterações na coleção `contatos` (novos leads) e `solicitacoes_compra` (recompras de clientes).
+ * - Reproduzir aviso sonoro discreto e exibir toasts interativos com navegação rápida.
+ * - Permitir marcar notificações individuais ou todas como lidas com persistência quando aplicável.
+ *
+ * @module components/NotificacoesLeads
+ */
+
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { collection, query, where, onSnapshot, doc, updateDoc } from 'firebase/firestore';
 import { db } from '@/firebase-config';
@@ -6,6 +17,11 @@ import { useAuth } from '@/hooks/useAuth';
 import { Bell, UserPlus, ShoppingBag, CheckCheck, MessageSquare, Send } from 'lucide-react';
 import toast from 'react-hot-toast';
 
+/**
+ * Reproduz um curto chime sonoro via Web Audio API quando chega uma nova notificação.
+ *
+ * @returns {void}
+ */
 function tocarSomNotificacao() {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -37,6 +53,12 @@ function tocarSomNotificacao() {
   }
 }
 
+/**
+ * Identifica o canal de origem e limpa prefixos de observação de um lead/contato.
+ *
+ * @param {Object} lead - Documento de lead/contato.
+ * @returns {{canal: 'CRM'|'Telegram'|'WhatsApp', detalhesLimpos: string}}
+ */
 function extrairCanalEDetalhes(lead) {
   const obs = lead.observacoes || '';
   const origemBruta = String(lead.origem || '').toLowerCase();
@@ -57,6 +79,11 @@ function extrairCanalEDetalhes(lead) {
   return { canal, detalhesLimpos };
 }
 
+/**
+ * Sino e central de notificações em tempo real para leads e solicitações de compra.
+ *
+ * @returns {JSX.Element}
+ */
 export default function NotificacoesLeads() {
   const { dadosUsuario } = useAuth();
   const navigate = useNavigate();
@@ -68,6 +95,82 @@ export default function NotificacoesLeads() {
   const primeiraCargaComprasRef = useRef(true);
 
   const naoLidas = notificacoes.filter((n) => !n.lida).length;
+
+  const marcarComoLida = useCallback(async (notif) => {
+    setNotificacoes((prev) =>
+      prev.map((n) => (n.id === notif.id ? { ...n, lida: true } : n))
+    );
+    if (notif.colecao === 'solicitacoes_compra' && notif.docId) {
+      try {
+        await updateDoc(doc(db, 'solicitacoes_compra', notif.docId), { lida: true });
+      } catch (e) {
+        console.warn('Não foi possível marcar solicitação como lida:', e);
+      }
+    }
+  }, []);
+
+  const dispararToast = useCallback(
+    (notif) => {
+      const ehRecompra = notif.categoria === 'recompra';
+
+      toast.custom(
+        (t) => (
+          <div
+            onClick={() => {
+              toast.dismiss(t.id);
+              marcarComoLida(notif);
+              navigate(ehRecompra ? '/app/contatos?tipo=clientes' : '/app/contatos?tipo=leads');
+            }}
+            className={`${t.visible ? 'animate-enter' : 'animate-leave'
+              } max-w-md w-full bg-white dark:bg-[#0b192c] shadow-2xl rounded-xl pointer-events-auto flex ring-1 ${ehRecompra
+                ? 'ring-amber-500/60 border border-amber-300 dark:border-amber-500/40'
+                : 'ring-emerald-500/50 border border-emerald-200 dark:border-emerald-500/40'
+              } cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/90 transition-all p-4 gap-3.5`}
+          >
+            <div
+              className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 ${ehRecompra
+                  ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
+                  : 'bg-emerald-100 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400'
+                }`}
+            >
+              {ehRecompra ? <ShoppingBag size={22} /> : <UserPlus size={22} />}
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <p
+                    className={`text-xs font-bold uppercase tracking-wider ${ehRecompra
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                  >
+                    {ehRecompra ? 'Cliente Quer Comprar!' : 'Novo Lead!'}
+                  </p>
+                  <span
+                    className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md ${notif.canal === 'Telegram'
+                        ? 'bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300'
+                        : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                      }`}
+                  >
+                    {notif.canal}
+                  </span>
+                </div>
+                <span className="text-xs font-medium text-slate-400">{notif.hora}</span>
+              </div>
+              <p className="text-sm font-bold text-slate-900 dark:text-white truncate mt-1">
+                {notif.nome}
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 mt-0.5">
+                {notif.interesse || notif.telefone || 'Clique para ver detalhes'}
+              </p>
+            </div>
+          </div>
+        ),
+        { duration: 8000, position: 'top-right' }
+      );
+    },
+    [marcarComoLida, navigate]
+  );
 
   useEffect(() => {
     function handleClickFora(e) {
@@ -111,9 +214,9 @@ export default function NotificacoesLeads() {
                 timestamp: c.dataCriacao?.seconds || 0,
                 hora: c.dataCriacao?.toDate
                   ? c.dataCriacao.toDate().toLocaleTimeString('pt-BR', {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })
                   : '',
                 lida: true,
               };
@@ -165,7 +268,7 @@ export default function NotificacoesLeads() {
     );
 
     return () => unsubscribe();
-  }, [dadosUsuario?.empresaId]);
+  }, [dadosUsuario?.empresaId, dispararToast]);
 
   // Listener 2: Solicitações de compra de Clientes já cadastrados
   useEffect(() => {
@@ -197,9 +300,9 @@ export default function NotificacoesLeads() {
               timestamp: item.criadoEm?.seconds || 0,
               hora: item.criadoEm?.toDate
                 ? item.criadoEm.toDate().toLocaleTimeString('pt-BR', {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })
                 : '',
               lida: Boolean(item.lida),
             }));
@@ -243,90 +346,12 @@ export default function NotificacoesLeads() {
     );
 
     return () => unsubscribe();
-  }, [dadosUsuario?.empresaId]);
-
-  function dispararToast(notif) {
-    const ehRecompra = notif.categoria === 'recompra';
-
-    toast.custom(
-      (t) => (
-        <div
-          onClick={() => {
-            toast.dismiss(t.id);
-            marcarComoLida(notif);
-            navigate(ehRecompra ? '/app/contatos?tipo=clientes' : '/app/contatos?tipo=leads');
-          }}
-          className={`${
-            t.visible ? 'animate-enter' : 'animate-leave'
-          } max-w-md w-full bg-white dark:bg-[#0b192c] shadow-2xl rounded-xl pointer-events-auto flex ring-1 ${
-            ehRecompra
-              ? 'ring-amber-500/60 border border-amber-300 dark:border-amber-500/40'
-              : 'ring-emerald-500/50 border border-emerald-200 dark:border-emerald-500/40'
-          } cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/90 transition-all p-4 gap-3.5`}
-        >
-          <div
-            className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 ${
-              ehRecompra
-                ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
-                : 'bg-emerald-100 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400'
-            }`}
-          >
-            {ehRecompra ? <ShoppingBag size={22} /> : <UserPlus size={22} />}
-          </div>
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <p
-                  className={`text-xs font-bold uppercase tracking-wider ${
-                    ehRecompra
-                      ? 'text-amber-700 dark:text-amber-400'
-                      : 'text-emerald-600 dark:text-emerald-400'
-                  }`}
-                >
-                  {ehRecompra ? 'Cliente Quer Comprar!' : 'Novo Lead!'}
-                </p>
-                <span
-                  className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md ${
-                    notif.canal === 'Telegram'
-                      ? 'bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300'
-                      : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
-                  }`}
-                >
-                  {notif.canal}
-                </span>
-              </div>
-              <span className="text-xs font-medium text-slate-400">{notif.hora}</span>
-            </div>
-            <p className="text-sm font-bold text-slate-900 dark:text-white truncate mt-1">
-              {notif.nome}
-            </p>
-            <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 mt-0.5">
-              {notif.interesse || notif.telefone || 'Clique para ver detalhes'}
-            </p>
-          </div>
-        </div>
-      ),
-      { duration: 8000, position: 'top-right' }
-    );
-  }
-
-  async function marcarComoLida(notif) {
-    setNotificacoes((prev) =>
-      prev.map((n) => (n.id === notif.id ? { ...n, lida: true } : n))
-    );
-    if (notif.colecao === 'solicitacoes_compra' && notif.docId) {
-      try {
-        await updateDoc(doc(db, 'solicitacoes_compra', notif.docId), { lida: true });
-      } catch (e) {
-        console.warn('Não foi possível marcar solicitação como lida:', e);
-      }
-    }
-  }
+  }, [dadosUsuario?.empresaId, dispararToast]);
 
   function marcarTodasComoLidas() {
     notificacoes.forEach((n) => {
       if (!n.lida && n.colecao === 'solicitacoes_compra' && n.docId) {
-        updateDoc(doc(db, 'solicitacoes_compra', n.docId), { lida: true }).catch(() => {});
+        updateDoc(doc(db, 'solicitacoes_compra', n.docId), { lida: true }).catch(() => { });
       }
     });
     setNotificacoes((prev) => prev.map((n) => ({ ...n, lida: true })));
@@ -394,22 +419,20 @@ export default function NotificacoesLeads() {
                           : '/app/contatos?tipo=leads'
                       );
                     }}
-                    className={`w-full text-left px-4 py-3.5 flex items-start gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors ${
-                      !item.lida
+                    className={`w-full text-left px-4 py-3.5 flex items-start gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors ${!item.lida
                         ? ehRecompra
                           ? 'bg-amber-50/70 dark:bg-amber-500/15'
                           : 'bg-emerald-50/70 dark:bg-emerald-500/15'
                         : ''
-                    }`}
+                      }`}
                   >
                     <div
-                      className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${
-                        ehRecompra
+                      className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${ehRecompra
                           ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
                           : item.canal === 'Telegram'
-                          ? 'bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300'
-                          : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
-                      }`}
+                            ? 'bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300'
+                            : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                        }`}
                     >
                       {ehRecompra ? (
                         <ShoppingBag size={16} />
@@ -432,13 +455,12 @@ export default function NotificacoesLeads() {
                             </span>
                           )}
                           <span
-                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
-                              item.canal === 'Telegram'
+                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${item.canal === 'Telegram'
                                 ? 'bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300'
                                 : item.canal === 'WhatsApp'
-                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
-                                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                            }`}
+                                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                              }`}
                           >
                             {item.canal}
                           </span>
@@ -455,9 +477,8 @@ export default function NotificacoesLeads() {
 
                     {!item.lida && (
                       <span
-                        className={`w-2.5 h-2.5 rounded-full shrink-0 mt-2 ${
-                          ehRecompra ? 'bg-amber-500' : 'bg-emerald-500'
-                        }`}
+                        className={`w-2.5 h-2.5 rounded-full shrink-0 mt-2 ${ehRecompra ? 'bg-amber-500' : 'bg-emerald-500'
+                          }`}
                       />
                     )}
                   </button>

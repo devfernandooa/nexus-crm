@@ -378,10 +378,14 @@ async function processarSessoesOciosas(db, empresaId) {
     );
 
     if (resultado && data.chatId) {
-      await enviarMensagemTelegram(
-        data.chatId,
-        `Como ficamos 1 minutinho sem resposta, já fechei e enviei seu pedido (${resultado.resumoProdutos}) para a equipe comercial. Se precisar de mais algum item depois, é só chamar por aqui!`
-      );
+      try {
+        await enviarMensagemTelegram(
+          data.chatId,
+          `Como ficamos 1 minutinho sem resposta, já fechei e enviei seu pedido (${resultado.resumoProdutos}) para a equipe comercial. Se precisar de mais algum item depois, é só chamar por aqui!`
+        );
+      } catch (err) {
+        console.warn('Falha ao notificar encerramento por ociosidade no Telegram:', err.message);
+      }
     } else {
       await docSnap.ref.set(
         { aguardandoResposta: false, atualizadoEm: FieldValue.serverTimestamp() },
@@ -457,16 +461,24 @@ Responda apenas em JSON válido com: respostaTelegram, intencao, encerrarPedido,
     const json = await resp.json();
     const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
     const parsed = JSON.parse(rawText);
+    const respostaSegura =
+      typeof parsed?.respostaTelegram === 'string' && parsed.respostaTelegram.trim()
+        ? parsed.respostaTelegram.trim()
+        : 'Como posso ajudar hoje?';
 
     return {
       modoResposta: 'ia',
       latenciaIAMs: Date.now() - inicioMs,
-      respostaTelegram: parsed.respostaTelegram || 'Como posso ajudar hoje?',
-      intencao: parsed.intencao || 'geral',
-      encerrarPedido: Boolean(parsed.encerrarPedido),
-      observacaoSolicitacao: parsed.observacaoSolicitacao || '',
-      dadosExtraidos: parsed.dadosExtraidos || {},
-      itensPedido: Array.isArray(parsed.itensPedido) ? parsed.itensPedido : [],
+      respostaTelegram: respostaSegura,
+      intencao: typeof parsed?.intencao === 'string' ? parsed.intencao : 'geral',
+      encerrarPedido: Boolean(parsed?.encerrarPedido),
+      observacaoSolicitacao:
+        typeof parsed?.observacaoSolicitacao === 'string' ? parsed.observacaoSolicitacao : '',
+      dadosExtraidos:
+        parsed?.dadosExtraidos && typeof parsed.dadosExtraidos === 'object'
+          ? parsed.dadosExtraidos
+          : {},
+      itensPedido: Array.isArray(parsed?.itensPedido) ? parsed.itensPedido : [],
     };
   } catch (err) {
     console.warn('Falha/timeout na IA do Telegram:', err?.message || err);

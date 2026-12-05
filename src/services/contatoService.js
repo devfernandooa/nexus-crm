@@ -65,7 +65,7 @@ export function normalizarTelefoneSemDDI(telefone = '') {
 export function escutarContatos(empresaId, callback) {
   const idLimpo = String(empresaId || '').trim();
   if (!idLimpo || typeof callback !== 'function') {
-    return () => {};
+    return () => { };
   }
 
   const q = query(
@@ -133,9 +133,8 @@ export async function adicionarContato(dados, empresaId, usuario = null) {
       acao: 'criar',
       entidadeId: docRef.id,
       entidadeNome: payload.nome || docRef.id,
-      resumo: `Criou contato "${payload.nome || 'Sem nome'}" (${
-        tipoInicial === 'cliente' ? 'Cliente' : 'Lead'
-      })`,
+      resumo: `Criou contato "${payload.nome || 'Sem nome'}" (${tipoInicial === 'cliente' ? 'Cliente' : 'Lead'
+        })`,
       usuario,
       depois: { id: docRef.id, ...payload },
     });
@@ -176,13 +175,11 @@ export async function atualizarContato(contatoId, dadosAtualizados, usuario = nu
       verificarPertencimentoTenant(dadosAntes, tenantId);
     }
 
-    // Impede mutação de campos imutáveis de tenant/criação
-    const {
-      empresaId: _ignorarEmpresaId,
-      criadoEm: _ignorarCriadoEm,
-      id: _ignorarId,
-      ...camposEditaveis
-    } = dadosAtualizados || {};
+    // Impede mutação de campos imutáveis de tenant, identificador ou data de criação.
+    const camposEditaveis = { ...(dadosAtualizados || {}) };
+    delete camposEditaveis.empresaId;
+    delete camposEditaveis.criadoEm;
+    delete camposEditaveis.id;
 
     const payload = {
       ...camposEditaveis,

@@ -1,3 +1,13 @@
+/**
+ * @fileoverview Layout principal da área autenticada do Nexus Hub.
+ *
+ * Responsabilidades:
+ * - Renderizar a barra lateral (`Sidebar`), cabeçalho mobile, área de rotas (`Outlet`) e banner de nova versão.
+ * - Monitorizar a inatividade do utilizador, exibir aviso antes de expirar e encerrar a sessão via Firebase Auth.
+ *
+ * @module components/layouts/Layout
+ */
+
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Outlet, useNavigate } from 'react-router-dom';
 import { Menu, Clock, ShieldAlert } from 'lucide-react';
@@ -7,16 +17,30 @@ import toast from 'react-hot-toast';
 import Sidebar from './Sidebar';
 import BannerNovaVersao from '@/components/ui/BannerNovaVersao';
 
-const TEMPO_INATIVIDADE_MS = 30 * 60 * 1000; // 30 minutos (para teste rápido use ex: 15 * 1000)
-const AVISO_RESTANTE_MS = 60 * 1000;         // Último 1 minuto (para teste rápido use ex: 8 * 1000)
+/**
+ * Tempo limite de inatividade antes de encerrar a sessão (30 minutos).
+ * @type {number}
+ */
+const TEMPO_INATIVIDADE_MS = 30 * 60 * 1000;
 
+/**
+ * Janela final antes da expiração em que o modal de aviso é exibido (1 minuto).
+ * @type {number}
+ */
+const AVISO_RESTANTE_MS = 60 * 1000;
+
+/**
+ * Estrutura base das páginas internas com controlo de inatividade e navegação responsiva.
+ *
+ * @returns {JSX.Element}
+ */
 export default function Layout() {
-
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [mostrarAvisoSessao, setMostrarAvisoSessao] = useState(false);
   const [segundosRestantes, setSegundosRestantes] = useState(60);
 
-  const ultimaAtividadeRef = useRef(Date.now());
+  // Inicializado em 0 para manter a renderização pura; preenchido dentro do efeito de montagem.
+  const ultimaAtividadeRef = useRef(0);
   const expirouRef = useRef(false);
   const avisoAbertoRef = useRef(false);
   const navigate = useNavigate();
@@ -50,12 +74,13 @@ export default function Layout() {
   }, []);
 
   useEffect(() => {
+    const instanteInicial = Date.now();
     expirouRef.current = false;
-    ultimaAtividadeRef.current = Date.now();
-    let ultimoReset = Date.now();
+    ultimaAtividadeRef.current = instanteInicial;
+    let ultimoReset = instanteInicial;
 
     const registrarAtividade = () => {
-      // Enquanto o modal de aviso estiver visível, exige clicar em "Continuar sessão"
+      // Enquanto o modal de aviso estiver visível, exige clicar em "Continuar sessão".
       if (avisoAbertoRef.current || expirouRef.current) return;
 
       const agora = Date.now();
@@ -97,9 +122,7 @@ export default function Layout() {
   }, [encerrarPorInatividade]);
 
   return (
-
     <div className="flex w-full h-screen bg-[#F8FAFC] dark:bg-slate-950 transition-colors duration-200 overflow-hidden">
-
       {/* Overlay escuro para mobile */}
       {isSidebarOpen && (
         <div
