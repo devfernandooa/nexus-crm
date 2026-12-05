@@ -129,8 +129,8 @@ export default function NotificacoesLeads() {
           >
             <div
               className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 ${ehRecompra
-                  ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
-                  : 'bg-emerald-100 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400'
+                ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
+                : 'bg-emerald-100 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400'
                 }`}
             >
               {ehRecompra ? <ShoppingBag size={22} /> : <UserPlus size={22} />}
@@ -140,16 +140,16 @@ export default function NotificacoesLeads() {
                 <div className="flex items-center gap-1.5">
                   <p
                     className={`text-xs font-bold uppercase tracking-wider ${ehRecompra
-                        ? 'text-amber-700 dark:text-amber-400'
-                        : 'text-emerald-600 dark:text-emerald-400'
+                      ? 'text-amber-700 dark:text-amber-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
                       }`}
                   >
                     {ehRecompra ? 'Cliente Quer Comprar!' : 'Novo Lead!'}
                   </p>
                   <span
                     className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md ${notif.canal === 'Telegram'
-                        ? 'bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300'
-                        : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                      ? 'bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300'
+                      : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
                       }`}
                   >
                     {notif.canal}
@@ -355,7 +355,7 @@ export default function NotificacoesLeads() {
       }
     });
     setNotificacoes((prev) => prev.map((n) => ({ ...n, lida: true })));
-  }, [notificacoes]);
+  }
 
   return (
     <div className="relative" ref={dropdownRef}>
@@ -420,18 +420,18 @@ export default function NotificacoesLeads() {
                       );
                     }}
                     className={`w-full text-left px-4 py-3.5 flex items-start gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors ${!item.lida
-                        ? ehRecompra
-                          ? 'bg-amber-50/70 dark:bg-amber-500/15'
-                          : 'bg-emerald-50/70 dark:bg-emerald-500/15'
-                        : ''
+                      ? ehRecompra
+                        ? 'bg-amber-50/70 dark:bg-amber-500/15'
+                        : 'bg-emerald-50/70 dark:bg-emerald-500/15'
+                      : ''
                       }`}
                   >
                     <div
                       className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${ehRecompra
-                          ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
-                          : item.canal === 'Telegram'
-                            ? 'bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300'
-                            : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                        ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
+                        : item.canal === 'Telegram'
+                          ? 'bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300'
+                          : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
                         }`}
                     >
                       {ehRecompra ? (
@@ -456,10 +456,10 @@ export default function NotificacoesLeads() {
                           )}
                           <span
                             className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${item.canal === 'Telegram'
-                                ? 'bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300'
-                                : item.canal === 'WhatsApp'
-                                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
-                                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                              ? 'bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300'
+                              : item.canal === 'WhatsApp'
+                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
                               }`}
                           >
                             {item.canal}
