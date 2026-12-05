@@ -355,7 +355,7 @@ export default function NotificacoesLeads() {
       }
     });
     setNotificacoes((prev) => prev.map((n) => ({ ...n, lida: true })));
-  }
+  }, [notificacoes]);
 
   return (
     <div className="relative" ref={dropdownRef}>

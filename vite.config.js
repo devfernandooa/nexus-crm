@@ -14,25 +14,29 @@ const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 
 function gerarVersionJsonPlugin() {
   return {
     name: 'gerar-version-json',
+    apply: 'build',
     buildStart() {
       const publicDir = path.resolve(__dirname, 'public');
+      const versionPath = path.join(publicDir, 'version.json');
       fs.mkdirSync(publicDir, { recursive: true });
+
+      let existente = {};
+      if (fs.existsSync(versionPath)) {
+        try {
+          existente = JSON.parse(fs.readFileSync(versionPath, 'utf-8'));
+        } catch {
+          existente = {};
+        }
+      }
 
       const payload = {
         version: pkg.version,
-        data: new Date().toISOString(),
-        obrigatoria: false,
-        destaques: [
-          'Lembretes com horário e escala de cores por prazo em Minhas Tarefas',
-          'Isolamento individual de tarefas por usuário',
-          'Melhorias de performance e segurança',
-        ],
+        data: existente.data || new Date().toISOString(),
+        obrigatoria: existente.obrigatoria ?? false,
+        destaques: Array.isArray(existente.destaques) ? existente.destaques : [],
       };
 
-      fs.writeFileSync(
-        path.join(publicDir, 'version.json'),
-        JSON.stringify(payload, null, 2)
-      );
+      fs.writeFileSync(versionPath, JSON.stringify(payload, null, 2) + '\n');
     },
   };
 }
