@@ -237,8 +237,15 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
   const [horaVencimentoTarefa, setHoraVencimentoTarefa] = useState('09:00');
   const [salvandoTarefa, setSalvandoTarefa] = useState(false);
 
+  // Sincroniza o espelho local do negócio via microtask quando a prop `negocio` muda
   useEffect(() => {
-    setNegocioLocal(negocio);
+    let ativo = true;
+    queueMicrotask(() => {
+      if (ativo) setNegocioLocal(negocio);
+    });
+    return () => {
+      ativo = false;
+    };
   }, [negocio]);
 
   const negocioAtivo = negocioLocal || negocio;
@@ -346,7 +353,9 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
       tipo: a.tipo || 'nota',
       descricao: a.descricao,
       autorNome: a.autorNome || 'Equipe',
-      timestampMs: a.dataCriacao?.toMillis?.() || Date.now(),
+      timestampMs:
+        a.dataCriacao?.toMillis?.() ??
+        (a.dataCriacao?.seconds ? a.dataCriacao.seconds * 1000 : 0),
       dataExibicao: fmtDateTime(a.dataCriacao),
       podeExcluir: true,
     }));
@@ -756,8 +765,8 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
                 {negocioAtivo.contatoId && (
                   <span
                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide border ${isRecompra
-                        ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-200/80 dark:border-amber-500/30'
-                        : 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-200/80 dark:border-sky-500/30'
+                      ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-200/80 dark:border-amber-500/30'
+                      : 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-200/80 dark:border-sky-500/30'
                       }`}
                   >
                     {isRecompra ? (
@@ -903,8 +912,8 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
                     <div
                       key={p.id}
                       className={`flex justify-between items-center p-3 ${i !== itensNormalizados.length - 1
-                          ? 'border-b border-slate-100 dark:border-slate-700/50'
-                          : ''
+                        ? 'border-b border-slate-100 dark:border-slate-700/50'
+                        : ''
                         }`}
                     >
                       <div className="flex items-center gap-3">
@@ -952,8 +961,8 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
                       type="button"
                       onClick={() => setTipoAtividade(item.id)}
                       className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition-all ${selecionado
-                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
                         }`}
                     >
                       <Icone size={12} />
@@ -1052,8 +1061,8 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
                   type="button"
                   onClick={() => setFiltroAtividades(f.id)}
                   className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${filtroAtividades === f.id
-                      ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
-                      : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
                     }`}
                 >
                   {f.label}
@@ -1091,8 +1100,8 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
                           onClick={() => handleAlternarTarefa(t)}
                           title={t.concluida ? 'Reabrir tarefa' : 'Marcar como concluída'}
                           className={`mt-0.5 p-1 rounded-full transition-colors ${t.concluida
-                              ? 'bg-emerald-100 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300'
-                              : 'bg-slate-100 text-slate-400 hover:text-emerald-600 dark:bg-slate-700'
+                            ? 'bg-emerald-100 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300'
+                            : 'bg-slate-100 text-slate-400 hover:text-emerald-600 dark:bg-slate-700'
                             }`}
                         >
                           {t.concluida ? <CheckCircle size={14} /> : <Clock size={14} />}
@@ -1101,8 +1110,8 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
                         <div className="flex-1 min-w-0">
                           <p
                             className={`text-xs sm:text-sm font-medium ${t.concluida
-                                ? 'line-through text-slate-400'
-                                : 'text-slate-900 dark:text-white'
+                              ? 'line-through text-slate-400'
+                              : 'text-slate-900 dark:text-white'
                               }`}
                           >
                             {t.titulo}
@@ -1239,8 +1248,8 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
                     <div
                       key={p.id}
                       className={`p-3 flex flex-col gap-2 ${i !== itensNormalizados.length - 1
-                          ? 'border-b border-slate-100 dark:border-slate-700/50'
-                          : ''
+                        ? 'border-b border-slate-100 dark:border-slate-700/50'
+                        : ''
                         }`}
                     >
                       <div className="flex justify-between items-start gap-2">
@@ -1399,8 +1408,8 @@ export default function NegocioDrawer({ negocio, isOpen, onClose, onEdit }) {
             {
               id: 'atividades',
               label: `Atividades${atividades.length + tarefasVinculadas.length > 0
-                  ? ` (${atividades.length + tarefasVinculadas.length})`
-                  : ''
+                ? ` (${atividades.length + tarefasVinculadas.length})`
+                : ''
                 }`,
               icon: <Calendar size={14} />,
             },

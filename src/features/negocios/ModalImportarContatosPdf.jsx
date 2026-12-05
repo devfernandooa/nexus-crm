@@ -1,3 +1,15 @@
+/**
+ * @fileoverview Modal de importação em lote de Contatos via ficheiro PDF no Nexus Hub.
+ *
+ * Responsabilidades:
+ * - Carregar vendedores ativos da empresa para atribuição de responsável padrão.
+ * - Extrair linhas de texto de ficheiros `.pdf`, gerar pré-visualização com deteção de
+ *   duplicidades e permitir edição manual inline antes da importação.
+ * - Enviar as linhas válidas selecionadas para persistência em lote.
+ *
+ * @module features/negocios/ModalImportarContatosPdf
+ */
+
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { db } from '@/firebase-config';
@@ -17,6 +29,18 @@ import {
   Loader2,
 } from 'lucide-react';
 
+/**
+ * Modal interativo para importar contatos a partir de um ficheiro PDF textual.
+ *
+ * @param {Object} props - Propriedades do modal.
+ * @param {boolean} props.isOpen - Controla a visibilidade do modal.
+ * @param {() => void} props.onClose - Callback para fechar o modal.
+ * @param {Array<Object>} [props.contatosExistentes=[]] - Lista de contatos já existentes na empresa.
+ * @param {string} props.empresaId - ID da empresa para consulta de vendedores.
+ * @param {string} [props.uidAtual=''] - UID padrão caso nenhum vendedor seja selecionado.
+ * @param {(linhas: Array<Object>, opcoes: {modoDuplicado: string}) => Promise<void>|void} props.onImportarLote - Callback de importação.
+ * @returns {JSX.Element}
+ */
 export default function ModalImportarContatosPdf({
   isOpen,
   onClose,
@@ -48,7 +72,7 @@ export default function ModalImportarContatosPdf({
       q,
       (snapshot) => {
         const lista = snapshot.docs
-          .map((doc) => ({ id: doc.id, ...doc.data() }))
+          .map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }))
           .filter(
             (u) =>
               u.ativo !== false &&
@@ -65,18 +89,28 @@ export default function ModalImportarContatosPdf({
     return () => unsub();
   }, [empresaId]);
 
+  // Limpa e reinicializa o estado do modal em microtask ao abrir para evitar setState síncrono em efeito
   useEffect(() => {
     if (!isOpen) return;
-    setNomeArquivo('');
-    setLinhasExtraidas([]);
-    setEdicoesManuais({});
-    setSelecionadosMap({});
-    setProcessandoPdf(false);
-    setStatusPadrao('Novo');
-    setVendedorId(uidAtual || '');
-    setMeioContatoPadrao('');
-    setModoDuplicado('ignorar');
-    setImportando(false);
+    let ativo = true;
+
+    queueMicrotask(() => {
+      if (!ativo) return;
+      setNomeArquivo('');
+      setLinhasExtraidas([]);
+      setEdicoesManuais({});
+      setSelecionadosMap({});
+      setProcessandoPdf(false);
+      setStatusPadrao('Novo');
+      setVendedorId(uidAtual || '');
+      setMeioContatoPadrao('');
+      setModoDuplicado('ignorar');
+      setImportando(false);
+    });
+
+    return () => {
+      ativo = false;
+    };
   }, [isOpen, uidAtual]);
 
   const vendedorSelecionado = useMemo(
@@ -112,6 +146,7 @@ export default function ModalImportarContatosPdf({
     vendedorSelecionado,
     vendedorId,
     uidAtual,
+    vendedorNome,
   ]);
 
   const linhasPreview = useMemo(() => {
@@ -133,8 +168,8 @@ export default function ModalImportarContatosPdf({
 
       const valido = Boolean(
         (nome && nome.trim().length >= 2) ||
-          telefoneDig.length >= 8 ||
-          (email && email.includes('@'))
+        telefoneDig.length >= 8 ||
+        (email && email.includes('@'))
       );
 
       return {
@@ -153,28 +188,45 @@ export default function ModalImportarContatosPdf({
     });
   }, [linhasBase, edicoesManuais]);
 
+  // Sincroniza a seleção padrão das linhas de pré-visualização via microtask
   useEffect(() => {
-    if (!linhasPreview.length) {
-      setSelecionadosMap({});
-      return;
-    }
-    setSelecionadosMap((prev) => {
-      const proximo = {};
-      for (const item of linhasPreview) {
-        if (!item.valido) {
-          proximo[item.idLinha] = false;
-        } else if (Object.prototype.hasOwnProperty.call(prev, item.idLinha)) {
-          proximo[item.idLinha] = prev[item.idLinha];
-        } else if (item.contatoExistente) {
-          proximo[item.idLinha] = modoDuplicado === 'atualizar';
-        } else {
-          proximo[item.idLinha] = true;
-        }
+    let ativo = true;
+
+    queueMicrotask(() => {
+      if (!ativo) return;
+      if (!linhasPreview.length) {
+        setSelecionadosMap({});
+        return;
       }
-      return proximo;
+      setSelecionadosMap((prev) => {
+        const proximo = {};
+        for (const item of linhasPreview) {
+          if (!item.valido) {
+            proximo[item.idLinha] = false;
+          } else if (Object.prototype.hasOwnProperty.call(prev, item.idLinha)) {
+            proximo[item.idLinha] = prev[item.idLinha];
+          } else if (item.contatoExistente) {
+            proximo[item.idLinha] = modoDuplicado === 'atualizar';
+          } else {
+            proximo[item.idLinha] = true;
+          }
+        }
+        return proximo;
+      });
     });
+
+    return () => {
+      ativo = false;
+    };
   }, [linhasPreview, modoDuplicado]);
 
+  /**
+   * Extrai as linhas de texto de um ficheiro PDF e prepara a pré-visualização.
+   *
+   * @async
+   * @param {File|undefined} arquivo - Ficheiro PDF selecionado pelo utilizador.
+   * @returns {Promise<void>}
+   */
   async function processarArquivoPdf(arquivo) {
     if (!arquivo) return;
     const ehPdf =
@@ -190,7 +242,9 @@ export default function ModalImportarContatosPdf({
     try {
       const linhas = await extrairLinhasTextoPdf(arquivo);
       if (!linhas.length) {
-        toast.error('Não foi possível extrair texto deste PDF (verifique se não é apenas imagem escaneada).');
+        toast.error(
+          'Não foi possível extrair texto deste PDF (verifique se não é apenas imagem escaneada).'
+        );
         return;
       }
       setNomeArquivo(arquivo.name);
@@ -205,6 +259,14 @@ export default function ModalImportarContatosPdf({
     }
   }
 
+  /**
+   * Regista uma edição manual num campo específico de uma linha da pré-visualização.
+   *
+   * @param {string} idLinha - Identificador da linha.
+   * @param {string} campo - Nome do campo editado (`nome`, `telefone`, `email` ou `empresa`).
+   * @param {string} valor - Novo valor digitado.
+   * @returns {void}
+   */
   function atualizarCampoLinha(idLinha, campo, valor) {
     setEdicoesManuais((prev) => ({
       ...prev,
@@ -215,6 +277,13 @@ export default function ModalImportarContatosPdf({
     }));
   }
 
+  /**
+   * Alterna a seleção individual de uma linha válida na pré-visualização.
+   *
+   * @param {string} idLinha - Identificador da linha.
+   * @param {boolean} habilitado - Indica se a linha pode ser selecionada.
+   * @returns {void}
+   */
   function toggleLinha(idLinha, habilitado) {
     if (!habilitado) return;
     setSelecionadosMap((prev) => ({
@@ -243,6 +312,11 @@ export default function ModalImportarContatosPdf({
     [linhasPreview]
   );
 
+  /**
+   * Marca ou desmarca todas as linhas válidas simultaneamente.
+   *
+   * @returns {void}
+   */
   function alternarTodasValidas() {
     const todasMarcadas =
       linhasValidas.length > 0 &&
@@ -257,6 +331,12 @@ export default function ModalImportarContatosPdf({
     });
   }
 
+  /**
+   * Dispara a importação das linhas válidas selecionadas para o callback pai.
+   *
+   * @async
+   * @returns {Promise<void>}
+   */
   async function handleConfirmarImportacao() {
     if (!linhasSelecionadas.length) {
       toast.error('Selecione ao menos um contato válido para importar.');
@@ -283,7 +363,7 @@ export default function ModalImportarContatosPdf({
   return (
     <Modal
       isOpen={isOpen}
-      onClose={importando || processandoPdf ? () => {} : onClose}
+      onClose={importando || processandoPdf ? () => { } : onClose}
       title="Importar Contatos via PDF"
       icon={<FileText size={15} />}
       size="lg"

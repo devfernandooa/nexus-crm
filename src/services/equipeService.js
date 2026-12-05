@@ -1,11 +1,10 @@
 /**
- * @fileoverview Serviço de gestão de Equipa, Convites e Desbloqueios do Nexus Hub.
+ * @fileoverview Serviço de gestão de Equipe, Convites e Desbloqueios do Nexus CRM.
  *
  * Responsabilidades:
- * - Escutar e atualizar o nome da equipa na empresa, membros (`usuarios`), convites pendentes
- *   e solicitações de desbloqueio em tempo real no Firestore.
- * - Consultar e redistribuir negócios vinculados antes da remoção de um membro.
- * - Registar eventos imutáveis na trilha de auditoria (`modulo: 'equipe'`) com snapshots `antes` / `depois`.
+ * - Gerenciar nome da equipe, membros (`usuarios`), convites com token/expiração (`convites`),
+ *   redistribuição de negócios por responsável e solicitações de desbloqueio (`solicitacoesDesbloqueio`).
+ * - Aplicar validações de contexto multi-tenant, permissão administrativa e registrar eventos auditáveis em `audit_logs`.
  *
  * @module services/equipeService
  */
@@ -24,25 +23,65 @@ import {
   getDoc,
   setDoc,
   writeBatch,
+  serverTimestamp,
 } from 'firebase/firestore';
 import { registrarAuditoria } from '@/services/auditoriaService';
+import {
+  exigirContextoTenant,
+  resolverEmpresaId,
+  verificarPertencimentoTenant,
+} from '@/services/serviceContext';
 
 const COLECAO_EMPRESAS = 'empresas';
 const COLECAO_USUARIOS = 'usuarios';
 const COLECAO_CONVITES = 'convites';
 const COLECAO_NEGOCIOS = 'negocios';
 const COLECAO_SOLICITACOES = 'solicitacoesDesbloqueio';
+const PRAZO_CONVITE_MS = 7 * 24 * 60 * 60 * 1000;
+const ROLES_VALIDOS = new Set(['admin', 'vendedor', 'leitor']);
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
- * Escuta em tempo real o nome da equipa configurado no documento da empresa.
+ * Gera um token aleatório criptograficamente forte para convites de acesso.
  *
- * @param {string} empresaId - ID da empresa no Firestore.
- * @param {(nome: string) => void} callback - Função chamada com o nome atual da equipa.
- * @returns {() => void} Função para encerrar a subscrição.
+ * @returns {string} Token hexadecimal aleatório.
+ */
+function gerarTokenConviteSeguro() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '');
+  }
+  const bytes = new Uint8Array(24);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Verifica se o usuário autenticado possui permissão administrativa para gerenciar
+ * membros, convites, redistribuições e desbloqueios da equipe.
+ *
+ * @param {Object|null} usuario - Perfil do usuário autenticado.
+ * @returns {boolean} `true` quando não há contexto de usuário (chamada interna), `superAdmin === true` ou `role === 'admin'`.
+ */
+function podeGerenciarEquipe(usuario) {
+  if (!usuario) return true;
+  if (usuario.superAdmin === true) return true;
+  const role = String(usuario.role || '').trim().toLowerCase();
+  return role === 'admin';
+}
+
+/**
+ * Escuta em tempo real o nome da equipe/empresa no Firestore.
+ *
+ * @param {string} empresaId - ID da empresa.
+ * @param {(nome: string) => void} callback - Recebe o nome atualizado.
+ * @returns {() => void} Função `unsubscribe`.
  */
 export function escutarNomeEquipe(empresaId, callback) {
-  if (!empresaId) return () => {};
-  const empresaRef = doc(db, COLECAO_EMPRESAS, empresaId);
+  const tenantId = resolverEmpresaId(empresaId);
+  if (!tenantId || typeof callback !== 'function') return () => { };
+  const empresaRef = doc(db, COLECAO_EMPRESAS, tenantId);
 
   return onSnapshot(empresaRef, (snap) => {
     if (snap.exists()) {
@@ -55,21 +94,29 @@ export function escutarNomeEquipe(empresaId, callback) {
 }
 
 /**
- * Atualiza ou define o nome da equipa da empresa e regista o evento na auditoria.
+ * Salva ou atualiza o nome da equipe da empresa e registra na auditoria.
  *
  * @async
- * @param {string} empresaId - ID da empresa no Firestore.
- * @param {string} nomeEquipe - Novo nome da equipa.
- * @param {Object|null} [usuario=null] - Dados do utilizador autenticado para auditoria.
+ * @param {string} empresaId - ID da empresa.
+ * @param {string} nomeEquipe - Novo nome da equipe.
+ * @param {Object|null} [usuario=null] - Usuário autenticado.
  * @returns {Promise<{sucesso: boolean, erro?: string}>}
  */
 export async function salvarNomeEquipe(empresaId, nomeEquipe, usuario = null) {
   try {
-    if (!empresaId) return { sucesso: false, erro: 'Empresa não identificada.' };
-    const nomeLimpo = String(nomeEquipe || '').trim();
-    if (!nomeLimpo) return { sucesso: false, erro: 'Informe um nome para a equipa.' };
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem alterar o nome da equipe.' };
+    }
 
-    const empresaRef = doc(db, COLECAO_EMPRESAS, empresaId);
+    const tenantId = usuario
+      ? exigirContextoTenant(empresaId, usuario)
+      : resolverEmpresaId(empresaId);
+    if (!tenantId) return { sucesso: false, erro: 'Empresa não identificada.' };
+
+    const nomeLimpo = String(nomeEquipe || '').trim();
+    if (!nomeLimpo) return { sucesso: false, erro: 'Informe um nome para a equipe.' };
+
+    const empresaRef = doc(db, COLECAO_EMPRESAS, tenantId);
     const snap = await getDoc(empresaRef);
     const dadosAtuais = snap.exists() ? snap.data() : {};
     const nomeAnterior = String(dadosAtuais?.nomeEquipe || dadosAtuais?.nome || '').trim();
@@ -77,26 +124,26 @@ export async function salvarNomeEquipe(empresaId, nomeEquipe, usuario = null) {
     if (snap.exists()) {
       await updateDoc(empresaRef, {
         nomeEquipe: nomeLimpo,
-        atualizadoEm: new Date(),
+        atualizadoEm: serverTimestamp(),
       });
     } else {
       await setDoc(
         empresaRef,
         {
           nomeEquipe: nomeLimpo,
-          criadoEm: new Date(),
+          criadoEm: serverTimestamp(),
         },
         { merge: true }
       );
     }
 
     await registrarAuditoria({
-      empresaId,
+      empresaId: tenantId,
       modulo: 'equipe',
       acao: 'atualizar',
-      entidadeId: empresaId,
+      entidadeId: tenantId,
       entidadeNome: nomeLimpo,
-      resumo: `Alterou o nome da equipa de "${nomeAnterior || 'Equipa Principal'}" para "${nomeLimpo}".`,
+      resumo: `Alterou o nome da equipe de "${nomeAnterior || 'Equipe Principal'}" para "${nomeLimpo}".`,
       usuario,
       antes: { nomeEquipe: nomeAnterior || null },
       depois: { nomeEquipe: nomeLimpo },
@@ -109,23 +156,42 @@ export async function salvarNomeEquipe(empresaId, nomeEquipe, usuario = null) {
 }
 
 /**
- * Cria um novo convite pendente para ingresso na empresa e regista na auditoria.
+ * Cria um convite de acesso com token, expiração e uso único para o tenant informado.
  *
  * @async
  * @param {string} email - E-mail do convidado.
  * @param {string} empresaId - ID da empresa.
- * @param {'vendedor'|'admin'|'leitor'|string} role - Função atribuída ao convidado.
- * @param {Object|null} [usuario=null] - Dados do utilizador autenticado para auditoria.
- * @returns {Promise<{sucesso: boolean, id?: string, erro?: string}>}
+ * @param {'admin'|'vendedor'|'leitor'} role - Perfil atribuído.
+ * @param {Object|null} [usuario=null] - Usuário autenticado que gerou o convite.
+ * @returns {Promise<{sucesso: boolean, id?: string, token?: string, expiraEm?: Date, erro?: string}>}
  */
 export async function criarConvite(email, empresaId, role, usuario = null) {
   try {
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem enviar convites.' };
+    }
+
+    const tenantId = usuario
+      ? exigirContextoTenant(empresaId, usuario)
+      : resolverEmpresaId(empresaId);
+    if (!tenantId) {
+      return { sucesso: false, erro: 'Empresa não identificada.' };
+    }
+
     const emailLimpo = String(email || '').trim().toLowerCase();
+    if (!emailLimpo || !EMAIL_REGEX.test(emailLimpo)) {
+      return { sucesso: false, erro: 'Informe um e-mail válido para o convite.' };
+    }
+
+    const roleLimpo = String(role || 'vendedor').trim().toLowerCase();
+    const roleSeguro = ROLES_VALIDOS.has(roleLimpo) ? roleLimpo : 'vendedor';
+
     const convitesRef = collection(db, COLECAO_CONVITES);
     const q = query(
       convitesRef,
       where('email', '==', emailLimpo),
-      where('empresaId', '==', empresaId)
+      where('empresaId', '==', tenantId),
+      where('status', '==', 'pendente')
     );
     const snapshot = await getDocs(q);
 
@@ -133,66 +199,90 @@ export async function criarConvite(email, empresaId, role, usuario = null) {
       return { sucesso: false, erro: 'Este e-mail já possui um convite pendente.' };
     }
 
+    const token = gerarTokenConviteSeguro();
+    const expiraEm = new Date(Date.now() + PRAZO_CONVITE_MS);
+
     const dadosConvite = {
       email: emailLimpo,
-      empresaId,
-      role,
+      empresaId: tenantId,
+      role: roleSeguro,
+      token,
       status: 'pendente',
-      dataCriacao: new Date(),
+      usoUnico: true,
+      expiraEm,
+      criadoPorUid: usuario?.uid || usuario?.id || null,
+      dataCriacao: serverTimestamp(),
     };
 
     const docRef = await addDoc(convitesRef, dadosConvite);
 
     await registrarAuditoria({
-      empresaId,
+      empresaId: tenantId,
       modulo: 'equipe',
       acao: 'criar',
       entidadeId: docRef.id,
       entidadeNome: emailLimpo,
-      resumo: `Gerou convite de acesso (${role}) para ${emailLimpo}.`,
+      resumo: `Gerou convite de acesso (${roleSeguro}) para ${emailLimpo}.`,
       usuario,
       antes: null,
-      depois: { id: docRef.id, email: emailLimpo, empresaId, role, status: 'pendente' },
+      depois: {
+        id: docRef.id,
+        email: emailLimpo,
+        empresaId: tenantId,
+        role: roleSeguro,
+        status: 'pendente',
+        expiraEm: expiraEm.toISOString(),
+      },
     });
 
-    return { sucesso: true, id: docRef.id };
+    return { sucesso: true, id: docRef.id, token, expiraEm };
   } catch (error) {
     return { sucesso: false, erro: error.message };
   }
 }
 
 /**
- * Adiciona um membro diretamente na coleção `usuarios` da empresa e regista na auditoria.
+ * Adiciona um membro vinculado à equipe/empresa no Firestore.
  *
  * @async
  * @param {string} empresaId - ID da empresa.
  * @param {Object} dadosMembro - Dados do membro (`nome`, `email`, `telefone`, `cargo`, `role`).
- * @param {Object|null} [usuario=null] - Dados do utilizador autenticado para auditoria.
+ * @param {Object|null} [usuario=null] - Usuário autenticado.
  * @returns {Promise<{sucesso: boolean, id?: string, erro?: string}>}
  */
 export async function adicionarMembroEquipe(empresaId, dadosMembro, usuario = null) {
   try {
-    if (!empresaId) return { sucesso: false, erro: 'Empresa não identificada.' };
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem adicionar membros.' };
+    }
+
+    const tenantId = usuario
+      ? exigirContextoTenant(empresaId, usuario)
+      : resolverEmpresaId(empresaId);
+    if (!tenantId) return { sucesso: false, erro: 'Empresa não identificada.' };
 
     const nomeLimpo = String(dadosMembro?.nome || '').trim();
     const emailLimpo = String(dadosMembro?.email || '').trim().toLowerCase();
     const telefoneLimpo = String(dadosMembro?.telefone || '').trim();
     const cargoLimpo = String(dadosMembro?.cargo || '').trim();
-    const roleLimpo = dadosMembro?.role || 'vendedor';
+    const roleBruto = String(dadosMembro?.role || 'vendedor').trim().toLowerCase();
+    const roleLimpo = ROLES_VALIDOS.has(roleBruto) ? roleBruto : 'vendedor';
 
     if (!nomeLimpo) return { sucesso: false, erro: 'Informe o nome do membro.' };
-    if (!emailLimpo) return { sucesso: false, erro: 'Informe o e-mail do membro.' };
+    if (!emailLimpo || !EMAIL_REGEX.test(emailLimpo)) {
+      return { sucesso: false, erro: 'Informe um e-mail válido para o membro.' };
+    }
 
     const usuariosRef = collection(db, COLECAO_USUARIOS);
     const q = query(
       usuariosRef,
       where('email', '==', emailLimpo),
-      where('empresaId', '==', empresaId)
+      where('empresaId', '==', tenantId)
     );
     const snapshot = await getDocs(q);
 
     if (!snapshot.empty) {
-      return { sucesso: false, erro: 'Já existe um membro com este e-mail nesta equipa.' };
+      return { sucesso: false, erro: 'Já existe um membro com este e-mail nesta equipe.' };
     }
 
     const payload = {
@@ -201,15 +291,16 @@ export async function adicionarMembroEquipe(empresaId, dadosMembro, usuario = nu
       telefone: telefoneLimpo,
       cargo: cargoLimpo,
       role: roleLimpo,
-      empresaId,
+      superAdmin: false,
+      empresaId: tenantId,
       ativo: true,
-      dataCriacao: new Date(),
+      dataCriacao: serverTimestamp(),
     };
 
     const docRef = await addDoc(usuariosRef, payload);
 
     await registrarAuditoria({
-      empresaId,
+      empresaId: tenantId,
       modulo: 'equipe',
       acao: 'criar',
       entidadeId: docRef.id,
@@ -227,15 +318,17 @@ export async function adicionarMembroEquipe(empresaId, dadosMembro, usuario = nu
 }
 
 /**
- * Escuta em tempo real os membros pertencentes à empresa.
+ * Escuta em tempo real os membros vinculados à empresa.
  *
- * @param {string} empresaId - ID da empresa no Firestore.
- * @param {(membros: Array<Object>) => void} callback - Função chamada com a lista atualizada.
- * @returns {() => void} Função para encerrar a subscrição.
+ * @param {string} empresaId - ID da empresa.
+ * @param {(lista: Array<Object>) => void} callback
+ * @returns {() => void}
  */
 export function escutarEquipe(empresaId, callback) {
+  const tenantId = resolverEmpresaId(empresaId);
+  if (!tenantId || typeof callback !== 'function') return () => { };
   const usuariosRef = collection(db, COLECAO_USUARIOS);
-  const q = query(usuariosRef, where('empresaId', '==', empresaId));
+  const q = query(usuariosRef, where('empresaId', '==', tenantId));
 
   return onSnapshot(q, (snapshot) => {
     const lista = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -246,16 +339,17 @@ export function escutarEquipe(empresaId, callback) {
 /**
  * Escuta em tempo real os convites pendentes da empresa.
  *
- * @param {string} empresaId - ID da empresa no Firestore.
- * @param {(convites: Array<Object>) => void} callback - Função chamada com os convites pendentes.
- * @returns {() => void} Função para encerrar a subscrição.
+ * @param {string} empresaId - ID da empresa.
+ * @param {(lista: Array<Object>) => void} callback
+ * @returns {() => void}
  */
 export function escutarConvites(empresaId, callback) {
-  if (!empresaId) return () => {};
+  const tenantId = resolverEmpresaId(empresaId);
+  if (!tenantId || typeof callback !== 'function') return () => { };
   const convitesRef = collection(db, COLECAO_CONVITES);
   const q = query(
     convitesRef,
-    where('empresaId', '==', empresaId),
+    where('empresaId', '==', tenantId),
     where('status', '==', 'pendente')
   );
 
@@ -266,16 +360,20 @@ export function escutarConvites(empresaId, callback) {
 }
 
 /**
- * Cancela (remove) um convite pendente e regista o evento na auditoria.
+ * Cancela/remove um convite pendente e registra o evento na auditoria.
  *
  * @async
  * @param {string} id - ID do documento em `convites`.
- * @param {Object|null} [usuario=null] - Dados do utilizador autenticado para auditoria.
- * @param {Object|null} [snapshotAnterior=null] - Snapshot opcional do convite cancelado.
+ * @param {Object|null} [usuario=null]
+ * @param {Object|null} [snapshotAnterior=null]
  * @returns {Promise<{sucesso: boolean, erro?: string}>}
  */
 export async function cancelarConvite(id, usuario = null, snapshotAnterior = null) {
   try {
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem cancelar convites.' };
+    }
+
     if (!id) return { sucesso: false, erro: 'Convite não identificado.' };
 
     const conviteRef = doc(db, COLECAO_CONVITES, id);
@@ -288,9 +386,14 @@ export async function cancelarConvite(id, usuario = null, snapshotAnterior = nul
       }
     }
 
+    const empresaId = resolverEmpresaId(antes?.empresaId, usuario);
+    if (usuario && empresaId) {
+      exigirContextoTenant(empresaId, usuario);
+      if (antes) verificarPertencimentoTenant(antes, empresaId);
+    }
+
     await deleteDoc(conviteRef);
 
-    const empresaId = antes?.empresaId || usuario?.empresaId;
     const emailConvite = String(antes?.email || id).trim();
 
     if (empresaId) {
@@ -314,13 +417,78 @@ export async function cancelarConvite(id, usuario = null, snapshotAnterior = nul
 }
 
 /**
- * Atualiza os dados de um membro da equipa e regista as alterações na auditoria.
+ * Reenvia um convite pendente atualizando o carimbo de reenvio e regista o evento na auditoria.
  *
  * @async
- * @param {string} uid - ID/UID do documento em `usuarios`.
- * @param {Object} dadosAtualizados - Campos atualizados (`nome`, `email`, `telefone`, `cargo`, `role`).
- * @param {Object|null} [usuario=null] - Dados do utilizador autenticado para auditoria.
- * @param {Object|null} [snapshotAnterior=null] - Snapshot opcional do membro antes da alteração.
+ * @param {string} id - ID do documento em `convites`.
+ * @param {Object|null} [usuario=null] - Usuário autenticado que solicitou o reenvio.
+ * @param {Object|null} [snapshotAnterior=null] - Snapshot opcional do convite.
+ * @returns {Promise<{sucesso: boolean, erro?: string}>}
+ */
+export async function reenviarConvite(id, usuario = null, snapshotAnterior = null) {
+  try {
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem reenviar convites.' };
+    }
+
+    if (!id) {
+      return { sucesso: false, erro: 'Convite não identificado.' };
+    }
+
+    const conviteRef = doc(db, COLECAO_CONVITES, id);
+    let antes = snapshotAnterior;
+
+    if (!antes) {
+      const snap = await getDoc(conviteRef);
+      if (snap.exists()) {
+        antes = { id: snap.id, ...snap.data() };
+      }
+    }
+
+    const empresaId = resolverEmpresaId(antes?.empresaId, usuario);
+    if (usuario && empresaId) {
+      exigirContextoTenant(empresaId, usuario);
+      if (antes) verificarPertencimentoTenant(antes, empresaId);
+    }
+
+    await updateDoc(conviteRef, {
+      reenviadoEm: serverTimestamp(),
+    });
+
+    const emailConvite = String(antes?.email || id).trim();
+
+    if (empresaId) {
+      await registrarAuditoria({
+        empresaId,
+        modulo: 'equipe',
+        acao: 'atualizar',
+        entidadeId: id,
+        entidadeNome: emailConvite,
+        resumo: `Reenviou o convite pendente para ${emailConvite}.`,
+        usuario,
+        antes,
+        depois: {
+          ...(antes || {}),
+          id,
+          status: antes?.status || 'pendente',
+        },
+      });
+    }
+
+    return { sucesso: true };
+  } catch (error) {
+    return { sucesso: false, erro: error.message };
+  }
+}
+
+/**
+ * Atualiza dados cadastrais ou papel (`role`) de um membro da equipe sem alterar `empresaId`.
+ *
+ * @async
+ * @param {string} uid - ID do documento em `usuarios`.
+ * @param {Object} dadosAtualizados
+ * @param {Object|null} [usuario=null]
+ * @param {Object|null} [snapshotAnterior=null]
  * @returns {Promise<{sucesso: boolean, erro?: string}>}
  */
 export async function atualizarDadosMembro(
@@ -330,6 +498,10 @@ export async function atualizarDadosMembro(
   snapshotAnterior = null
 ) {
   try {
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem alterar membros.' };
+    }
+
     if (!uid) return { sucesso: false, erro: 'Membro não identificado.' };
 
     const userRef = doc(db, COLECAO_USUARIOS, uid);
@@ -341,6 +513,17 @@ export async function atualizarDadosMembro(
         antes = { id: snap.id, ...snap.data() };
       }
     }
+
+    const empresaId = resolverEmpresaId(antes?.empresaId, usuario);
+    if (usuario && empresaId) {
+      exigirContextoTenant(empresaId, usuario);
+      if (antes) verificarPertencimentoTenant(antes, empresaId);
+    }
+
+    const roleCandidato =
+      dadosAtualizados?.role !== undefined
+        ? String(dadosAtualizados.role).trim().toLowerCase()
+        : undefined;
 
     const payload = {
       ...(dadosAtualizados?.nome !== undefined
@@ -355,21 +538,23 @@ export async function atualizarDadosMembro(
       ...(dadosAtualizados?.cargo !== undefined
         ? { cargo: String(dadosAtualizados.cargo).trim() }
         : {}),
-      ...(dadosAtualizados?.role !== undefined ? { role: dadosAtualizados.role } : {}),
-      atualizadoEm: new Date(),
+      ...(roleCandidato !== undefined && ROLES_VALIDOS.has(roleCandidato)
+        ? { role: roleCandidato }
+        : {}),
+      superAdmin: false,
+      atualizadoEm: serverTimestamp(),
     };
 
     await updateDoc(userRef, payload);
 
-    const empresaId = antes?.empresaId || dadosAtualizados?.empresaId || usuario?.empresaId;
     const nomeMembro = String(payload.nome || antes?.nome || antes?.email || uid).trim();
     const depois = { ...(antes || {}), ...payload, id: uid };
 
     if (empresaId) {
       const mudouRole =
-        antes && dadosAtualizados?.role !== undefined && antes.role !== dadosAtualizados.role;
+        antes && payload.role !== undefined && antes.role !== payload.role;
       const resumo = mudouRole
-        ? `Alterou a função de "${nomeMembro}" de ${antes.role || 'membro'} para ${dadosAtualizados.role}.`
+        ? `Alterou a função de "${nomeMembro}" de ${antes.role || 'membro'} para ${payload.role}.`
         : `Atualizou os dados do membro "${nomeMembro}".`;
 
       await registrarAuditoria({
@@ -392,12 +577,12 @@ export async function atualizarDadosMembro(
 }
 
 /**
- * Atalho para atualizar apenas a função (`role`) de um membro da equipa.
+ * Atalho para atualizar o papel (`role`) de um membro da equipe.
  *
  * @async
- * @param {string} uid - ID/UID do membro.
- * @param {string} novoRole - Nova função/permissão.
- * @param {Object|null} [usuario=null] - Dados do utilizador autenticado para auditoria.
+ * @param {string} uid
+ * @param {string} novoRole
+ * @param {Object|null} [usuario=null]
  * @returns {Promise<{sucesso: boolean, erro?: string}>}
  */
 export async function atualizarCargoMembro(uid, novoRole, usuario = null) {
@@ -405,13 +590,13 @@ export async function atualizarCargoMembro(uid, novoRole, usuario = null) {
 }
 
 /**
- * Ativa ou desativa um membro da equipa e regista a alteração de estado na auditoria.
+ * Ativa ou inativa a conta de um membro na equipe.
  *
  * @async
- * @param {string} uid - ID/UID do membro.
- * @param {boolean} ativo - Novo estado ativo/inativo.
- * @param {Object|null} [usuario=null] - Dados do utilizador autenticado para auditoria.
- * @param {Object|null} [snapshotAnterior=null] - Snapshot opcional do membro antes da alteração.
+ * @param {string} uid
+ * @param {boolean} ativo
+ * @param {Object|null} [usuario=null]
+ * @param {Object|null} [snapshotAnterior=null]
  * @returns {Promise<{sucesso: boolean, erro?: string}>}
  */
 export async function alternarStatusMembro(
@@ -421,6 +606,10 @@ export async function alternarStatusMembro(
   snapshotAnterior = null
 ) {
   try {
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem alterar o status de membros.' };
+    }
+
     if (!uid) return { sucesso: false, erro: 'Membro não identificado.' };
 
     const userRef = doc(db, COLECAO_USUARIOS, uid);
@@ -433,13 +622,18 @@ export async function alternarStatusMembro(
       }
     }
 
+    const empresaId = resolverEmpresaId(antes?.empresaId, usuario);
+    if (usuario && empresaId) {
+      exigirContextoTenant(empresaId, usuario);
+      if (antes) verificarPertencimentoTenant(antes, empresaId);
+    }
+
     const proximoEstado = Boolean(ativo);
     await updateDoc(userRef, {
       ativo: proximoEstado,
-      atualizadoEm: new Date(),
+      atualizadoEm: serverTimestamp(),
     });
 
-    const empresaId = antes?.empresaId || usuario?.empresaId;
     const nomeMembro = String(antes?.nome || antes?.email || uid).trim();
 
     if (empresaId) {
@@ -465,20 +659,21 @@ export async function alternarStatusMembro(
 }
 
 /**
- * Busca negócios vinculados a um membro por ID de responsável/vendedor ou nome de responsável.
+ * Busca negócios vinculados a um responsável dentro do tenant.
  *
  * @async
- * @param {string} empresaId - ID da empresa.
- * @param {string|Object} membroOuId - ID ou objeto do membro.
+ * @param {string} empresaId
+ * @param {Object|string} membroOuId
  * @returns {Promise<{sucesso: boolean, negocios: Array<Object>, erro?: string}>}
  */
 export async function buscarNegociosPorResponsavel(empresaId, membroOuId) {
   try {
+    const tenantId = resolverEmpresaId(empresaId);
     const membroId = typeof membroOuId === 'object' ? membroOuId?.id : membroOuId;
     const membroNome =
       typeof membroOuId === 'object' ? String(membroOuId?.nome || '').trim() : '';
 
-    if (!empresaId || (!membroId && !membroNome)) {
+    if (!tenantId || (!membroId && !membroNome)) {
       return { sucesso: true, negocios: [] };
     }
 
@@ -490,14 +685,14 @@ export async function buscarNegociosPorResponsavel(empresaId, membroOuId) {
         getDocs(
           query(
             negociosRef,
-            where('empresaId', '==', empresaId),
+            where('empresaId', '==', tenantId),
             where('responsavelId', '==', membroId)
           )
         ),
         getDocs(
           query(
             negociosRef,
-            where('empresaId', '==', empresaId),
+            where('empresaId', '==', tenantId),
             where('vendedorId', '==', membroId)
           )
         )
@@ -509,7 +704,7 @@ export async function buscarNegociosPorResponsavel(empresaId, membroOuId) {
         getDocs(
           query(
             negociosRef,
-            where('empresaId', '==', empresaId),
+            where('empresaId', '==', tenantId),
             where('responsavelNome', '==', membroNome)
           )
         )
@@ -529,13 +724,13 @@ export async function buscarNegociosPorResponsavel(empresaId, membroOuId) {
 }
 
 /**
- * Redistribui em lote todos os negócios de um membro para outro responsável e regista na auditoria.
+ * Redistribui em lote os negócios de um membro para outro responsável na mesma empresa.
  *
  * @async
- * @param {string} empresaId - ID da empresa.
- * @param {string|Object} membroOrigem - Membro de origem ou respetivo ID.
- * @param {Object} novoResponsavel - Objeto do novo membro responsável.
- * @param {Object|null} [usuario=null] - Dados do utilizador autenticado para auditoria.
+ * @param {string} empresaId
+ * @param {Object|string} membroOrigem
+ * @param {Object} novoResponsavel
+ * @param {Object|null} [usuario=null]
  * @returns {Promise<{sucesso: boolean, quantidade?: number, erro?: string}>}
  */
 export async function redistribuirNegociosResponsavel(
@@ -545,8 +740,15 @@ export async function redistribuirNegociosResponsavel(
   usuario = null
 ) {
   try {
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem redistribuir negócios.' };
+    }
+
+    const tenantId = usuario
+      ? exigirContextoTenant(empresaId, usuario)
+      : resolverEmpresaId(empresaId);
     const origemId = typeof membroOrigem === 'object' ? membroOrigem?.id : membroOrigem;
-    if (!empresaId || !origemId || !novoResponsavel?.id) {
+    if (!tenantId || !origemId || !novoResponsavel?.id) {
       return { sucesso: false, erro: 'Selecione um novo responsável válido.' };
     }
 
@@ -554,7 +756,7 @@ export async function redistribuirNegociosResponsavel(
       return { sucesso: false, erro: 'Escolha um responsável diferente do atual.' };
     }
 
-    const busca = await buscarNegociosPorResponsavel(empresaId, membroOrigem);
+    const busca = await buscarNegociosPorResponsavel(tenantId, membroOrigem);
     if (!busca.sucesso) {
       return { sucesso: false, erro: busca.erro || 'Erro ao consultar negócios.' };
     }
@@ -578,14 +780,14 @@ export async function redistribuirNegociosResponsavel(
         responsavelNome: nomeDestino,
         vendedorId: novoResponsavel.id,
         vendedorNome: nomeDestino,
-        atualizadoEm: new Date(),
+        atualizadoEm: serverTimestamp(),
       });
     });
 
     await batch.commit();
 
     await registrarAuditoria({
-      empresaId,
+      empresaId: tenantId,
       modulo: 'equipe',
       acao: 'atualizar',
       entidadeId: origemId,
@@ -611,13 +813,13 @@ export async function redistribuirNegociosResponsavel(
 }
 
 /**
- * Remove um membro da equipa (bloqueando caso existam negócios vinculados) e regista na auditoria.
+ * Remove um membro da equipe caso não possua negócios atribuídos pendentes.
  *
  * @async
- * @param {string} uid - ID/UID do membro a remover.
- * @param {string} [empresaId=''] - ID da empresa.
- * @param {Object|null} [membroObj=null] - Snapshot opcional do membro antes da remoção.
- * @param {Object|null} [usuario=null] - Dados do utilizador autenticado para auditoria.
+ * @param {string} uid
+ * @param {string} [empresaId='']
+ * @param {Object|null} [membroObj=null]
+ * @param {Object|null} [usuario=null]
  * @returns {Promise<{sucesso: boolean, bloqueadoPorNegocios?: boolean, quantidade?: number, erro?: string}>}
  */
 export async function removerMembroEquipe(
@@ -627,6 +829,10 @@ export async function removerMembroEquipe(
   usuario = null
 ) {
   try {
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem remover membros.' };
+    }
+
     if (!uid) {
       return { sucesso: false, erro: 'Membro não identificado.' };
     }
@@ -641,7 +847,11 @@ export async function removerMembroEquipe(
       }
     }
 
-    const empresaAlvo = empresaId || antes?.empresaId || '';
+    const empresaAlvo = resolverEmpresaId(empresaId || antes?.empresaId, usuario);
+    if (usuario && empresaAlvo) {
+      exigirContextoTenant(empresaAlvo, usuario);
+      if (antes) verificarPertencimentoTenant(antes, empresaAlvo);
+    }
 
     if (empresaAlvo) {
       const vinculos = await buscarNegociosPorResponsavel(empresaAlvo, antes || uid);
@@ -671,7 +881,7 @@ export async function removerMembroEquipe(
         acao: 'excluir',
         entidadeId: uid,
         entidadeNome: nomeMembro,
-        resumo: `Removeu o membro "${nomeMembro}" da equipa.`,
+        resumo: `Removeu o membro "${nomeMembro}" da equipe.`,
         usuario,
         antes,
         depois: null,
@@ -685,15 +895,15 @@ export async function removerMembroEquipe(
 }
 
 /**
- * Regista uma solicitação de desbloqueio para conta inativa.
+ * Registra uma solicitação pendente de desbloqueio de conta para o usuário.
  *
  * @async
  * @param {Object} params
- * @param {string} params.usuarioId - ID do utilizador com conta inativa.
- * @param {string} params.nome - Nome do utilizador.
- * @param {string} params.email - E-mail do utilizador.
- * @param {string} params.empresaId - ID da empresa.
- * @param {string} [params.mensagem=''] - Justificativa enviada pelo utilizador.
+ * @param {string} params.usuarioId - UID do usuário solicitante.
+ * @param {string} [params.nome] - Nome do usuário solicitante.
+ * @param {string} [params.email] - E-mail do usuário solicitante.
+ * @param {string} params.empresaId - ID da empresa vinculada.
+ * @param {string} [params.mensagem] - Justificativa opcional (limitada a 500 caracteres).
  * @returns {Promise<{sucesso: boolean, jaPendente?: boolean, id?: string, erro?: string}>}
  */
 export async function solicitarDesbloqueioConta({
@@ -704,9 +914,12 @@ export async function solicitarDesbloqueioConta({
   mensagem,
 }) {
   try {
-    if (!usuarioId || !empresaId) {
+    const tenantId = resolverEmpresaId(empresaId);
+    if (!usuarioId || !tenantId) {
       return { sucesso: false, erro: 'Dados da conta ou empresa não identificados.' };
     }
+
+    const mensagemLimpa = String(mensagem || '').trim().slice(0, 500);
 
     const solicitacoesRef = collection(db, COLECAO_SOLICITACOES);
     const q = query(
@@ -728,10 +941,10 @@ export async function solicitarDesbloqueioConta({
       usuarioId,
       nome: String(nome || '').trim(),
       email: String(email || '').trim().toLowerCase(),
-      empresaId,
-      mensagem: String(mensagem || '').trim(),
+      empresaId: tenantId,
+      mensagem: mensagemLimpa,
       status: 'pendente',
-      criadoEm: new Date(),
+      criadoEm: serverTimestamp(),
     });
 
     return { sucesso: true, jaPendente: false, id: docRef.id };
@@ -741,18 +954,19 @@ export async function solicitarDesbloqueioConta({
 }
 
 /**
- * Escuta em tempo real as solicitações de desbloqueio pendentes da empresa.
+ * Escuta em tempo real as solicitações pendentes de desbloqueio da empresa.
  *
- * @param {string} empresaId - ID da empresa no Firestore.
- * @param {(solicitacoes: Array<Object>) => void} callback - Função chamada com as solicitações pendentes.
- * @returns {() => void} Função para encerrar a subscrição.
+ * @param {string} empresaId
+ * @param {(lista: Array<Object>) => void} callback
+ * @returns {() => void}
  */
 export function escutarSolicitacoesDesbloqueio(empresaId, callback) {
-  if (!empresaId) return () => {};
+  const tenantId = resolverEmpresaId(empresaId);
+  if (!tenantId || typeof callback !== 'function') return () => { };
   const solicitacoesRef = collection(db, COLECAO_SOLICITACOES);
   const q = query(
     solicitacoesRef,
-    where('empresaId', '==', empresaId),
+    where('empresaId', '==', tenantId),
     where('status', '==', 'pendente')
   );
 
@@ -770,13 +984,13 @@ export function escutarSolicitacoesDesbloqueio(empresaId, callback) {
 }
 
 /**
- * Aprova uma solicitação de desbloqueio, reativa a conta do membro e regista na auditoria.
+ * Aprova uma solicitação de desbloqueio e reativa a conta do usuário.
  *
  * @async
- * @param {string} solicitacaoId - ID da solicitação de desbloqueio.
- * @param {string} usuarioId - ID do membro a reativar.
- * @param {Object|null} [usuario=null] - Dados do administrador que aprovou.
- * @param {Object|null} [solicitacaoObj=null] - Snapshot opcional da solicitação.
+ * @param {string} solicitacaoId
+ * @param {string} usuarioId
+ * @param {Object|null} [usuario=null]
+ * @param {Object|null} [solicitacaoObj=null]
  * @returns {Promise<{sucesso: boolean, erro?: string}>}
  */
 export async function aprovarSolicitacaoDesbloqueio(
@@ -786,8 +1000,12 @@ export async function aprovarSolicitacaoDesbloqueio(
   solicitacaoObj = null
 ) {
   try {
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem aprovar desbloqueios.' };
+    }
+
     if (!solicitacaoId || !usuarioId) {
-      return { sucesso: false, erro: 'Solicitação ou utilizador não identificado.' };
+      return { sucesso: false, erro: 'Solicitação ou usuário não identificado.' };
     }
 
     const userRef = doc(db, COLECAO_USUARIOS, usuarioId);
@@ -798,23 +1016,31 @@ export async function aprovarSolicitacaoDesbloqueio(
     const dadosSolicitacao =
       solicitacaoObj || (solSnap.exists() ? solSnap.data() : null);
 
+    const empresaId = resolverEmpresaId(
+      dadosSolicitacao?.empresaId || dadosUsuarioAntes?.empresaId,
+      usuario
+    );
+    if (usuario && empresaId) {
+      exigirContextoTenant(empresaId, usuario);
+      if (dadosSolicitacao) verificarPertencimentoTenant(dadosSolicitacao, empresaId);
+      if (dadosUsuarioAntes) verificarPertencimentoTenant(dadosUsuarioAntes, empresaId);
+    }
+
     await updateDoc(userRef, {
       ativo: true,
-      atualizadoEm: new Date(),
+      atualizadoEm: serverTimestamp(),
     });
 
     await updateDoc(solRef, {
       status: 'aprovada',
-      resolvidoEm: new Date(),
+      resolvidoEm: serverTimestamp(),
     });
 
-    const empresaId =
-      dadosSolicitacao?.empresaId || dadosUsuarioAntes?.empresaId || usuario?.empresaId;
     const nomeAlvo = String(
       dadosSolicitacao?.nome ||
-        dadosUsuarioAntes?.nome ||
-        dadosSolicitacao?.email ||
-        usuarioId
+      dadosUsuarioAntes?.nome ||
+      dadosSolicitacao?.email ||
+      usuarioId
     ).trim();
 
     if (empresaId) {
@@ -838,12 +1064,12 @@ export async function aprovarSolicitacaoDesbloqueio(
 }
 
 /**
- * Recusa uma solicitação de desbloqueio mantendo a conta inativa e regista na auditoria.
+ * Recusa uma solicitação de desbloqueio de conta.
  *
  * @async
- * @param {string} solicitacaoId - ID da solicitação de desbloqueio.
- * @param {Object|null} [usuario=null] - Dados do administrador que recusou.
- * @param {Object|null} [solicitacaoObj=null] - Snapshot opcional da solicitação.
+ * @param {string} solicitacaoId
+ * @param {Object|null} [usuario=null]
+ * @param {Object|null} [solicitacaoObj=null]
  * @returns {Promise<{sucesso: boolean, erro?: string}>}
  */
 export async function recusarSolicitacaoDesbloqueio(
@@ -852,6 +1078,10 @@ export async function recusarSolicitacaoDesbloqueio(
   solicitacaoObj = null
 ) {
   try {
+    if (!podeGerenciarEquipe(usuario)) {
+      return { sucesso: false, erro: 'Apenas administradores podem recusar desbloqueios.' };
+    }
+
     if (!solicitacaoId) {
       return { sucesso: false, erro: 'Solicitação não identificada.' };
     }
@@ -861,12 +1091,17 @@ export async function recusarSolicitacaoDesbloqueio(
     const dadosSolicitacao =
       solicitacaoObj || (solSnap.exists() ? solSnap.data() : null);
 
+    const empresaId = resolverEmpresaId(dadosSolicitacao?.empresaId, usuario);
+    if (usuario && empresaId) {
+      exigirContextoTenant(empresaId, usuario);
+      if (dadosSolicitacao) verificarPertencimentoTenant(dadosSolicitacao, empresaId);
+    }
+
     await updateDoc(solRef, {
       status: 'recusada',
-      resolvidoEm: new Date(),
+      resolvidoEm: serverTimestamp(),
     });
 
-    const empresaId = dadosSolicitacao?.empresaId || usuario?.empresaId;
     const nomeAlvo = String(
       dadosSolicitacao?.nome || dadosSolicitacao?.email || solicitacaoId
     ).trim();

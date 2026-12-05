@@ -144,7 +144,13 @@ function obterVisualAcao(acao = '') {
 function formatarValorDiff(valor) {
   if (valor === null || valor === undefined || valor === '') return '— (vazio)';
   if (typeof valor === 'boolean') return valor ? 'Sim' : 'Não';
-  if (typeof valor === 'object') return JSON.stringify(valor, null, 2);
+  if (typeof valor === 'object') {
+    try {
+      return JSON.stringify(valor, null, 2);
+    } catch {
+      return String(valor);
+    }
+  }
   return String(valor);
 }
 
@@ -157,13 +163,31 @@ function formatarValorDiff(valor) {
  * @returns {JSX.Element|null}
  */
 function ModalDetalheAuditoria({ log, onClose }) {
+  useEffect(() => {
+    if (!log) return;
+
+    function handleKeyDown(event) {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [log, onClose]);
+
   if (!log) return null;
 
   const visual = obterVisualAcao(log.acao);
   const campos = Array.isArray(log.camposAlterados) ? log.camposAlterados : [];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="titulo-modal-auditoria"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+    >
       <div className="bg-white dark:bg-[#0b192c] border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-2xl max-h-[88vh] flex flex-col shadow-xl overflow-hidden text-left">
         <div className="px-5 py-4 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -171,7 +195,10 @@ function ModalDetalheAuditoria({ log, onClose }) {
               <ShieldCheck size={18} />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+              <h3
+                id="titulo-modal-auditoria"
+                className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate"
+              >
                 Detalhes do Registro de Auditoria
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
@@ -184,7 +211,7 @@ function ModalDetalheAuditoria({ log, onClose }) {
             type="button"
             onClick={onClose}
             aria-label="Fechar detalhes"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
             <X size={18} />
           </button>
@@ -272,7 +299,7 @@ function ModalDetalheAuditoria({ log, onClose }) {
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 rounded-lg text-xs sm:text-sm font-semibold bg-slate-900 text-white dark:bg-slate-800 dark:text-slate-100 hover:opacity-90 transition-opacity"
+            className="px-4 py-1.5 rounded-lg text-xs sm:text-sm font-semibold bg-slate-900 text-white dark:bg-slate-800 dark:text-slate-100 hover:opacity-90 transition-opacity cursor-pointer"
           >
             Fechar
           </button>
@@ -298,54 +325,80 @@ export default function Auditoria() {
   );
 
   const entidadeIdUrl = searchParams.get('entidadeId') || '';
+  const moduloUrl = searchParams.get('modulo') || '';
+  const empresaId = dadosUsuario?.empresaId || '';
 
   const [logs, setLogs] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [aguardandoLogs, setAguardandoLogs] = useState(true);
   const [erroConsulta, setErroConsulta] = useState('');
   const [busca, setBusca] = useState('');
-  const [filtroModulo, setFiltroModulo] = useState(
-    searchParams.get('modulo') || 'todos'
-  );
+  const [filtroModuloManual, setFiltroModuloManual] = useState('todos');
   const [filtroAcao, setFiltroAcao] = useState('todas');
   const [paginaAtual, setPaginaAtual] = useState(1);
   const [itensPorPagina, setItensPorPagina] = useState(15);
   const [logSelecionado, setLogSelecionado] = useState(null);
 
-  // Sincroniza o filtro de módulo quando a página é aberta via atalho na URL
-  useEffect(() => {
-    const modUrl = searchParams.get('modulo');
-    if (modUrl) {
-      setFiltroModulo(modUrl);
-    }
-  }, [searchParams]);
-
-  // Retorna para a página 1 sempre que filtros, busca, entidade ou paginação mudam
-  useEffect(() => {
-    setPaginaAtual(1);
-  }, [busca, filtroModulo, filtroAcao, entidadeIdUrl, itensPorPagina]);
+  const filtroModulo = moduloUrl || filtroModuloManual || 'todos';
+  const podeConsultarAuditoria = !authLoading && Boolean(dadosUsuario) && ehAdmin && Boolean(empresaId);
+  const loading = authLoading || (podeConsultarAuditoria && aguardandoLogs);
 
   // Assina em tempo real os logs de auditoria da empresa quando o usuário é admin
   useEffect(() => {
-    if (!dadosUsuario?.empresaId || !ehAdmin) return;
+    if (!podeConsultarAuditoria) {
+      return undefined;
+    }
 
     const unsubscribe = escutarAuditoria(
-      dadosUsuario.empresaId,
+      empresaId,
       { limite: 300 },
       (lista) => {
         setLogs(lista);
         setErroConsulta('');
-        setLoading(false);
+        setAguardandoLogs(false);
       },
       (err) => {
         setErroConsulta(
           err?.message || 'Não foi possível carregar os registros de auditoria.'
         );
-        setLoading(false);
+        setAguardandoLogs(false);
       }
     );
 
     return () => unsubscribe();
-  }, [dadosUsuario?.empresaId, ehAdmin]);
+  }, [podeConsultarAuditoria, empresaId]);
+
+  /**
+   * Atualiza um filtro e reseta a paginação para a primeira página.
+   *
+   * @param {(valor: any) => void} setter
+   * @param {any} valor
+   * @returns {void}
+   */
+  function atualizarFiltro(setter, valor) {
+    setter(valor);
+    setPaginaAtual(1);
+  }
+
+  /**
+   * Atualiza o filtro de módulo e sincroniza o query param `modulo` se já estiver na URL.
+   *
+   * @param {string} novoModulo
+   * @returns {void}
+   */
+  function handleAlterarModulo(novoModulo) {
+    setFiltroModuloManual(novoModulo);
+    setPaginaAtual(1);
+
+    if (moduloUrl) {
+      const proximosParams = new URLSearchParams(searchParams);
+      if (novoModulo === 'todos') {
+        proximosParams.delete('modulo');
+      } else {
+        proximosParams.set('modulo', novoModulo);
+      }
+      setSearchParams(proximosParams, { replace: true });
+    }
+  }
 
   /**
    * Remove o filtro específico de `entidadeId` da query string mantendo demais parâmetros.
@@ -355,6 +408,7 @@ export default function Auditoria() {
   function limparFiltroEntidade() {
     const proximosParams = new URLSearchParams(searchParams);
     proximosParams.delete('entidadeId');
+    setPaginaAtual(1);
     setSearchParams(proximosParams, { replace: true });
   }
 
@@ -403,7 +457,7 @@ export default function Auditoria() {
           <select
             aria-label="Filtrar por módulo"
             value={filtroModulo}
-            onChange={(e) => setFiltroModulo(e.target.value)}
+            onChange={(e) => handleAlterarModulo(e.target.value)}
             className="h-9 px-3 text-xs sm:text-sm bg-white dark:bg-[#0b192c] border border-slate-200/90 dark:border-slate-800 rounded-xl text-slate-800 dark:text-slate-200 font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
           >
             <option value="todos">Todos os módulos</option>
@@ -417,7 +471,7 @@ export default function Auditoria() {
           <select
             aria-label="Filtrar por ação"
             value={filtroAcao}
-            onChange={(e) => setFiltroAcao(e.target.value)}
+            onChange={(e) => atualizarFiltro(setFiltroAcao, e.target.value)}
             className="h-9 px-3 text-xs sm:text-sm bg-white dark:bg-[#0b192c] border border-slate-200/90 dark:border-slate-800 rounded-xl text-slate-800 dark:text-slate-200 font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
           >
             <option value="todas">Todas as ações</option>
@@ -433,7 +487,7 @@ export default function Auditoria() {
               type="button"
               onClick={limparFiltroEntidade}
               title="Remover filtro deste registro"
-              className="h-9 px-3 inline-flex items-center gap-1.5 text-xs font-semibold rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 transition-colors"
+              className="h-9 px-3 inline-flex items-center gap-1.5 text-xs font-semibold rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 transition-colors cursor-pointer"
             >
               <span className="font-mono">ID: {entidadeIdUrl.slice(0, 8)}...</span>
               <X size={13} />
@@ -450,15 +504,15 @@ export default function Auditoria() {
             type="text"
             placeholder="Buscar por usuário, registro ou resumo..."
             value={busca}
-            onChange={(e) => setBusca(e.target.value)}
+            onChange={(e) => atualizarFiltro(setBusca, e.target.value)}
             className="w-full h-9 pl-9 pr-8 text-xs sm:text-sm bg-white dark:bg-[#0b192c] border border-slate-200/90 dark:border-slate-800 rounded-xl text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
           />
           {busca && (
             <button
               type="button"
-              onClick={() => setBusca('')}
+              onClick={() => atualizarFiltro(setBusca, '')}
               aria-label="Limpar busca"
-              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
             >
               <X size={13} />
             </button>
@@ -563,7 +617,7 @@ export default function Auditoria() {
                             type="button"
                             onClick={() => setLogSelecionado(log)}
                             title="Inspecionar alterações"
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200 dark:hover:bg-emerald-500/15 dark:hover:text-emerald-300 transition-colors"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200 dark:hover:bg-emerald-500/15 dark:hover:text-emerald-300 transition-colors cursor-pointer"
                           >
                             <Eye size={13} /> Ver
                           </button>
@@ -588,8 +642,8 @@ export default function Auditoria() {
                 <select
                   aria-label="Itens por página"
                   value={itensPorPagina}
-                  onChange={(e) => setItensPorPagina(Number(e.target.value))}
-                  className="h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0b192c] text-xs font-semibold text-slate-700 dark:text-slate-200"
+                  onChange={(e) => atualizarFiltro(setItensPorPagina, Number(e.target.value))}
+                  className="h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0b192c] text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
                 >
                   {OPCOES_ITENS_POR_PAGINA.map((qtd) => (
                     <option key={qtd} value={qtd}>
@@ -604,7 +658,7 @@ export default function Auditoria() {
                   type="button"
                   onClick={() => setPaginaAtual((p) => Math.max(1, p - 1))}
                   disabled={paginaSegura <= 1}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 disabled:opacity-45"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 disabled:opacity-45 cursor-pointer"
                 >
                   <ChevronLeft size={14} /> Anterior
                 </button>
@@ -615,7 +669,7 @@ export default function Auditoria() {
                   type="button"
                   onClick={() => setPaginaAtual((p) => Math.min(totalPaginas, p + 1))}
                   disabled={paginaSegura >= totalPaginas}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 disabled:opacity-45"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 disabled:opacity-45 cursor-pointer"
                 >
                   Próxima <ChevronRight size={14} />
                 </button>

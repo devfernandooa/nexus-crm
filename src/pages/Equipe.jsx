@@ -3,9 +3,9 @@
  *
  * Responsabilidades:
  * - Gerir o nome da equipa, membros (`usuarios`), convites pendentes e solicitações de desbloqueio.
- * - Permitir adicionar membros diretamente, convidar por e-mail, editar dados/função, ativar/inativar
- *   e redistribuir negócios antes da remoção de um membro.
- * - Integrar auditoria automática (`modulo: 'equipe'`) nas operações administrativas.
+ * - Permitir adicionar membros diretamente, convidar por e-mail, reenviar/cancelar convites,
+ *   editar dados/função, ativar/inativar e redistribuir negócios antes da remoção de um membro.
+ * - Delegar operações de persistência e auditoria (`modulo: 'equipe'`) ao `equipeService`.
  *
  * @module pages/Equipe
  */
@@ -18,6 +18,7 @@ import {
   escutarNomeEquipe,
   salvarNomeEquipe,
   criarConvite,
+  reenviarConvite,
   adicionarMembroEquipe,
   cancelarConvite,
   atualizarDadosMembro,
@@ -29,8 +30,6 @@ import {
   aprovarSolicitacaoDesbloqueio,
   recusarSolicitacaoDesbloqueio,
 } from '@/services/equipeService';
-import { db } from '@/firebase-config';
-import { doc, updateDoc } from 'firebase/firestore';
 import Modal from '@/components/ui/Modal';
 import ConfirmModal from '@/components/ui/ConfirmModal';
 import PageHeader from '@/components/ui/PageHeader';
@@ -83,8 +82,8 @@ const SELECT_PADRAO_CLASS =
 /**
  * Formata a chave de função (`role`) para rótulo amigável em português.
  *
- * @param {string} role - Função do membro.
- * @returns {string}
+ * @param {string} role - Função atribuída ao membro ou convite.
+ * @returns {string} Rótulo formatado para exibição na interface.
  */
 function formatarRole(role) {
   const r = String(role || '').toLowerCase();
@@ -97,10 +96,10 @@ function formatarRole(role) {
 /**
  * Componente principal da página de Gestão de Equipa.
  *
- * @returns {JSX.Element}
+ * @returns {JSX.Element} Elemento JSX da página de gestão de equipa.
  */
 export default function Equipe() {
-  const { dadosUsuario } = useAuth();
+  const { dadosUsuario, isSuperAdmin } = useAuth();
   const [membros, setMembros] = useState([]);
   const [convites, setConvites] = useState([]);
   const [solicitacoes, setSolicitacoes] = useState([]);
@@ -111,13 +110,11 @@ export default function Equipe() {
   const [processandoSolicitacaoId, setProcessandoSolicitacaoId] = useState(null);
   const [verificandoVinculosId, setVerificandoVinculosId] = useState(null);
 
-  // Nome da Equipa
   const [nomeEquipe, setNomeEquipe] = useState('');
   const [editandoNomeEquipe, setEditandoNomeEquipe] = useState(false);
   const [rascunhoNomeEquipe, setRascunhoNomeEquipe] = useState('');
   const [salvandoNomeEquipe, setSalvandoNomeEquipe] = useState(false);
 
-  // Modal Adicionar Membro Direto
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [novoMembro, setNovoMembro] = useState({
     nome: '',
@@ -128,13 +125,11 @@ export default function Equipe() {
   });
   const [adicionandoMembro, setAdicionandoMembro] = useState(false);
 
-  // Modal Convite por E-mail
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
   const [emailConvite, setEmailConvite] = useState('');
   const [roleConvite, setRoleConvite] = useState('vendedor');
   const [enviandoConvite, setEnviandoConvite] = useState(false);
 
-  // Modal Edição de Dados do Membro
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [membroEditando, setMembroEditando] = useState(null);
   const [formEdicao, setFormEdicao] = useState({
@@ -146,7 +141,6 @@ export default function Equipe() {
   });
   const [salvandoEdicao, setSalvandoEdicao] = useState(false);
 
-  // Modal Redistribuição Obrigatória antes de Remover
   const [redistribuicaoModal, setRedistribuicaoModal] = useState({
     aberto: false,
     membroOrigem: null,
@@ -156,10 +150,9 @@ export default function Equipe() {
     salvando: false,
   });
 
-  // Modal Confirmação (Membro ou Convite)
   const [confirmacao, setConfirmacao] = useState({
     aberto: false,
-    tipo: null, // 'membro' | 'convite'
+    tipo: null,
     id: null,
     snapshot: null,
     titulo: '',
@@ -167,13 +160,21 @@ export default function Equipe() {
     textoBotao: 'Confirmar',
   });
 
-  const isCurrentAdmin = String(dadosUsuario?.role || '').toLowerCase() === 'admin';
+  const isCurrentAdmin =
+    Boolean(isSuperAdmin) || String(dadosUsuario?.role || '').toLowerCase() === 'admin';
 
   useEffect(() => {
-    if (!dadosUsuario?.empresaId) return;
-
     let ativo = true;
-    setLoading(true);
+
+    // Adia a atualização de estado para o próximo microtask para evitar renders síncronos em cascata.
+    if (!dadosUsuario?.empresaId) {
+      queueMicrotask(() => {
+        if (ativo) setLoading(false);
+      });
+      return () => {
+        ativo = false;
+      };
+    }
 
     const unsubNome = escutarNomeEquipe(dadosUsuario.empresaId, (nomeSalvo) => {
       if (ativo) {
@@ -196,9 +197,9 @@ export default function Equipe() {
 
     const unsubSolicitacoes = isCurrentAdmin
       ? escutarSolicitacoesDesbloqueio(dadosUsuario.empresaId, (lista) => {
-          if (ativo) setSolicitacoes(lista);
-        })
-      : () => {};
+        if (ativo) setSolicitacoes(lista);
+      })
+      : () => { };
 
     return () => {
       ativo = false;
@@ -255,7 +256,7 @@ export default function Equipe() {
    * Guarda o novo nome da equipa e regista a alteração na auditoria.
    *
    * @async
-   * @param {import('react').FormEvent} [e]
+   * @param {import('react').FormEvent} [e] - Evento opcional de submissão do formulário.
    * @returns {Promise<void>}
    */
   async function handleSalvarNomeEquipe(e) {
@@ -284,7 +285,7 @@ export default function Equipe() {
    * Adiciona um membro diretamente à equipa e regista na auditoria.
    *
    * @async
-   * @param {import('react').FormEvent} e
+   * @param {import('react').FormEvent} e - Evento de submissão do formulário.
    * @returns {Promise<void>}
    */
   async function handleAdicionarMembro(e) {
@@ -315,7 +316,7 @@ export default function Equipe() {
    * Cria um convite por e-mail e regista na auditoria.
    *
    * @async
-   * @param {import('react').FormEvent} e
+   * @param {import('react').FormEvent} e - Evento de submissão do formulário.
    * @returns {Promise<void>}
    */
   async function handleConvidar(e) {
@@ -343,7 +344,7 @@ export default function Equipe() {
    * Copia os dados resumidos do convite para a área de transferência.
    *
    * @async
-   * @param {Object} convite
+   * @param {Object} convite - Documento de convite pendente.
    * @returns {Promise<void>}
    */
   async function handleCopiarConvite(convite) {
@@ -357,32 +358,29 @@ export default function Equipe() {
   }
 
   /**
-   * Atualiza a data de reenvio de um convite pendente.
+   * Reenvia um convite pendente através do serviço e regista o evento na auditoria.
    *
    * @async
-   * @param {Object} convite
+   * @param {Object} convite - Documento de convite pendente.
    * @returns {Promise<void>}
    */
   async function handleReenviarConvite(convite) {
     if (!convite?.id) return;
     setReenviandoId(convite.id);
-    try {
-      await updateDoc(doc(db, 'convites', convite.id), {
-        reenviadoEm: new Date(),
-      });
+    const resultado = await reenviarConvite(convite.id, dadosUsuario, convite);
+    if (resultado.sucesso) {
       toast.success(`Convite reenviado para ${convite.email}!`);
-    } catch {
-      toast.error('Erro ao reenviar convite.');
-    } finally {
-      setReenviandoId(null);
+    } else {
+      toast.error(resultado.erro || 'Erro ao reenviar convite.');
     }
+    setReenviandoId(null);
   }
 
   /**
    * Alterna um membro entre ativo e inativo e regista na auditoria.
    *
    * @async
-   * @param {Object} membro
+   * @param {Object} membro - Documento do membro da equipa.
    * @returns {Promise<void>}
    */
   async function handleAlternarStatus(membro) {
@@ -411,7 +409,7 @@ export default function Equipe() {
    * Aprova uma solicitação de desbloqueio e regista na auditoria.
    *
    * @async
-   * @param {Object} solicitacao
+   * @param {Object} solicitacao - Solicitação pendente de desbloqueio.
    * @returns {Promise<void>}
    */
   async function handleAprovarSolicitacao(solicitacao) {
@@ -434,7 +432,7 @@ export default function Equipe() {
    * Recusa uma solicitação de desbloqueio e regista na auditoria.
    *
    * @async
-   * @param {Object} solicitacao
+   * @param {Object} solicitacao - Solicitação pendente de desbloqueio.
    * @returns {Promise<void>}
    */
   async function handleRecusarSolicitacao(solicitacao) {
@@ -455,7 +453,7 @@ export default function Equipe() {
   /**
    * Abre o modal de confirmação para cancelar um convite pendente.
    *
-   * @param {Object} convite
+   * @param {Object} convite - Documento de convite pendente.
    * @returns {void}
    */
   function solicitarCancelarConvite(convite) {
@@ -473,7 +471,7 @@ export default function Equipe() {
   /**
    * Abre o modal de edição de dados e função de um membro.
    *
-   * @param {Object} membro
+   * @param {Object} membro - Documento do membro da equipa.
    * @returns {void}
    */
   function abrirEditarMembro(membro) {
@@ -492,7 +490,7 @@ export default function Equipe() {
    * Guarda as alterações do membro e regista na auditoria.
    *
    * @async
-   * @param {import('react').FormEvent} e
+   * @param {import('react').FormEvent} e - Evento de submissão do formulário.
    * @returns {Promise<void>}
    */
   async function handleSalvarEdicao(e) {
@@ -526,7 +524,7 @@ export default function Equipe() {
    * Verifica negócios vinculados ao membro antes de remover ou abrir o fluxo de redistribuição.
    *
    * @async
-   * @param {Object} membro
+   * @param {Object} membro - Documento do membro da equipa.
    * @returns {Promise<void>}
    */
   async function solicitarRemoverMembro(membro) {
@@ -544,6 +542,7 @@ export default function Equipe() {
       return;
     }
 
+    // Exige redistribuição prévia para evitar negócios órfãos quando há cartões vinculados.
     if (consulta.negocios.length > 0) {
       const primeiroCandidato = membros.find(
         (m) =>
@@ -578,7 +577,7 @@ export default function Equipe() {
    * Confirma a redistribuição de negócios e, se marcado, remove o membro registando na auditoria.
    *
    * @async
-   * @param {import('react').FormEvent} e
+   * @param {import('react').FormEvent} e - Evento de submissão do formulário.
    * @returns {Promise<void>}
    */
   async function handleConfirmarRedistribuicao(e) {
@@ -709,7 +708,6 @@ export default function Equipe() {
         }
       />
 
-      {/* Faixa do Nome da Equipa */}
       <div className="bg-white dark:bg-[#0b192c] px-4 py-3 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex flex-wrap items-center justify-between gap-3 shrink-0">
         {editandoNomeEquipe ? (
           <form
@@ -769,7 +767,6 @@ export default function Equipe() {
         )}
       </div>
 
-      {/* Resumo Rápido */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 shrink-0">
         <div className="bg-white dark:bg-[#0b192c] px-4 py-3 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex items-center justify-between">
           <div>
@@ -814,7 +811,6 @@ export default function Equipe() {
         </div>
       </div>
 
-      {/* Solicitações de Desbloqueio (apenas para Admin) */}
       {isCurrentAdmin && solicitacoes.length > 0 && (
         <div className="bg-amber-50/70 dark:bg-amber-500/10 rounded-xl border border-amber-200/90 dark:border-amber-500/25 shadow-2xs overflow-hidden shrink-0">
           <div className="px-4 py-2.5 border-b border-amber-200/70 dark:border-amber-500/20 flex items-center justify-between">
@@ -866,7 +862,6 @@ export default function Equipe() {
         </div>
       )}
 
-      {/* Barra de Pesquisa */}
       <div className="relative shrink-0">
         <Search
           size={14}
@@ -881,9 +876,7 @@ export default function Equipe() {
         />
       </div>
 
-      {/* Colunas: Membros e Convites Pendentes */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 shrink-0">
-        {/* Membros */}
         <div className="bg-white dark:bg-[#0b192c] rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs overflow-hidden flex flex-col min-w-0">
           <div className="px-4 py-3 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/60 flex items-center justify-between">
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">
@@ -999,7 +992,6 @@ export default function Equipe() {
           </div>
         </div>
 
-        {/* Convites Pendentes */}
         <div className="bg-white dark:bg-[#0b192c] rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs overflow-hidden flex flex-col min-w-0">
           <div className="px-4 py-3 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/60 flex items-center justify-between">
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">
@@ -1070,7 +1062,6 @@ export default function Equipe() {
         </div>
       </div>
 
-      {/* Modal: Adicionar Membro Diretamente */}
       <Modal
         isOpen={isAddModalOpen}
         onClose={() => setIsAddModalOpen(false)}
@@ -1170,7 +1161,6 @@ export default function Equipe() {
         </form>
       </Modal>
 
-      {/* Modal: Convidar por E-mail */}
       <Modal
         isOpen={isInviteModalOpen}
         onClose={() => setIsInviteModalOpen(false)}
@@ -1230,7 +1220,6 @@ export default function Equipe() {
         </form>
       </Modal>
 
-      {/* Modal: Editar Dados do Membro */}
       <Modal
         isOpen={isEditModalOpen}
         onClose={() => setIsEditModalOpen(false)}
@@ -1332,7 +1321,6 @@ export default function Equipe() {
         </form>
       </Modal>
 
-      {/* Modal: Redistribuição Obrigatória de Negócios */}
       <Modal
         isOpen={redistribuicaoModal.aberto}
         onClose={() =>
@@ -1434,7 +1422,6 @@ export default function Equipe() {
         </form>
       </Modal>
 
-      {/* Modal de Confirmação */}
       <ConfirmModal
         isOpen={confirmacao.aberto}
         onClose={() => setConfirmacao((prev) => ({ ...prev, aberto: false }))}

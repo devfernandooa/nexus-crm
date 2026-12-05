@@ -90,8 +90,8 @@ const CONTROLE_FILTRO_CLASS =
 /**
  * Converte valores numéricos ou strings monetárias em número finito.
  *
- * @param {number|string|null|undefined} valor
- * @returns {number}
+ * @param {number|string|null|undefined} valor - Valor bruto ou formatado em moeda.
+ * @returns {number} Número finito correspondente ou `0` quando inválido.
  */
 function parseValorNumerico(valor) {
   if (typeof valor === 'number') return Number.isFinite(valor) ? valor : 0;
@@ -110,8 +110,8 @@ function parseValorNumerico(valor) {
 /**
  * Extrai timestamp em milissegundos de campos de data de um negócio.
  *
- * @param {Object} item
- * @returns {number}
+ * @param {Object} item - Documento de negócio.
+ * @returns {number} Timestamp em milissegundos ou `0` se indisponível.
  */
 function extrairDataMillis(item) {
   const candidato =
@@ -127,10 +127,10 @@ function extrairDataMillis(item) {
 /**
  * Resolve o nome do vendedor ou responsável associado ao negócio.
  *
- * @param {Object} negocio
- * @param {Record<string, string>} mapaUsuarios
- * @param {string} [fallbackNome]
- * @returns {string}
+ * @param {Object} negocio - Documento de negócio.
+ * @param {Record<string, string>} mapaUsuarios - Mapa de ID de utilizador para nome.
+ * @param {string} [fallbackNome] - Nome alternativo quando não há responsável identificado.
+ * @returns {string} Nome do vendedor ou responsável.
  */
 function extrairNomeVendedor(negocio, mapaUsuarios, fallbackNome) {
   const direto =
@@ -158,8 +158,8 @@ function extrairNomeVendedor(negocio, mapaUsuarios, fallbackNome) {
 /**
  * Normaliza a origem/canal do negócio.
  *
- * @param {Object} negocio
- * @returns {string}
+ * @param {Object} negocio - Documento de negócio.
+ * @returns {string} Origem normalizada em minúsculas (`'manual'` por omissão).
  */
 function extrairOrigemCanal(negocio) {
   const origem = String(negocio?.origem || negocio?.canal || '').trim();
@@ -169,13 +169,13 @@ function extrairOrigemCanal(negocio) {
 /**
  * Card de pódio com o Top 3 (1º, 2º e 3º lugar).
  *
- * @param {Object} props
- * @param {string} props.titulo
- * @param {JSX.Element} props.icone
- * @param {string} props.iconeStyle
- * @param {Array<{nome: string, subtitulo: string, detalhe: string}>} props.itens
- * @param {string} props.vazioTexto
- * @returns {JSX.Element}
+ * @param {Object} props - Propriedades do card de ranking.
+ * @param {string} props.titulo - Título exibido no cabeçalho do card.
+ * @param {JSX.Element} props.icone - Ícone exibido no canto superior direito.
+ * @param {string} props.iconeStyle - Classes utilitárias de cor do ícone.
+ * @param {Array<{nome: string, subtitulo: string, detalhe: string}>} props.itens - Itens ordenados do ranking.
+ * @param {string} props.vazioTexto - Mensagem exibida quando não há dados no filtro atual.
+ * @returns {JSX.Element} Card renderizado com o pódio.
  */
 function CardTopTres({ titulo, icone, iconeStyle, itens, vazioTexto }) {
   const top3 = (itens || []).slice(0, 3);
@@ -237,7 +237,7 @@ function CardTopTres({ titulo, icone, iconeStyle, itens, vazioTexto }) {
 /**
  * Componente principal da página de Relatórios e Gráficos de Vendas.
  *
- * @returns {JSX.Element}
+ * @returns {JSX.Element} Elemento JSX da página de relatórios.
  */
 export default function Relatorios() {
   const { dadosUsuario } = useAuth();
@@ -251,6 +251,15 @@ export default function Relatorios() {
   const [produtosCatalogo, setProdutosCatalogo] = useState([]);
   const [membrosEquipe, setMembrosEquipe] = useState([]);
   const [loadingExtra, setLoadingExtra] = useState(true);
+
+  // Captura o instante de referência na montagem para manter o `useMemo` puro durante re-renders.
+  const [referenciaTemporal] = useState(() => {
+    const agora = Date.now();
+    const inicioMes = new Date();
+    inicioMes.setDate(1);
+    inicioMes.setHours(0, 0, 0, 0);
+    return { agora, inicioMesMs: inicioMes.getTime() };
+  });
 
   const [buscaTexto, setBuscaTexto] = useState('');
   const [filtroDestaque, setFiltroDestaque] = useState('todos');
@@ -266,10 +275,16 @@ export default function Relatorios() {
   const exportMenuRef = useRef(null);
 
   useEffect(() => {
-    if (!dadosUsuario?.empresaId) return;
-
     let ativo = true;
-    setLoadingExtra(true);
+
+    if (!dadosUsuario?.empresaId) {
+      queueMicrotask(() => {
+        if (ativo) setLoadingExtra(false);
+      });
+      return () => {
+        ativo = false;
+      };
+    }
 
     buscarDadosRelatorio(dadosUsuario.empresaId).then((res) => {
       if (ativo && res?.sucesso && res.dados) {
@@ -333,8 +348,8 @@ export default function Relatorios() {
   /**
    * Formata valor numérico como moeda brasileira (`BRL`).
    *
-   * @param {number|string} valor
-   * @returns {string}
+   * @param {number|string} valor - Valor a formatar.
+   * @returns {string} String formatada em `pt-BR`.
    */
   const formatarMoeda = (valor) =>
     new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(
@@ -393,10 +408,7 @@ export default function Relatorios() {
 
   const negociosFiltradosEOrdenados = useMemo(() => {
     const base = Array.isArray(negociosKanban) ? [...negociosKanban] : [];
-    const agora = Date.now();
-    const inicioMes = new Date();
-    inicioMes.setDate(1);
-    inicioMes.setHours(0, 0, 0, 0);
+    const { agora, inicioMesMs } = referenciaTemporal;
 
     const inicioCustomMs = dataInicio ? new Date(`${dataInicio}T00:00:00`).getTime() : null;
     const fimCustomMs = dataFim ? new Date(`${dataFim}T23:59:59.999`).getTime() : null;
@@ -428,7 +440,7 @@ export default function Relatorios() {
       if (periodo !== 'todos' && ms) {
         if (periodo === '7d' && ms < agora - 7 * 24 * 60 * 60 * 1000) return false;
         if (periodo === '30d' && ms < agora - 30 * 24 * 60 * 60 * 1000) return false;
-        if (periodo === 'mes' && ms < inicioMes.getTime()) return false;
+        if (periodo === 'mes' && ms < inicioMesMs) return false;
       }
 
       if (inicioCustomMs && ms && ms < inicioCustomMs) return false;
@@ -471,6 +483,7 @@ export default function Relatorios() {
     return filtrados;
   }, [
     negociosKanban,
+    referenciaTemporal,
     buscaTexto,
     periodo,
     dataInicio,
@@ -553,6 +566,7 @@ export default function Relatorios() {
 
       const listaItens = Array.isArray(n.produtos) ? n.produtos : [];
       if (listaItens.length > 0) {
+        // Rateia igualmente o valor ganho quando o item não possui preço unitário explícito.
         const rateioValor = situacao === 'ganho' ? valor / listaItens.length : 0;
 
         listaItens.forEach((item) => {
@@ -594,13 +608,12 @@ export default function Relatorios() {
     let idxCor = 0;
     const dadosPizza = Object.entries(contagemPorCategoria)
       .map(([name, value]) => {
-        let color = CORES_GRAFICO[idxCor % CORES_GRAFICO.length];
+        let color;
         if (name === 'Ganhos') color = '#10b981';
         else if (name === 'Perdidos') color = '#ef4444';
         else if (name === 'Em Aberto') color = '#3b82f6';
         else {
-          const alternadas = ['#3b82f6', '#8b5cf6', '#f59e0b', '#06b6d4', '#ec4899'];
-          color = alternadas[idxCor % alternadas.length];
+          color = CORES_GRAFICO[idxCor % CORES_GRAFICO.length];
         }
         idxCor += 1;
         return { name, value, color };
@@ -708,7 +721,7 @@ export default function Relatorios() {
    * Exporta os negócios filtrados (ou todos da empresa) em CSV ou PDF.
    *
    * @async
-   * @param {'csv'|'pdf'} tipo
+   * @param {'csv'|'pdf'} tipo - Formato de exportação pretendido.
    * @returns {Promise<void>}
    */
   async function handleExportar(tipo) {
@@ -718,38 +731,38 @@ export default function Relatorios() {
     const listaBase =
       negociosFiltradosEOrdenados.length > 0
         ? negociosFiltradosEOrdenados.map((n) => {
-            let dataFormatada = 'N/A';
-            if (n.dataCriacao?.toDate) {
-              dataFormatada = n.dataCriacao.toDate().toLocaleDateString('pt-BR');
-            } else if (n.dataCriacao instanceof Date) {
-              dataFormatada = n.dataCriacao.toLocaleDateString('pt-BR');
-            } else if (n.dataCriacao) {
-              dataFormatada = String(n.dataCriacao);
-            }
+          let dataFormatada = 'N/A';
+          if (n.dataCriacao?.toDate) {
+            dataFormatada = n.dataCriacao.toDate().toLocaleDateString('pt-BR');
+          } else if (n.dataCriacao instanceof Date) {
+            dataFormatada = n.dataCriacao.toLocaleDateString('pt-BR');
+          } else if (n.dataCriacao) {
+            dataFormatada = String(n.dataCriacao);
+          }
 
-            const statusBruto = String(n.status || 'Aberto').trim();
-            const tipoDetectado = identificarSituacaoNegocio(
-              statusBruto,
-              mapaColunas[statusBruto] || statusBruto
-            );
-            const labelStatus =
-              tipoDetectado === 'ganho'
-                ? 'Ganhos'
-                : tipoDetectado === 'perdido'
-                  ? 'Perdidos'
-                  : mapaColunas[statusBruto] || statusBruto;
+          const statusBruto = String(n.status || 'Aberto').trim();
+          const tipoDetectado = identificarSituacaoNegocio(
+            statusBruto,
+            mapaColunas[statusBruto] || statusBruto
+          );
+          const labelStatus =
+            tipoDetectado === 'ganho'
+              ? 'Ganhos'
+              : tipoDetectado === 'perdido'
+                ? 'Perdidos'
+                : mapaColunas[statusBruto] || statusBruto;
 
-            return {
-              id: n.id,
-              titulo: n.titulo,
-              valor: parseValorNumerico(n.valor),
-              status: labelStatus,
-              vendedor: extrairNomeVendedor(n, mapaUsuarios, dadosUsuario?.nome),
-              origem: extrairOrigemCanal(n),
-              contato: n.contato || 'Sem contato',
-              dataCriacao: dataFormatada,
-            };
-          })
+          return {
+            id: n.id,
+            titulo: n.titulo,
+            valor: parseValorNumerico(n.valor),
+            status: labelStatus,
+            vendedor: extrairNomeVendedor(n, mapaUsuarios, dadosUsuario?.nome),
+            origem: extrairOrigemCanal(n),
+            contato: n.contato || 'Sem contato',
+            dataCriacao: dataFormatada,
+          };
+        })
         : await buscarNegociosParaExportacao(dadosUsuario.empresaId);
 
     if (!listaBase || listaBase.length === 0) {
@@ -876,7 +889,6 @@ export default function Relatorios() {
         }
       />
 
-      {/* Barra de Filtros Limpa (Estilo Negócios) */}
       <div className="bg-white dark:bg-[#0b192c] px-3.5 py-2.5 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
           <div className="relative w-full sm:w-52">
@@ -1002,7 +1014,6 @@ export default function Relatorios() {
         </span>
       </div>
 
-      {/* KPIs Compactos com Ícones Coloridos (Estilo Negócios) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 shrink-0">
         <div className="bg-white dark:bg-[#0b192c] px-3 py-2.5 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex items-center gap-2.5 min-w-0">
           <div className="p-1.5 bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300 rounded-lg shrink-0">
@@ -1061,7 +1072,6 @@ export default function Relatorios() {
         </div>
       </div>
 
-      {/* Rankings Top 3 (1º, 2º e 3º Lugar): Vendedores, Produtos e Serviços */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 shrink-0">
         <CardTopTres
           titulo="Ranking Vendas (1º, 2º e 3º)"
@@ -1088,9 +1098,7 @@ export default function Relatorios() {
         />
       </div>
 
-      {/* Grade Principal de Gráficos Coloridos */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 shrink-0">
-        {/* 1. Status dos Negócios */}
         <div className="bg-white dark:bg-[#0b192c] p-3.5 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex flex-col shrink-0 min-w-0">
           <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white mb-1.5">
             Status dos Negócios
@@ -1141,7 +1149,6 @@ export default function Relatorios() {
           )}
         </div>
 
-        {/* 2. Comparativo Financeiro (R$) */}
         <div className="bg-white dark:bg-[#0b192c] p-3.5 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs flex flex-col shrink-0 min-w-0">
           <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white mb-1.5">
             Comparativo Financeiro (R$)
@@ -1197,13 +1204,11 @@ export default function Relatorios() {
           </div>
         </div>
 
-        {/* 3. Desempenho por Vendedor */}
         <div
-          className={`bg-white dark:bg-[#0b192c] p-3.5 rounded-xl border shadow-2xs flex flex-col shrink-0 min-w-0 ${
-            filtroDestaque === 'vendedores'
-              ? 'border-amber-400 dark:border-amber-500/60 ring-1 ring-amber-500/20'
-              : 'border-slate-200/90 dark:border-slate-800'
-          }`}
+          className={`bg-white dark:bg-[#0b192c] p-3.5 rounded-xl border shadow-2xs flex flex-col shrink-0 min-w-0 ${filtroDestaque === 'vendedores'
+            ? 'border-amber-400 dark:border-amber-500/60 ring-1 ring-amber-500/20'
+            : 'border-slate-200/90 dark:border-slate-800'
+            }`}
         >
           <div className="flex items-center justify-between gap-2 mb-1.5">
             <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
@@ -1272,13 +1277,11 @@ export default function Relatorios() {
           )}
         </div>
 
-        {/* 4. Produtos e Serviços Mais Vendidos */}
         <div
-          className={`bg-white dark:bg-[#0b192c] p-3.5 rounded-xl border shadow-2xs flex flex-col shrink-0 min-w-0 ${
-            filtroDestaque === 'produto' || filtroDestaque === 'servico'
-              ? 'border-blue-400 dark:border-blue-500/60 ring-1 ring-blue-500/20'
-              : 'border-slate-200/90 dark:border-slate-800'
-          }`}
+          className={`bg-white dark:bg-[#0b192c] p-3.5 rounded-xl border shadow-2xs flex flex-col shrink-0 min-w-0 ${filtroDestaque === 'produto' || filtroDestaque === 'servico'
+            ? 'border-blue-400 dark:border-blue-500/60 ring-1 ring-blue-500/20'
+            : 'border-slate-200/90 dark:border-slate-800'
+            }`}
         >
           <div className="flex items-center justify-between gap-2 mb-1.5">
             <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">

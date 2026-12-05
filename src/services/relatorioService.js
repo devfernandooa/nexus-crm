@@ -10,6 +10,7 @@
 
 import { db } from '@/firebase-config';
 import { collection, query, where, getDocs } from 'firebase/firestore';
+import { resolverEmpresaId } from '@/services/serviceContext';
 import { identificarSituacaoNegocio } from '@/utils/negocioStatus';
 
 const COLECAO_NEGOCIOS = 'negocios';
@@ -28,8 +29,8 @@ const CORES_PALETA = [
 /**
  * Converte valores numéricos ou strings monetárias em número finito.
  *
- * @param {number|string|null|undefined} valor
- * @returns {number}
+ * @param {number|string|null|undefined} valor - Valor bruto monetário ou numérico.
+ * @returns {number} Número finito ou `0` quando inválido.
  */
 function parseValorNumerico(valor) {
   if (typeof valor === 'number') return Number.isFinite(valor) ? valor : 0;
@@ -48,8 +49,8 @@ function parseValorNumerico(valor) {
 /**
  * Formata campos de data do Firestore, `Date` ou string para `pt-BR`.
  *
- * @param {*} dataCampo
- * @returns {string}
+ * @param {*} dataCampo - Campo de data bruto.
+ * @returns {string} Data formatada em `pt-BR` ou `'N/A'`.
  */
 function formatarDataExportacao(dataCampo) {
   if (!dataCampo) return 'N/A';
@@ -70,14 +71,19 @@ function formatarDataExportacao(dataCampo) {
  * @returns {Promise<{sucesso: boolean, dados?: Object, erro?: string}>}
  */
 export async function buscarDadosRelatorio(empresaId) {
+  const tenantId = resolverEmpresaId(empresaId);
+  if (!tenantId) {
+    return { sucesso: false, erro: 'Empresa não identificada.' };
+  }
+
   try {
     const negociosRef = collection(db, COLECAO_NEGOCIOS);
-    const qNegocios = query(negociosRef, where('empresaId', '==', empresaId));
+    const qNegocios = query(negociosRef, where('empresaId', '==', tenantId));
     const snapshotNegocios = await getDocs(qNegocios);
     const negocios = snapshotNegocios.docs.map((d) => ({ id: d.id, ...d.data() }));
 
     const contatosRef = collection(db, COLECAO_CONTATOS);
-    const qContatos = query(contatosRef, where('empresaId', '==', empresaId));
+    const qContatos = query(contatosRef, where('empresaId', '==', tenantId));
     const snapshotContatos = await getDocs(qContatos);
     const totalContatos = snapshotContatos.size;
 
@@ -138,12 +144,15 @@ export async function buscarDadosRelatorio(empresaId) {
  *
  * @async
  * @param {string} empresaId - ID da empresa no Firestore.
- * @returns {Promise<Array<Object>>}
+ * @returns {Promise<Array<Object>>} Lista de negócios normalizados para exportação.
  */
 export async function buscarNegociosParaExportacao(empresaId) {
+  const tenantId = resolverEmpresaId(empresaId);
+  if (!tenantId) return [];
+
   try {
     const negociosRef = collection(db, COLECAO_NEGOCIOS);
-    const q = query(negociosRef, where('empresaId', '==', empresaId));
+    const q = query(negociosRef, where('empresaId', '==', tenantId));
     const snapshot = await getDocs(q);
 
     return snapshot.docs.map((d) => {

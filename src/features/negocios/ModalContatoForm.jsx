@@ -11,7 +11,7 @@
  * @module features/negocios/ModalContatoForm
  */
 
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { db } from '@/firebase-config';
@@ -204,7 +204,7 @@ function classeEtiquetaCanal(etiqueta) {
 /**
  * Modal de formulário para criação ou edição de um contato (Lead ou Cliente).
  *
- * @param {Object} props
+ * @param {Object} props - Propriedades do modal.
  * @param {boolean} props.isOpen - Controla a visibilidade do modal.
  * @param {() => void} props.onClose - Callback para fechar o modal.
  * @param {(dados: Object, ehEdicao: boolean) => Promise<void>|void} props.onSalvar - Callback de persistência do contato.
@@ -275,35 +275,7 @@ export default function ModalContatoForm({
     );
   }
 
-  // Escuta membros ativos da empresa elegíveis para assumir/responsabilizar contatos
-  useEffect(() => {
-    if (!empresaId) return;
-    const q = query(collection(db, 'usuarios'), where('empresaId', '==', empresaId));
-    const unsub = onSnapshot(
-      q,
-      (snapshot) => {
-        const lista = snapshot.docs
-          .map((doc) => ({ id: doc.id, ...doc.data() }))
-          .filter(
-            (u) =>
-              u.ativo !== false &&
-              ['vendedor', 'admin', 'administrador'].includes(
-                String(u.role || u.cargo || u.perfil || '').trim().toLowerCase()
-              )
-          );
-        setVendedores(lista);
-      },
-      (err) => {
-        console.error('Erro ao carregar vendedores no modal de contato:', err);
-      }
-    );
-    return () => unsub();
-  }, [empresaId]);
-
-  // Preenche ou reseta os campos do formulário sempre que o modal abre
-  useEffect(() => {
-    if (!isOpen) return;
-
+  const sincronizarCamposFormulario = useCallback(() => {
     if (contatoInicial) {
       const ehPj =
         contatoInicial.tipoPessoa === 'PJ' || somenteDigitos(contatoInicial.cnpj).length > 0;
@@ -333,9 +305,9 @@ export default function ModalContatoForm({
       );
       setMeioContato(
         contatoInicial.meioContato ||
-          (contatoInicial.etiquetaMeioContato && contatoInicial.etiquetaMeioContato !== 'Outro'
-            ? contatoInicial.etiquetaMeioContato
-            : '')
+        (contatoInicial.etiquetaMeioContato && contatoInicial.etiquetaMeioContato !== 'Outro'
+          ? contatoInicial.etiquetaMeioContato
+          : '')
       );
       setStatus(
         String(contatoInicial.tipo || '').toLowerCase() === 'cliente' ||
@@ -387,7 +359,46 @@ export default function ModalContatoForm({
       setEnderecoLegado('');
       setObservacoes('');
     }
-  }, [isOpen, contatoInicial, uidAtual]);
+  }, [contatoInicial, uidAtual]);
+
+  // Escuta membros ativos da empresa elegíveis para assumir/responsabilizar contatos
+  useEffect(() => {
+    if (!empresaId) return;
+    const q = query(collection(db, 'usuarios'), where('empresaId', '==', empresaId));
+    const unsub = onSnapshot(
+      q,
+      (snapshot) => {
+        const lista = snapshot.docs
+          .map((doc) => ({ id: doc.id, ...doc.data() }))
+          .filter(
+            (u) =>
+              u.ativo !== false &&
+              ['vendedor', 'admin', 'administrador'].includes(
+                String(u.role || u.cargo || u.perfil || '').trim().toLowerCase()
+              )
+          );
+        setVendedores(lista);
+      },
+      (err) => {
+        console.error('Erro ao carregar vendedores no modal de contato:', err);
+      }
+    );
+    return () => unsub();
+  }, [empresaId]);
+
+  // Agenda o preenchimento/reset em microtask ao abrir para evitar setState síncrono em efeito
+  useEffect(() => {
+    if (!isOpen) return;
+    let ativo = true;
+
+    queueMicrotask(() => {
+      if (ativo) sincronizarCamposFormulario();
+    });
+
+    return () => {
+      ativo = false;
+    };
+  }, [isOpen, sincronizarCamposFormulario]);
 
   const etiquetaAutomatica = useMemo(
     () => detectarEtiquetaMeioContato({ meioContato, observacoes }),
@@ -591,22 +602,20 @@ export default function ModalContatoForm({
                 <button
                   type="button"
                   onClick={() => setTipoPessoa('PF')}
-                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors ${
-                    tipoPessoa === 'PF'
+                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors ${tipoPessoa === 'PF'
                       ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950'
                       : 'text-slate-600 dark:text-slate-300'
-                  }`}
+                    }`}
                 >
                   Pessoa Física (CPF)
                 </button>
                 <button
                   type="button"
                   onClick={() => setTipoPessoa('PJ')}
-                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors ${
-                    tipoPessoa === 'PJ'
+                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors ${tipoPessoa === 'PJ'
                       ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950'
                       : 'text-slate-600 dark:text-slate-300'
-                  }`}
+                    }`}
                 >
                   Pessoa Jurídica (CNPJ)
                 </button>

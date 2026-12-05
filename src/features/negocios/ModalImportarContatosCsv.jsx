@@ -1,3 +1,15 @@
+/**
+ * @fileoverview Modal de importação em lote de Contatos via ficheiro CSV no Nexus Hub.
+ *
+ * Responsabilidades:
+ * - Carregar vendedores ativos da empresa para atribuição de responsável padrão.
+ * - Ler e parsear ficheiros `.csv`, sugerir mapeamento de colunas e gerar pré-visualização
+ *   com deteção de duplicidades e registos incompletos.
+ * - Permitir seleção individual/em massa e enviar o lote validado para importação.
+ *
+ * @module features/negocios/ModalImportarContatosCsv
+ */
+
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { db } from '@/firebase-config';
@@ -20,6 +32,18 @@ import {
   X,
 } from 'lucide-react';
 
+/**
+ * Modal interativo para importar contatos a partir de um ficheiro CSV.
+ *
+ * @param {Object} props - Propriedades do modal.
+ * @param {boolean} props.isOpen - Controla a visibilidade do modal.
+ * @param {() => void} props.onClose - Callback para fechar o modal.
+ * @param {Array<Object>} [props.contatosExistentes=[]] - Lista de contatos já cadastrados na empresa.
+ * @param {string} props.empresaId - ID da empresa para carregar vendedores.
+ * @param {string} [props.uidAtual=''] - UID padrão caso nenhum vendedor seja selecionado.
+ * @param {(linhas: Array<Object>, opcoes: {modoDuplicado: string}) => Promise<void>|void} props.onImportarLote - Callback de importação.
+ * @returns {JSX.Element}
+ */
 export default function ModalImportarContatosCsv({
   isOpen,
   onClose,
@@ -51,7 +75,7 @@ export default function ModalImportarContatosCsv({
       q,
       (snapshot) => {
         const lista = snapshot.docs
-          .map((doc) => ({ id: doc.id, ...doc.data() }))
+          .map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }))
           .filter(
             (u) =>
               u.ativo !== false &&
@@ -68,18 +92,28 @@ export default function ModalImportarContatosCsv({
     return () => unsub();
   }, [empresaId]);
 
+  // Limpa e reinicializa o estado do modal em microtask ao abrir para evitar setState síncrono em efeito
   useEffect(() => {
     if (!isOpen) return;
-    setNomeArquivo('');
-    setCabecalhos([]);
-    setLinhasBrutas([]);
-    setMapeamento([]);
-    setSelecionadosMap({});
-    setStatusPadrao('Novo');
-    setVendedorId(uidAtual || '');
-    setMeioContatoPadrao('');
-    setModoDuplicado('ignorar');
-    setImportando(false);
+    let ativo = true;
+
+    queueMicrotask(() => {
+      if (!ativo) return;
+      setNomeArquivo('');
+      setCabecalhos([]);
+      setLinhasBrutas([]);
+      setMapeamento([]);
+      setSelecionadosMap({});
+      setStatusPadrao('Novo');
+      setVendedorId(uidAtual || '');
+      setMeioContatoPadrao('');
+      setModoDuplicado('ignorar');
+      setImportando(false);
+    });
+
+    return () => {
+      ativo = false;
+    };
   }, [isOpen, uidAtual]);
 
   const vendedorSelecionado = useMemo(
@@ -119,30 +153,48 @@ export default function ModalImportarContatosCsv({
     vendedorSelecionado,
     vendedorId,
     uidAtual,
+    vendedorNome,
   ]);
 
+  // Sincroniza a seleção padrão das linhas de pré-visualização via microtask
   useEffect(() => {
-    if (!linhasPreview.length) {
-      setSelecionadosMap({});
-      return;
-    }
-    setSelecionadosMap((prev) => {
-      const proximo = {};
-      for (const item of linhasPreview) {
-        if (!item.valido) {
-          proximo[item.idLinha] = false;
-        } else if (Object.prototype.hasOwnProperty.call(prev, item.idLinha)) {
-          proximo[item.idLinha] = prev[item.idLinha];
-        } else if (item.contatoExistente) {
-          proximo[item.idLinha] = modoDuplicado === 'atualizar';
-        } else {
-          proximo[item.idLinha] = true;
-        }
+    let ativo = true;
+
+    queueMicrotask(() => {
+      if (!ativo) return;
+      if (!linhasPreview.length) {
+        setSelecionadosMap({});
+        return;
       }
-      return proximo;
+      setSelecionadosMap((prev) => {
+        const proximo = {};
+        for (const item of linhasPreview) {
+          if (!item.valido) {
+            proximo[item.idLinha] = false;
+          } else if (Object.prototype.hasOwnProperty.call(prev, item.idLinha)) {
+            proximo[item.idLinha] = prev[item.idLinha];
+          } else if (item.contatoExistente) {
+            proximo[item.idLinha] = modoDuplicado === 'atualizar';
+          } else {
+            proximo[item.idLinha] = true;
+          }
+        }
+        return proximo;
+      });
     });
+
+    return () => {
+      ativo = false;
+    };
   }, [linhasPreview, modoDuplicado]);
 
+  /**
+   * Lê, valida e converte o conteúdo de um ficheiro CSV em linhas de pré-visualização.
+   *
+   * @async
+   * @param {File|undefined} arquivo - Ficheiro selecionado pelo utilizador.
+   * @returns {Promise<void>}
+   */
   async function processarArquivoCsv(arquivo) {
     if (!arquivo) return;
     const ehCsv =
@@ -175,6 +227,13 @@ export default function ModalImportarContatosCsv({
     }
   }
 
+  /**
+   * Atualiza o campo de destino mapeado para uma coluna específica do CSV.
+   *
+   * @param {number} colIdx - Índice da coluna no cabeçalho.
+   * @param {string} novoCampo - Chave do campo de destino ou `'ignorar'`.
+   * @returns {void}
+   */
   function handleAlterarMapeamento(colIdx, novoCampo) {
     setMapeamento((prev) => {
       const copia = [...prev];
@@ -183,6 +242,13 @@ export default function ModalImportarContatosCsv({
     });
   }
 
+  /**
+   * Alterna a seleção individual de uma linha válida na tabela de pré-visualização.
+   *
+   * @param {string} idLinha - Identificador único da linha.
+   * @param {boolean} habilitado - Indica se a linha é válida e pode ser selecionada.
+   * @returns {void}
+   */
   function toggleLinha(idLinha, habilitado) {
     if (!habilitado) return;
     setSelecionadosMap((prev) => ({
@@ -211,6 +277,11 @@ export default function ModalImportarContatosCsv({
     [linhasPreview]
   );
 
+  /**
+   * Marca ou desmarca todas as linhas válidas simultaneamente.
+   *
+   * @returns {void}
+   */
   function alternarTodasValidas() {
     const todasMarcadas =
       linhasValidas.length > 0 &&
@@ -225,6 +296,12 @@ export default function ModalImportarContatosCsv({
     });
   }
 
+  /**
+   * Dispara a importação das linhas selecionadas para o callback pai.
+   *
+   * @async
+   * @returns {Promise<void>}
+   */
   async function handleConfirmarImportacao() {
     if (!linhasSelecionadas.length) {
       toast.error('Selecione ao menos um contato válido para importar.');
@@ -249,7 +326,7 @@ export default function ModalImportarContatosCsv({
   return (
     <Modal
       isOpen={isOpen}
-      onClose={importando ? () => {} : onClose}
+      onClose={importando ? () => { } : onClose}
       title="Importar Contatos via CSV"
       icon={<FileSpreadsheet size={15} />}
       size="lg"

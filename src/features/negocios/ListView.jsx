@@ -1,4 +1,4 @@
-import { ArrowUpDown, ArrowUp, ArrowDown, Pencil, Trash2, ChevronRight } from 'lucide-react';
+import { ArrowUpDown, ArrowUp, ArrowDown, Pencil, Trash2 } from 'lucide-react';
 
 export default function ListView({ negocios, onEdit, onDelete, onOpenDetails, sortConfig, onSort }) {
 

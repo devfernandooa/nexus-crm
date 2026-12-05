@@ -3,39 +3,24 @@
  *
  * Responsabilidades principais:
  * - Renderizar as visualizações em Kanban (drag-and-drop via `@hello-pangea/dnd` e botões
- *   de movimentação rápida) e Lista ordenável, com KPIs em tempo real, busca textual
- *   e filtro de produtos/serviços mais vendidos.
+ * de movimentação rápida) e Lista ordenável, com KPIs em tempo real, busca textual
+ * e filtro de produtos/serviços mais vendidos.
  * - Gerenciar o modal de criação e edição de negócios com cálculo automático de desconto PIX,
- *   vinculação inteligente de contato/lead (`garantirContatoVinculado`), diagnóstico
- *   automático de histórico comercial (`1.º Pedido` vs. `Recompra`) via `verificarPrimeiroPedido`
- *   e registro de auditoria com `dadosUsuario`.
+ * vinculação inteligente de contato/lead (`garantirContatoVinculado`), diagnóstico
+ * automático de histórico comercial (`1.º Pedido` vs. `Recompra`) via `verificarPrimeiroPedido`
+ * e registro de auditoria com `dadosUsuario`.
  * - Exibir atalho de ícone (`ShieldCheck`) para a trilha de auditoria filtrada do negócio
- *   em edição (restrito a administradores).
+ * em edição (restrito a administradores).
  * - Integrar o `NegocioDrawer` para inspeção de timeline/follow-ups e o `ModalConfigurarFunil`
- *   para administradores gerenciarem etapas do pipeline.
+ * para administradores gerenciarem etapas do pipeline.
  *
  * @module pages/Negocios
  */
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
-import { db } from '@/firebase-config';
-import { useAuth } from '@/hooks/useAuth';
-import { useNegociosKanban } from '@/features/negocios/useNegociosKanban';
-import KanbanColumn from '@/features/negocios/KanbanColumn';
-import NegocioDrawer from '@/features/negocios/NegocioDrawer';
-import { escutarProdutos } from '@/services/produtoService';
-import {
-  adicionarNegocio,
-  atualizarNegocio,
-  verificarPrimeiroPedido,
-} from '@/services/negocioService';
-import { gerarComprovanteVendaPdf } from '@/utils/gerarComprovanteVendaPdf';
-import Modal from '@/components/ui/Modal';
-import ConfirmModal from '@/components/ui/ConfirmModal';
-import SelectProdutos from '@/components/ui/SelectProdutos';
-import toast from 'react-hot-toast';
+import { DragDropContext } from '@hello-pangea/dnd';
 import {
   Plus,
   Briefcase,
@@ -58,10 +43,32 @@ import {
   Sparkles,
   ShieldCheck,
 } from 'lucide-react';
-import { DragDropContext } from '@hello-pangea/dnd';
+import toast from 'react-hot-toast';
+import { db } from '@/firebase-config';
+import { useAuth } from '@/hooks/useAuth';
+import { useNegociosKanban } from '@/features/negocios/useNegociosKanban';
+import KanbanColumn from '@/features/negocios/KanbanColumn';
+import NegocioDrawer from '@/features/negocios/NegocioDrawer';
 import ListView from '@/features/negocios/ListView';
 import ModalConfigurarFunil from '@/features/negocios/ModalConfigurarFunil';
+import { escutarProdutos } from '@/services/produtoService';
+import {
+  adicionarNegocio,
+  atualizarNegocio,
+  verificarPrimeiroPedido,
+} from '@/services/negocioService';
 import { garantirContatoVinculado } from '@/services/negocioContatoService';
+import { gerarComprovanteVendaPdf } from '@/utils/gerarComprovanteVendaPdf';
+import Modal from '@/components/ui/Modal';
+import ConfirmModal from '@/components/ui/ConfirmModal';
+import SelectProdutos from '@/components/ui/SelectProdutos';
+
+/**
+ * Classes padrão para campos de formulário dentro do modal de negócio.
+ * @type {string}
+ */
+const MODAL_INPUT_CLASS =
+  'w-full px-3 py-2 text-sm border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900/80 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all';
 
 /**
  * Hook responsivo para detectar viewports móveis (`< 768px`).
@@ -69,12 +76,14 @@ import { garantirContatoVinculado } from '@/services/negocioContatoService';
  * @returns {boolean} `true` quando a largura da janela é menor que 768px.
  */
 function useIsMobile() {
-  const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
+  const [isMobile, setIsMobile] = useState(() => window.innerWidth < 768);
+
   useEffect(() => {
     const handleResize = () => setIsMobile(window.innerWidth < 768);
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, []);
+
   return isMobile;
 }
 
@@ -84,7 +93,22 @@ function useIsMobile() {
  * @param {string} [tel=''] - Número de telefone formatado ou bruto.
  * @returns {string} Apenas dígitos do telefone.
  */
-const normalizarTelefone = (tel = '') => String(tel).replace(/\D/g, '');
+function normalizarTelefone(tel = '') {
+  return String(tel || '').replace(/\D/g, '');
+}
+
+/**
+ * Formata valores numéricos em moeda brasileira (BRL).
+ *
+ * @param {number} valor - Valor monetário.
+ * @returns {string} Valor formatado em `R$`.
+ */
+function formatarMoeda(valor) {
+  return new Intl.NumberFormat('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+  }).format(valor || 0);
+}
 
 /**
  * Verifica se o status informado corresponde a uma etapa ganha/concluída.
@@ -92,7 +116,7 @@ const normalizarTelefone = (tel = '') => String(tel).replace(/\D/g, '');
  * @param {string} [status=''] - Identificador ou nome da etapa do funil.
  * @returns {boolean}
  */
-const ehEtapaGanha = (status = '') => {
+function ehEtapaGanha(status = '') {
   const s = String(status || '').trim().toLowerCase();
   return (
     s === 'ganho' ||
@@ -103,7 +127,7 @@ const ehEtapaGanha = (status = '') => {
     s === 'concluido' ||
     s.includes('ganh')
   );
-};
+}
 
 /**
  * Extrai e normaliza os itens de produtos ou pedidos vinculados a um negócio
@@ -112,35 +136,118 @@ const ehEtapaGanha = (status = '') => {
  * @param {Object} negocio - Documento de negócio do Firestore.
  * @returns {Array<{chave: string, nome: string, quantidade: number}>}
  */
-const extrairItensDoNegocio = (negocio) => {
-  const lista = [];
-  if (Array.isArray(negocio.produtos) && negocio.produtos.length > 0) {
-    negocio.produtos.forEach((p, idx) => {
-      const nome = p?.nome || p?.produto || '';
-      const chave = String(p?.id || nome || `prod_${idx}`).trim().toLowerCase();
-      if (nome || chave) {
-        lista.push({
-          chave,
-          nome: nome || 'Produto/Serviço',
-          quantidade: Number(p?.quantidade) || 1,
-        });
-      }
-    });
-  } else if (Array.isArray(negocio.pedidos) && negocio.pedidos.length > 0) {
-    negocio.pedidos.forEach((ped, idx) => {
-      const nome = ped?.produto || ped?.nome || '';
-      const chave = String(ped?.id || nome || `ped_${idx}`).trim().toLowerCase();
-      if (nome || chave) {
-        lista.push({
-          chave,
-          nome: nome || 'Produto/Serviço',
-          quantidade: Number(ped?.quantidade) || 1,
-        });
-      }
-    });
+function extrairItensDoNegocio(negocio) {
+  const origemLista =
+    Array.isArray(negocio.produtos) && negocio.produtos.length > 0
+      ? negocio.produtos
+      : Array.isArray(negocio.pedidos) && negocio.pedidos.length > 0
+      ? negocio.pedidos
+      : [];
+
+  return origemLista.reduce((acc, item, idx) => {
+    const nome = item?.nome || item?.produto || '';
+    const chave = String(item?.id || nome || `item_${idx}`).trim().toLowerCase();
+    if (nome || chave) {
+      acc.push({
+        chave,
+        nome: nome || 'Produto/Serviço',
+        quantidade: Number(item?.quantidade) || 1,
+      });
+    }
+    return acc;
+  }, []);
+}
+
+/**
+ * Calcula valor bruto, percentual/valor de desconto PIX e valor final do negócio.
+ *
+ * @param {number|string} valorBrutoInput - Valor bruto informado no formulário.
+ * @param {string} formaPagamento - Forma de pagamento (`pix`, `cartao`, `boleto`).
+ * @param {number|string} descontoPixPercentual - Percentual de desconto quando PIX.
+ * @returns {{bruto: number, percentual: number, desconto: number, final: number}}
+ */
+function calcularResumoFinanceiro(valorBrutoInput, formaPagamento, descontoPixPercentual) {
+  const bruto = Math.max(0, Number(valorBrutoInput) || 0);
+  const ehPix = formaPagamento === 'pix';
+  const percentual = ehPix
+    ? Math.min(100, Math.max(0, Number(descontoPixPercentual) || 0))
+    : 0;
+  const desconto = ehPix ? Number((bruto * (percentual / 100)).toFixed(2)) : 0;
+  const final = Math.max(0, Number((bruto - desconto).toFixed(2)));
+  return { bruto, percentual, desconto, final };
+}
+
+/**
+ * Procura um contato correspondente na lista cadastrada por ID, e-mail, telefone ou nome.
+ *
+ * @param {Object} params
+ * @param {string} params.contatoSelecionadoId - ID selecionado explicitamente no dropdown.
+ * @param {string} params.contato - Nome digitado.
+ * @param {string} params.telefone - Telefone digitado.
+ * @param {string} params.email - E-mail digitado.
+ * @param {Array<Object>} params.contatosCadastrados - Lista de contatos da empresa.
+ * @returns {Object|null} Contato encontrado ou `null`.
+ */
+function encontrarContatoCorrespondente({
+  contatoSelecionadoId,
+  contato,
+  telefone,
+  email,
+  contatosCadastrados,
+}) {
+  if (contatoSelecionadoId) {
+    return contatosCadastrados.find((c) => c.id === contatoSelecionadoId) || null;
   }
-  return lista;
-};
+
+  const emailLimpo = String(email || '').trim().toLowerCase();
+  const telLimpo = normalizarTelefone(telefone);
+  const nomeLimpo = String(contato || '').trim().toLowerCase();
+
+  if (emailLimpo) {
+    const porEmail = contatosCadastrados.find(
+      (c) => String(c.email || '').trim().toLowerCase() === emailLimpo
+    );
+    if (porEmail) return porEmail;
+  }
+
+  if (telLimpo.length >= 8) {
+    const porTel = contatosCadastrados.find((c) => {
+      const telDoc = normalizarTelefone(c.telefone);
+      return (
+        telDoc &&
+        (telDoc === telLimpo || telDoc.endsWith(telLimpo) || telLimpo.endsWith(telDoc))
+      );
+    });
+    if (porTel) return porTel;
+  }
+
+  if (nomeLimpo) {
+    const porNome = contatosCadastrados.find(
+      (c) => String(c.nome || '').trim().toLowerCase() === nomeLimpo
+    );
+    if (porNome) return porNome;
+  }
+
+  return null;
+}
+
+/**
+ * Normaliza o ID da etapa do funil comparando ID e título das colunas configuradas.
+ *
+ * @param {Array<Object>} colunas - Colunas ativas do pipeline.
+ * @param {string} statusAtual - Valor selecionado no formulário.
+ * @returns {string} ID válido da etapa.
+ */
+function resolverStatusEtapa(colunas, statusAtual) {
+  const alvo = String(statusAtual || '').trim().toLowerCase();
+  const colunaCorrespondente = (colunas || []).find(
+    (col) =>
+      String(col.id).toLowerCase() === alvo ||
+      String(col.titulo).toLowerCase() === alvo
+  );
+
+  return colunaCorrespondente?.id || (colunas?.[0]?.id ?? statusAtual) || 'prospeccao';
+}
 
 /**
  * Componente principal da tela de Negócios (Pipeline Comercial).
@@ -152,6 +259,7 @@ export default function Negocios() {
   const { dadosUsuario, user } = useAuth();
   const isMobile = useIsMobile();
 
+  const empresaId = dadosUsuario?.empresaId || '';
   const roleAtual = String(dadosUsuario?.role || '').trim().toLowerCase();
   const uidAtual = user?.uid || dadosUsuario?.uid || '';
   const isAdmin = roleAtual === 'admin' || roleAtual === 'administrador';
@@ -173,15 +281,12 @@ export default function Negocios() {
     negocioDetalhes,
     handleOpenDetails,
     handleCloseDetails,
-  } = useNegociosKanban(dadosUsuario?.empresaId, roleAtual, uidAtual);
+  } = useNegociosKanban(empresaId, roleAtual, uidAtual);
 
   // Busca por texto e filtro por produto / serviço mais vendido
   const [buscaTexto, setBuscaTexto] = useState('');
   const [filtroProduto, setFiltroProduto] = useState('todos');
 
-  /**
-   * Calcula o ranking dos produtos/serviços mais vendidos considerando negócios ganhos.
-   */
   const { rankingProdutos, chavesMaisVendidos } = useMemo(() => {
     const mapa = new Map();
 
@@ -211,9 +316,6 @@ export default function Negocios() {
 
   const temFiltroAtivo = filtroProduto !== 'todos' || buscaTexto.trim() !== '';
 
-  /**
-   * Filtra a lista de negócios por produto/serviço e por termo de busca textual.
-   */
   const negociosFiltrados = useMemo(() => {
     const termo = buscaTexto.trim().toLowerCase();
 
@@ -254,9 +356,6 @@ export default function Negocios() {
     });
   }, [negocios, filtroProduto, buscaTexto, chavesMaisVendidos]);
 
-  /**
-   * Aplica o subconjunto filtrado às colunas do Kanban sem perder a estrutura das etapas.
-   */
   const colunasFiltradas = useMemo(() => {
     if (!temFiltroAtivo) return colunas;
     const idsPermitidos = new Set(negociosFiltrados.map((n) => n.id));
@@ -296,36 +395,18 @@ export default function Negocios() {
   const [sortConfig, setSortConfig] = useState({ key: 'dataCriacao', direction: 'desc' });
   const [isFunilModalOpen, setIsFunilModalOpen] = useState(false);
 
-  /**
-   * Calcula em tempo real o valor bruto, percentual/valor de desconto PIX e total final.
-   */
-  const resumoFinanceiro = useMemo(() => {
-    const bruto = Math.max(0, Number(valor) || 0);
-    const percentual =
-      formaPagamento === 'pix'
-        ? Math.min(100, Math.max(0, Number(descontoPixPercentual) || 0))
-        : 0;
-    const desconto =
-      formaPagamento === 'pix' ? Number((bruto * (percentual / 100)).toFixed(2)) : 0;
-    const final = Math.max(0, Number((bruto - desconto).toFixed(2)));
-    return { bruto, percentual, desconto, final };
-  }, [valor, formaPagamento, descontoPixPercentual]);
+  const resumoFinanceiro = useMemo(
+    () => calcularResumoFinanceiro(valor, formaPagamento, descontoPixPercentual),
+    [valor, formaPagamento, descontoPixPercentual]
+  );
 
-  /**
-   * Alterna a coluna e a direção de ordenação na visualização em Lista.
-   *
-   * @param {string} key - Nome do campo para ordenar.
-   */
-  const handleSort = (key) => {
+  const handleSort = useCallback((key) => {
     setSortConfig((prev) => ({
       key,
       direction: prev.key === key && prev.direction === 'asc' ? 'desc' : 'asc',
     }));
-  };
+  }, []);
 
-  /**
-   * Ordena `negociosFiltrados` conforme `sortConfig` para a `ListView`.
-   */
   const sortedNegocios = useMemo(() => {
     const sorted = [...negociosFiltrados];
     sorted.sort((a, b) => {
@@ -355,22 +436,25 @@ export default function Negocios() {
   }, [viewMode]);
 
   useEffect(() => {
-    if (!dadosUsuario?.empresaId) return;
-    const unsub = escutarProdutos(dadosUsuario.empresaId, setProdutosDisponiveis);
+    if (!empresaId) {
+      setProdutosDisponiveis([]);
+      return;
+    }
+    const unsub = escutarProdutos(empresaId, setProdutosDisponiveis);
     return () => unsub();
-  }, [dadosUsuario?.empresaId]);
+  }, [empresaId]);
 
   useEffect(() => {
-    if (!dadosUsuario?.empresaId || !isAdmin) {
+    if (!empresaId || !isAdmin) {
       setVendedores([]);
       return;
     }
 
-    const q = query(collection(db, 'usuarios'), where('empresaId', '==', dadosUsuario.empresaId));
+    const q = query(collection(db, 'usuarios'), where('empresaId', '==', empresaId));
     const unsub = onSnapshot(
       q,
       (snapshot) => {
-        const users = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+        const users = snapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }));
         setVendedores(
           users.filter((u) =>
             ['vendedor', 'admin', 'administrador'].includes(
@@ -385,17 +469,20 @@ export default function Negocios() {
     );
 
     return () => unsub();
-  }, [dadosUsuario?.empresaId, isAdmin]);
+  }, [empresaId, isAdmin]);
 
   useEffect(() => {
-    if (!dadosUsuario?.empresaId) return;
+    if (!empresaId) {
+      setContatosCadastrados([]);
+      return;
+    }
 
-    const q = query(collection(db, 'contatos'), where('empresaId', '==', dadosUsuario.empresaId));
+    const q = query(collection(db, 'contatos'), where('empresaId', '==', empresaId));
     const unsub = onSnapshot(
       q,
       (snapshot) => {
         const lista = snapshot.docs
-          .map((doc) => ({ id: doc.id, ...doc.data() }))
+          .map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }))
           .sort((a, b) => String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR'));
         setContatosCadastrados(lista);
       },
@@ -405,55 +492,25 @@ export default function Negocios() {
     );
 
     return () => unsub();
-  }, [dadosUsuario?.empresaId]);
+  }, [empresaId]);
 
-  /**
-   * Identifica automaticamente se os dados digitados ou selecionados correspondem
-   * a um contato/cliente já cadastrado na base da empresa (por ID, e-mail, telefone ou nome).
-   */
-  const contatoCorrespondente = useMemo(() => {
-    if (contatoSelecionadoId) {
-      return contatosCadastrados.find((c) => c.id === contatoSelecionadoId) || null;
-    }
-
-    const emailLimpo = String(email || '').trim().toLowerCase();
-    const telLimpo = normalizarTelefone(telefone);
-    const nomeLimpo = String(contato || '').trim().toLowerCase();
-
-    if (emailLimpo) {
-      const porEmail = contatosCadastrados.find(
-        (c) => String(c.email || '').trim().toLowerCase() === emailLimpo
-      );
-      if (porEmail) return porEmail;
-    }
-
-    if (telLimpo.length >= 8) {
-      const porTel = contatosCadastrados.find((c) => {
-        const telDoc = normalizarTelefone(c.telefone);
-        return (
-          telDoc &&
-          (telDoc === telLimpo || telDoc.endsWith(telLimpo) || telLimpo.endsWith(telDoc))
-        );
-      });
-      if (porTel) return porTel;
-    }
-
-    if (nomeLimpo) {
-      const porNome = contatosCadastrados.find(
-        (c) => String(c.nome || '').trim().toLowerCase() === nomeLimpo
-      );
-      if (porNome) return porNome;
-    }
-
-    return null;
-  }, [contatoSelecionadoId, contato, telefone, email, contatosCadastrados]);
+  const contatoCorrespondente = useMemo(
+    () =>
+      encontrarContatoCorrespondente({
+        contatoSelecionadoId,
+        contato,
+        telefone,
+        email,
+        contatosCadastrados,
+      }),
+    [contatoSelecionadoId, contato, telefone, email, contatosCadastrados]
+  );
 
   // Consulta no Firestore se o contato correspondente já possui negócios/compras anteriores
   useEffect(() => {
     let ativo = true;
 
     async function diagnosticarHistoricoContato() {
-      const empresaId = dadosUsuario?.empresaId;
       const contatoIdAlvo = contatoCorrespondente?.id || contatoSelecionadoId;
 
       if (!isFormModalOpen || !empresaId || !contatoIdAlvo) {
@@ -474,13 +531,8 @@ export default function Negocios() {
     return () => {
       ativo = false;
     };
-  }, [isFormModalOpen, dadosUsuario?.empresaId, contatoCorrespondente?.id, contatoSelecionadoId]);
+  }, [isFormModalOpen, empresaId, contatoCorrespondente?.id, contatoSelecionadoId]);
 
-  /**
-   * Preenche nome, telefone e e-mail ao selecionar um contato cadastrado no dropdown.
-   *
-   * @param {string} idSelecionado - ID do documento em `contatos`.
-   */
   const handleSelecionarContatoExistente = (idSelecionado) => {
     setContatoSelecionadoId(idSelecionado);
     if (!idSelecionado) return;
@@ -493,20 +545,6 @@ export default function Negocios() {
     }
   };
 
-  /**
-   * Formata valores numéricos em BRL.
-   *
-   * @param {number} v - Valor monetário.
-   * @returns {string}
-   */
-  const formatarMoeda = (v) =>
-    new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
-
-  /**
-   * Abre o modal de criação de negócio já posicionado na etapa desejada.
-   *
-   * @param {string} [stageId='Aberto'] - ID da coluna/etapa inicial.
-   */
   const abrirModalCriarComStatus = (stageId = 'Aberto') => {
     if (isLeitor) return;
     setNegocioEditando(null);
@@ -526,24 +564,18 @@ export default function Negocios() {
     setIsFormModalOpen(true);
   };
 
-  /**
-   * Abre o modal para criação na etapa padrão (`Aberto`).
-   */
   const abrirModalCriar = () => abrirModalCriarComStatus('Aberto');
 
-  /**
-   * Abre o modal preenchido com os dados de um negócio existente para edição.
-   *
-   * @param {Object} n - Objeto do negócio a ser editado.
-   */
   const handleEditar = (n) => {
     if (isLeitor) return;
     setNegocioEditando(n.id);
     setTitulo(n.titulo || '');
+
     const brutoInicial =
       n.valorBruto !== undefined && n.valorBruto !== null
         ? n.valorBruto
         : Number(n.valor || 0) + Number(n.valorDesconto || 0);
+
     setValor(brutoInicial);
     setFormaPagamento(String(n.formaPagamento || 'cartao').toLowerCase());
     setDescontoPixPercentual(n.descontoPixPercentual ?? 5);
@@ -564,12 +596,6 @@ export default function Negocios() {
     setIsFormModalOpen(true);
   };
 
-  /**
-   * Fecha o modal de edição/criação e navega para a trilha de auditoria
-   * filtrada pelo negócio atualmente em edição.
-   *
-   * @returns {void}
-   */
   const handleVerAuditoriaNegocio = () => {
     if (!negocioEditando) return;
     setIsFormModalOpen(false);
@@ -579,35 +605,46 @@ export default function Negocios() {
   };
 
   /**
-   * Submete o formulário de criação ou atualização de negócio, garantindo o vínculo
-   * com `contatos`, classificando entre `primeiro_negocio` e `recompra` e registrando
-   * a ação na trilha de auditoria com o usuário autenticado.
+   * Monta o objeto de dados usado para gerar o comprovante em PDF do negócio atual.
    *
-   * @async
-   * @param {import('react').FormEvent} e
-   * @returns {Promise<void>}
+   * @returns {Object}
    */
+  const montarPayloadComprovante = () => {
+    const vendedorAtual = vendedores.find(
+      (v) => v.id === responsavelId || v.uid === responsavelId
+    );
+
+    return {
+      titulo,
+      status,
+      contato: String(contato || '').trim() || String(titulo || '').trim(),
+      telefone,
+      email,
+      produtos: produtosSelecionados,
+      pedidos: produtosSelecionados,
+      formaPagamento,
+      valorBruto: resumoFinanceiro.bruto,
+      descontoPixPercentual: resumoFinanceiro.percentual,
+      valorDesconto: resumoFinanceiro.desconto,
+      valor: resumoFinanceiro.final,
+      observacoes,
+      responsavelNome: vendedorAtual?.nome || dadosUsuario?.nome || 'Vendedor',
+    };
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (isLeitor) return;
+    if (isLeitor || salvando) return;
+
+    if (!empresaId) {
+      toast.error('Empresa não identificada.');
+      return;
+    }
+
     setSalvando(true);
 
     try {
-      const empresaId = dadosUsuario?.empresaId;
-      if (!empresaId) {
-        toast.error('Empresa não identificada.');
-        return;
-      }
-
-      const colunaCorrespondente = (colunas || []).find(
-        (col) =>
-          String(col.id).toLowerCase() === String(status || '').trim().toLowerCase() ||
-          String(col.titulo).toLowerCase() === String(status || '').trim().toLowerCase()
-      );
-
-      const statusNormalizado =
-        colunaCorrespondente?.id || (colunas?.[0]?.id ?? status) || 'prospeccao';
-
+      const statusNormalizado = resolverStatusEtapa(colunas, status);
       const nomeContatoFinal = String(contato || '').trim() || String(titulo || '').trim();
       const telefoneFinal = String(telefone || '').trim();
       const emailFinal = String(email || '').trim();
@@ -630,7 +667,6 @@ export default function Negocios() {
           ? resultadoContato
           : resultadoContato?.contatoId || contatoCorrespondente?.id || null;
 
-      // Diagnostica o histórico real do contato no Firestore caso já exista ou tenha sido vinculado
       const diagnosticoFinal = contatoId
         ? await verificarPrimeiroPedido(empresaId, contatoId)
         : {
@@ -676,7 +712,6 @@ export default function Negocios() {
         ...(contatoId ? { contatoId } : {}),
       };
 
-      // Repassa dadosUsuario para identificar o autor real na coleção audit_logs
       const res = negocioEditando
         ? await atualizarNegocio(negocioEditando, dados, dadosUsuario)
         : await adicionarNegocio(dados, empresaId, dadosUsuario);
@@ -686,10 +721,10 @@ export default function Negocios() {
           negocioEditando
             ? 'Atualizado!'
             : !diagnosticoFinal.ehPrimeiroPedido
-              ? 'Recompra registrada e vinculada ao cliente!'
-              : jaExiste
-                ? '1.º pedido criado e vinculado ao contato existente!'
-                : 'Negócio criado e novo lead cadastrado!'
+            ? 'Recompra registrada e vinculada ao cliente!'
+            : jaExiste
+            ? '1.º pedido criado e vinculado ao contato existente!'
+            : 'Negócio criado e novo lead cadastrado!'
         );
         setIsFormModalOpen(false);
       } else {
@@ -699,9 +734,6 @@ export default function Negocios() {
       setSalvando(false);
     }
   };
-
-  const modalInputClass =
-    'w-full px-3 py-2 text-sm border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900/80 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all';
 
   return (
     <div className="w-full h-full flex flex-col overflow-hidden bg-slate-50/70 dark:bg-slate-950 text-left transition-colors">
@@ -908,26 +940,7 @@ export default function Negocios() {
               type="button"
               onClick={() =>
                 gerarComprovanteVendaPdf(
-                  {
-                    titulo,
-                    status,
-                    contato: String(contato || '').trim() || String(titulo || '').trim(),
-                    telefone,
-                    email,
-                    produtos: produtosSelecionados,
-                    pedidos: produtosSelecionados,
-                    formaPagamento,
-                    valorBruto: resumoFinanceiro.bruto,
-                    descontoPixPercentual: resumoFinanceiro.percentual,
-                    valorDesconto: resumoFinanceiro.desconto,
-                    valor: resumoFinanceiro.final,
-                    observacoes,
-                    responsavelNome:
-                      vendedores.find((v) => v.id === responsavelId || v.uid === responsavelId)
-                        ?.nome ||
-                      dadosUsuario?.nome ||
-                      'Vendedor',
-                  },
+                  montarPayloadComprovante(),
                   dadosUsuario?.empresaNome || 'Nexus Hub'
                 )
               }
@@ -987,7 +1000,7 @@ export default function Negocios() {
                 value={titulo}
                 onChange={(e) => setTitulo(e.target.value)}
                 placeholder="Ex: Fornecimento BioBac"
-                className={modalInputClass}
+                className={MODAL_INPUT_CLASS}
                 required
               />
             </div>
@@ -1002,7 +1015,7 @@ export default function Negocios() {
                 value={valor}
                 onChange={(e) => setValor(e.target.value)}
                 placeholder="0,00"
-                className={modalInputClass}
+                className={MODAL_INPUT_CLASS}
                 required
               />
             </div>
@@ -1014,7 +1027,7 @@ export default function Negocios() {
               <select
                 value={status}
                 onChange={(e) => setStatus(e.target.value)}
-                className={modalInputClass}
+                className={MODAL_INPUT_CLASS}
               >
                 {colunas.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -1035,7 +1048,7 @@ export default function Negocios() {
                 <select
                   value={formaPagamento}
                   onChange={(e) => setFormaPagamento(e.target.value)}
-                  className={modalInputClass}
+                  className={MODAL_INPUT_CLASS}
                 >
                   <option value="cartao">Cartão</option>
                   <option value="boleto">Boleto</option>
@@ -1056,7 +1069,7 @@ export default function Negocios() {
                     value={descontoPixPercentual}
                     onChange={(e) => setDescontoPixPercentual(e.target.value)}
                     placeholder="Ex: 5"
-                    className={modalInputClass}
+                    className={MODAL_INPUT_CLASS}
                   />
                 </div>
               )}
@@ -1099,7 +1112,7 @@ export default function Negocios() {
               <select
                 value={responsavelId}
                 onChange={(e) => setResponsavelId(e.target.value)}
-                className={modalInputClass}
+                className={MODAL_INPUT_CLASS}
               >
                 <option value="">Selecione um responsável...</option>
                 {vendedores.map((v) => {
@@ -1175,7 +1188,7 @@ export default function Negocios() {
               <select
                 value={contatoSelecionadoId}
                 onChange={(e) => handleSelecionarContatoExistente(e.target.value)}
-                className={modalInputClass}
+                className={MODAL_INPUT_CLASS}
               >
                 <option value="">— Novo contato ou buscar por nome/telefone/e-mail —</option>
                 {contatosCadastrados.map((c) => (
@@ -1202,7 +1215,7 @@ export default function Negocios() {
                     if (contatoSelecionadoId) setContatoSelecionadoId('');
                   }}
                   placeholder="Nome do cliente ou lead"
-                  className={modalInputClass}
+                  className={MODAL_INPUT_CLASS}
                 />
               </div>
 
@@ -1218,7 +1231,7 @@ export default function Negocios() {
                     if (contatoSelecionadoId) setContatoSelecionadoId('');
                   }}
                   placeholder="(75) 99999-9999"
-                  className={modalInputClass}
+                  className={MODAL_INPUT_CLASS}
                 />
               </div>
 
@@ -1234,7 +1247,7 @@ export default function Negocios() {
                     if (contatoSelecionadoId) setContatoSelecionadoId('');
                   }}
                   placeholder="cliente@empresa.com"
-                  className={modalInputClass}
+                  className={MODAL_INPUT_CLASS}
                 />
               </div>
             </div>
@@ -1273,7 +1286,7 @@ export default function Negocios() {
               value={observacoes}
               onChange={(e) => setObservacoes(e.target.value)}
               placeholder="Detalhes do pedido, condições negociadas ou observações do atendimento..."
-              className={`${modalInputClass} resize-y min-h-[76px]`}
+              className={`${MODAL_INPUT_CLASS} resize-y min-h-[76px]`}
             />
           </div>
         </form>
@@ -1289,7 +1302,7 @@ export default function Negocios() {
       <ModalConfigurarFunil
         isOpen={isFunilModalOpen}
         onClose={() => setIsFunilModalOpen(false)}
-        empresaId={dadosUsuario?.empresaId}
+        empresaId={empresaId}
       />
     </div>
   );

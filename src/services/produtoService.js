@@ -1,8 +1,9 @@
 /**
- * @fileoverview Serviço de gerenciamento do catálogo de Produtos e Serviços do Nexus Hub.
+ * @fileoverview Serviço de gerenciamento do catálogo de Produtos e Serviços do Nexus CRM.
  *
  * Responsabilidades:
- * - Criar, atualizar, excluir e escutar em tempo real os itens da coleção `produtos` no Firestore.
+ * - Criar, atualizar, excluir e escutar em tempo real os itens da coleção `produtos` no Firestore
+ *   com isolamento multi-tenant (`empresaId`).
  * - Registrar eventos imutáveis na trilha de auditoria (`modulo: 'produtos'`) com captura
  *   de estado anterior e posterior (`antes` / `depois`).
  *
@@ -23,6 +24,11 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { registrarAuditoria } from '@/services/auditoriaService';
+import {
+  exigirContextoTenant,
+  resolverEmpresaId,
+  verificarPertencimentoTenant,
+} from '@/services/serviceContext';
 
 const COLECAO_PRODUTOS = 'produtos';
 
@@ -37,30 +43,39 @@ const COLECAO_PRODUTOS = 'produtos';
  */
 export async function adicionarProduto(dados, empresaId, usuario = null) {
   try {
-    if (!empresaId) {
+    const tenantId = usuario
+      ? exigirContextoTenant(empresaId, usuario)
+      : resolverEmpresaId(empresaId);
+
+    if (!tenantId) {
       return { sucesso: false, erro: 'Empresa não identificada.' };
     }
 
+    // Impede que identificadores externos sobrescrevam o documento criado no Firestore.
+    const camposItem = { ...(dados || {}) };
+    delete camposItem.empresaId;
+    delete camposItem.id;
+
     const ref = collection(db, COLECAO_PRODUTOS);
     const payload = {
-      ...dados,
-      empresaId,
+      ...camposItem,
+      empresaId: tenantId,
       dataCriacao: serverTimestamp(),
     };
 
     const docRef = await addDoc(ref, payload);
-    const nomeItem = String(dados?.nome || 'Item').trim();
+    const nomeItem = String(camposItem?.nome || 'Item').trim();
 
     await registrarAuditoria({
-      empresaId,
+      empresaId: tenantId,
       modulo: 'produtos',
       acao: 'criar',
       entidadeId: docRef.id,
       entidadeNome: nomeItem,
-      resumo: `Cadastrou ${String(dados?.tipo || 'item').toLowerCase()} "${nomeItem}" no catálogo.`,
+      resumo: `Cadastrou ${String(camposItem?.tipo || 'item').toLowerCase()} "${nomeItem}" no catálogo.`,
       usuario,
       antes: null,
-      depois: { id: docRef.id, ...dados, empresaId },
+      depois: { id: docRef.id, ...camposItem, empresaId: tenantId },
     });
 
     return { sucesso: true, id: docRef.id };
@@ -96,20 +111,31 @@ export async function atualizarProduto(id, dados, usuario = null, snapshotAnteri
       }
     }
 
+    const tenantId = resolverEmpresaId(antes?.empresaId || dados?.empresaId, usuario);
+    if (usuario && tenantId) {
+      exigirContextoTenant(tenantId, usuario);
+      if (antes) verificarPertencimentoTenant(antes, tenantId);
+    }
+
+    // Impede mutação de identificadores imutáveis e data de criação.
+    const camposEditaveis = { ...(dados || {}) };
+    delete camposEditaveis.empresaId;
+    delete camposEditaveis.id;
+    delete camposEditaveis.dataCriacao;
+
     const payloadAtualizacao = {
-      ...dados,
+      ...camposEditaveis,
       atualizadoEm: serverTimestamp(),
     };
 
     await updateDoc(ref, payloadAtualizacao);
 
-    const empresaId = antes?.empresaId || dados?.empresaId || usuario?.empresaId;
-    const nomeItem = String(dados?.nome || antes?.nome || 'Item').trim();
-    const depois = { ...(antes || {}), ...dados, id };
+    const nomeItem = String(camposEditaveis?.nome || antes?.nome || 'Item').trim();
+    const depois = { ...(antes || {}), ...camposEditaveis, id };
 
-    if (empresaId) {
+    if (tenantId) {
       await registrarAuditoria({
-        empresaId,
+        empresaId: tenantId,
         modulo: 'produtos',
         acao: 'atualizar',
         entidadeId: id,
@@ -153,14 +179,19 @@ export async function deletarProduto(id, usuario = null, snapshotAnterior = null
       }
     }
 
+    const tenantId = resolverEmpresaId(antes?.empresaId, usuario);
+    if (usuario && tenantId) {
+      exigirContextoTenant(tenantId, usuario);
+      if (antes) verificarPertencimentoTenant(antes, tenantId);
+    }
+
     await deleteDoc(ref);
 
-    const empresaId = antes?.empresaId || usuario?.empresaId;
     const nomeItem = String(antes?.nome || id).trim();
 
-    if (empresaId) {
+    if (tenantId) {
       await registrarAuditoria({
-        empresaId,
+        empresaId: tenantId,
         modulo: 'produtos',
         acao: 'excluir',
         entidadeId: id,
@@ -187,8 +218,11 @@ export async function deletarProduto(id, usuario = null, snapshotAnterior = null
  * @returns {() => void} Função para encerrar o listener do Firestore.
  */
 export function escutarProdutos(empresaId, callback) {
+  const tenantId = resolverEmpresaId(empresaId);
+  if (!tenantId || typeof callback !== 'function') return () => { };
+
   const ref = collection(db, COLECAO_PRODUTOS);
-  const q = query(ref, where('empresaId', '==', empresaId));
+  const q = query(ref, where('empresaId', '==', tenantId));
 
   const unsubscribe = onSnapshot(
     q,

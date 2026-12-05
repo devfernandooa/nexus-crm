@@ -1,18 +1,35 @@
+/**
+ * @fileoverview Hook personalizado para monitorizar inatividade do utilizador e disparar aviso/logout.
+ *
+ * @module hooks/useInactivityLogout
+ */
+
 import { useEffect, useRef, useCallback } from 'react';
 
+/**
+ * Monitoriza eventos de interação do utilizador e executa callbacks de aviso e encerramento por inatividade.
+ *
+ * @param {Function} onLogout - Callback invocado quando o tempo limite de inatividade expira.
+ * @param {number} [timeoutMs=1800000] - Tempo total de inatividade em milissegundos (padrão: 30 min).
+ * @param {Object} [options={}] - Configurações adicionais de aviso.
+ * @param {number} [options.warningMs=60000] - Antecedência do aviso antes do logout em milissegundos (padrão: 1 min).
+ * @param {Function} [options.onWarning] - Callback invocado com os segundos restantes durante a janela de aviso.
+ * @returns {{resetTimer: Function}} Função para reiniciar manualmente o temporizador de inatividade.
+ */
 export function useInactivityLogout(
     onLogout,
     timeoutMs = 30 * 60 * 1000,
     options = {}
 ) {
     const {
-        warningMs = 60 * 1000, // 1 minuto antes de expirar (ajuste para teste se quiser)
+        warningMs = 60 * 1000,
         onWarning,
     } = options;
 
     const onLogoutRef = useRef(onLogout);
     const onWarningRef = useRef(onWarning);
-    const lastActivityRef = useRef(null);
+    // Inicializado em 0 para manter o render puro; definido dentro do efeito de montagem.
+    const lastActivityRef = useRef(0);
     const lastResetCallRef = useRef(0);
     const expiredRef = useRef(false);
 
@@ -28,7 +45,7 @@ export function useInactivityLogout(
         if (expiredRef.current) return;
 
         const now = Date.now();
-        // Evita resetar mais de uma vez por segundo em rajadas de eventos
+        // Evita resetar mais de uma vez por segundo em rajadas de eventos.
         if (now - lastResetCallRef.current < 1000) return;
 
         lastResetCallRef.current = now;

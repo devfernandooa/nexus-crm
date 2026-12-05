@@ -11,6 +11,7 @@
 
 import { db } from '@/firebase-config';
 import { doc, updateDoc } from 'firebase/firestore';
+import { resolverEmpresaId } from '@/services/serviceContext';
 
 /** Nome da coleção de empresas no Firestore. */
 const COLECAO_EMPRESAS = 'empresas';
@@ -156,7 +157,7 @@ function localizarRegistroCotacao(candidato, ufNormalizada) {
         item &&
         typeof item === 'object' &&
         String(item?.uf || item?.estado || item?.sigla || '').toUpperCase() ===
-          ufNormalizada
+        ufNormalizada
     );
     return porUf || candidato[0] || null;
   }
@@ -165,12 +166,12 @@ function localizarRegistroCotacao(candidato, ufNormalizada) {
     const temValorDireto =
       parseNumeroCotacao(
         candidato.valor ??
-          candidato.preco ??
-          candidato.cotacao ??
-          candidato.boi_gordo ??
-          candidato.boiGordo ??
-          candidato.arroba ??
-          candidato.valor_arroba
+        candidato.preco ??
+        candidato.cotacao ??
+        candidato.boi_gordo ??
+        candidato.boiGordo ??
+        candidato.arroba ??
+        candidato.valor_arroba
       ) !== null;
 
     if (temValorDireto) return candidato;
@@ -202,12 +203,12 @@ function normalizarRespostaCotacao(payload, uf) {
 
   const valorArroba = parseNumeroCotacao(
     base.valor ??
-      base.preco ??
-      base.cotacao ??
-      base.boi_gordo ??
-      base.boiGordo ??
-      base.arroba ??
-      base.valor_arroba
+    base.preco ??
+    base.cotacao ??
+    base.boi_gordo ??
+    base.boiGordo ??
+    base.arroba ??
+    base.valor_arroba
   );
 
   if (valorArroba === null || valorArroba <= 0) return null;
@@ -222,11 +223,11 @@ function normalizarRespostaCotacao(payload, uf) {
 
   const atualizadoEm = String(
     base.atualizado_em ||
-      base.atualizadoEm ||
-      base.data ||
-      base.data_referencia ||
-      base.updated_at ||
-      ''
+    base.atualizadoEm ||
+    base.data ||
+    base.data_referencia ||
+    base.updated_at ||
+    ''
   ).trim();
 
   return {
@@ -249,7 +250,8 @@ function normalizarRespostaCotacao(payload, uf) {
  * @returns {Promise<{sucesso: boolean, erro?: string}>} Resultado da operação de atualização.
  */
 export async function salvarConfiguracaoCotacaoBoi(empresaId, configBoi) {
-  if (!empresaId) {
+  const tenantId = resolverEmpresaId(empresaId);
+  if (!tenantId) {
     return { sucesso: false, erro: 'Empresa não identificada.' };
   }
 
@@ -257,7 +259,7 @@ export async function salvarConfiguracaoCotacaoBoi(empresaId, configBoi) {
   const ativoBool = Boolean(configBoi?.ativo);
 
   try {
-    const empresaRef = doc(db, COLECAO_EMPRESAS, empresaId);
+    const empresaRef = doc(db, COLECAO_EMPRESAS, tenantId);
     await updateDoc(empresaRef, {
       'gadgetsConfig.cotacaoBoi': {
         ativo: ativoBool,
