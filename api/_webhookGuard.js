@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
-import { FieldValue } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { getAdminDb } from './_auth.js';
+
 
 /**
  * Extrai e normaliza o corpo bruto da requisição para cálculo de assinatura HMAC.
@@ -130,5 +131,202 @@ export async function verificarERegistrarIdempotencia(provedor, eventoId, empres
     });
 
     return false;
+  });
+
+}
+
+/**
+ * Reserva um evento do Telegram para processamento.
+ *
+ * @param {string} eventoId
+ * @param {string} empresaId
+ * @returns {Promise<{status: string, token?: string}>}
+ */
+export async function reservarEventoTelegram(eventoId, empresaId) {
+  const eventoIdLimpo = String(eventoId || '').trim();
+  const empresaIdLimpo = String(empresaId || '').trim();
+
+  if (!eventoIdLimpo || !empresaIdLimpo) {
+    const err = new Error('Parâmetros insuficientes para reserva do evento Telegram.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const db = getAdminDb();
+  const chaveSanitizada = eventoIdLimpo
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 180);
+
+  const docId = `telegram_${empresaIdLimpo}_${chaveSanitizada}`;
+  const docRef = db.collection('webhook_eventos').doc(docId);
+
+  const agoraMs = Date.now();
+  const token = crypto.randomUUID();
+  const expiraEm = Timestamp.fromMillis(agoraMs + 60_000);
+
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(docRef);
+
+    if (snap.exists) {
+      const eventoAtual = snap.data() || {};
+
+      // Eventos antigos, sem status, são considerados concluídos.
+      if (!eventoAtual.status || eventoAtual.status === 'concluido') {
+        return { status: 'duplicado' };
+      }
+
+      if (eventoAtual.status === 'processando') {
+        const expiracaoAtual = eventoAtual.expiraEm?.toMillis?.() ?? null;
+
+        if (expiracaoAtual === null || expiracaoAtual > agoraMs) {
+          return { status: 'ocupado' };
+        }
+      } else if (eventoAtual.status !== 'pendente') {
+        return { status: 'ocupado' };
+      }
+    }
+
+    tx.set(
+      docRef,
+      {
+        provedor: 'telegram',
+        eventoId: eventoIdLimpo,
+        empresaId: empresaIdLimpo,
+        status: 'processando',
+        token,
+        expiraEm,
+        iniciadoEm: FieldValue.serverTimestamp(),
+        atualizadoEm: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    return { status: 'reservado', token };
+  });
+
+}
+
+/**
+ * Conclui um evento do Telegram somente se o token corresponder à reserva.
+ *
+ * @param {string} eventoId
+ * @param {string} empresaId
+ * @param {string} token
+ * @returns {Promise<boolean>}
+ */
+export async function concluirEventoTelegram(eventoId, empresaId, token) {
+  const eventoIdLimpo = String(eventoId || '').trim();
+  const empresaIdLimpo = String(empresaId || '').trim();
+  const tokenLimpo = String(token || '').trim();
+
+  if (!eventoIdLimpo || !empresaIdLimpo || !tokenLimpo) {
+    const err = new Error(
+      'Parâmetros insuficientes para concluir o evento Telegram.'
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const db = getAdminDb();
+
+  const chaveSanitizada = eventoIdLimpo
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 180);
+
+  const docId = `telegram_${empresaIdLimpo}_${chaveSanitizada}`;
+  const docRef = db.collection('webhook_eventos').doc(docId);
+
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(docRef);
+
+    if (!snap.exists) {
+      return false;
+    }
+
+    const eventoAtual = snap.data() || {};
+
+    if (
+      eventoAtual.status !== 'processando' ||
+      eventoAtual.token !== tokenLimpo
+    ) {
+      return false;
+    }
+
+    const expiracaoMs = eventoAtual.expiraEm?.toMillis?.() ?? null;
+
+    if (expiracaoMs === null || expiracaoMs <= Date.now()) {
+      return false;
+    }
+
+    tx.update(docRef, {
+      status: 'concluido',
+      concluidoEm: FieldValue.serverTimestamp(),
+      atualizadoEm: FieldValue.serverTimestamp(),
+    });
+
+    return true;
+  });
+}
+
+/**
+ * Libera uma reserva do Telegram somente se o token corresponder.
+ *
+ * @param {string} eventoId
+ * @param {string} empresaId
+ * @param {string} token
+ * @returns {Promise<boolean>}
+ */
+export async function liberarReservaEventoTelegram(eventoId, empresaId, token) {
+  const eventoIdLimpo = String(eventoId || '').trim();
+  const empresaIdLimpo = String(empresaId || '').trim();
+  const tokenLimpo = String(token || '').trim();
+
+  if (!eventoIdLimpo || !empresaIdLimpo || !tokenLimpo) {
+    const err = new Error(
+      'Parâmetros insuficientes para liberar a reserva do evento Telegram.'
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const db = getAdminDb();
+
+  const chaveSanitizada = eventoIdLimpo
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 180);
+
+  const docId = `telegram_${empresaIdLimpo}_${chaveSanitizada}`;
+  const docRef = db.collection('webhook_eventos').doc(docId);
+
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(docRef);
+
+    if (!snap.exists) {
+      return false;
+    }
+
+    const eventoAtual = snap.data() || {};
+
+    if (
+      eventoAtual.status !== 'processando' ||
+      eventoAtual.token !== tokenLimpo
+    ) {
+      return false;
+    }
+
+    const expiracaoMs = eventoAtual.expiraEm?.toMillis?.() ?? null;
+
+    if (expiracaoMs === null || expiracaoMs <= Date.now()) {
+      return false;
+    }
+
+    tx.update(docRef, {
+      status: 'pendente',
+      token: null,
+      expiraEm: null,
+      atualizadoEm: FieldValue.serverTimestamp(),
+    });
+
+    return true;
   });
 }

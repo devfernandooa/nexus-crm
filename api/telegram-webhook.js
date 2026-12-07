@@ -15,7 +15,9 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { getAdminDb } from './_auth.js';
 import {
   validarSecretTokenTelegram,
-  verificarERegistrarIdempotencia,
+  reservarEventoTelegram,
+  concluirEventoTelegram,
+  liberarReservaEventoTelegram,
 } from './_webhookGuard.js';
 
 const TEMPO_OCIOSIDADE_MS = 60 * 1000;
@@ -506,6 +508,9 @@ Responda apenas em JSON válido com: respostaTelegram, intencao, encerrarPedido,
  */
 export default async function handler(req, res) {
   try {
+    if (req.method !== 'POST') {
+      return res.status(405).json({ ok: false, error: 'Method not allowed' });
+    }
     const db = getAdminDb();
     const empresaId = resolverEmpresaTelegram();
 
@@ -516,14 +521,12 @@ export default async function handler(req, res) {
       });
     }
 
-    if (req.method === 'GET' || req.query?.action === 'check-idle') {
-      const encerradas = await processarSessoesOciosas(db, empresaId);
-      return res.status(200).json({ ok: true, sessoesEncerradas: encerradas });
-    }
 
-    if (req.method !== 'POST') {
-      return res.status(405).json({ ok: false, error: 'Method not allowed' });
-    }
+    //  if (req.method === 'GET' || req.query?.action === 'check-idle') {
+    //       const encerradas = await processarSessoesOciosas(db, empresaId);
+    //       return res.status(200).json({ ok: true, sessoesEncerradas: encerradas });
+    //     }
+
 
     const secretEsperado = process.env.TELEGRAM_WEBHOOK_SECRET;
     if (!secretEsperado && process.env.NODE_ENV === 'production') {
