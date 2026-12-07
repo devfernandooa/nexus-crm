@@ -95,14 +95,22 @@ nexus-crm/
    FIREBASE_CLIENT_EMAIL="firebase-adminsdk-xxx@seu-projeto.iam.gserviceaccount.com"
    FIREBASE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
 
-   # Integrações WhatsApp / Telegram e IA (Opcional em dev local, obrigatório em produção)
+   # WhatsApp Cloud API
    WHATSAPP_VERIFY_TOKEN="seu-token-verificacao"
+   WHATSAPP_APP_SECRET="app-secret-da-meta"
+   WHATSAPP_EMPRESA_ID="id-empresa-do-webhook"
    WHATSAPP_TOKEN="seu-token-meta-graph"
    PHONE_NUMBER_ID="seu-phone-number-id"
+
+   # Fallback de tenant usado apenas fora de produção
+   DEFAULT_EMPRESA_ID="id-empresa-padrao"
+
+   # Provedores de IA (opcionais; sem chave, o webhook usa fallback local)
    GROQ_API_KEY="sua-chave-groq"
    GEMINI_API_KEY="sua-chave-gemini"
-   DEFAULT_EMPRESA_ID="id-empresa-padrao"
    ```
+
+   `WHATSAPP_APP_SECRET` é necessário para validar o HMAC das requisições POST. Em produção, configure `WHATSAPP_EMPRESA_ID`; o webhook não resolve tenant por número de telefone. `WHATSAPP_TOKEN` e `PHONE_NUMBER_ID` habilitam o envio das respostas pela Graph API. Sem essas credenciais, o CRM ainda pode concluir os efeitos, mas a entrega fica registrada como falha e pode ser tentada novamente.
 
 3. **Execute em modo de desenvolvimento:**
    ```bash

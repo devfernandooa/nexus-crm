@@ -137,19 +137,21 @@ Esse processamento pode modificar dados no Firestore, finalizar sessões e envia
 
 **Pontos positivos:**
 
-- Validação da assinatura Meta antes do processamento.
-- Verificação do tenant.
-- Uso de mecanismo de idempotência.
+- A validação HMAC-SHA256 da Meta usa os bytes brutos originais e ocorre antes do parsing; corpo ou assinatura inválidos são rejeitados.
+- Cada mensagem é processada individualmente, com reserva idempotente recuperável, lock por sessão e continuação do lote após falha isolada.
+- Criações de contato, negócio e solicitação de recompra usam IDs determinísticos por evento; pedidos em negócios existentes guardam o evento para deduplicação.
+- O marcador `efeitosCRMConcluidos` separa gravações do CRM da entrega da resposta; uma nova tentativa não reexecuta o CRM.
+- A entrega da resposta mantém estado independente, grava falha HTTP para nova tentativa e evita reenviar automaticamente quando o resultado é incerto.
 
 **Pontos de atenção:**
 
-- O registro de idempotência ocorre antes do processamento completo.
-- Falhas posteriores podem fazer com que um evento seja considerado processado.
-- O comportamento do payload bruto precisa ser validado no ambiente real da Vercel.
+- O roteamento continua limitado a `WHATSAPP_EMPRESA_ID` em produção (e `DEFAULT_EMPRESA_ID` fora de produção); não há resolução dinâmica por número/integração.
+- Estados de resposta `enviando` e `indeterminada` exigem reconciliação para prevenir envio duplicado; não há reconciliação automática implementada.
+- Os testes unitários isolam Firestore e Graph API com mocks. Não foi feita validação de integração em Firestore/Meta reais nem verificação em uma implantação Vercel ativa.
 
-**Prioridade:** P1.
+**Prioridade:** concluída no código e nos testes unitários locais; validação em serviços reais permanece pendente.
 
-**Correção:** pendente.
+**Correção:** implementada em `api/whatsapp-webhook.js` e coberta pelos testes WhatsApp em `tests/unit/whatsapp*.test.js`.
 
 ---
 

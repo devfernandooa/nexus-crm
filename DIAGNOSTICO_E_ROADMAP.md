@@ -16,9 +16,9 @@ Ao cruzar a evolução recente até a release **`1.5.0`** com o código em produ
 2. **Estabilização de Regras de Segurança (`firestore.rules`):**
    * Foram corrigidos bloqueios críticos de permissão no onboarding inicial de empresa (`empresaId` vazio antes da vinculação), na criação de atividades em negócios e na exclusão de itens em `produtos` (separando `delete` com `resource.data` de `create/update` com `request.resource.data`).
 3. **Pontos de Atenção Prioritários para a Próxima Fase (`v1.6.0`):**
-   * **Identificação avançada no Webhook WhatsApp:** a busca por telefone normalizado (variantes DDI `55` e 9.º dígito) já evita duplicar clientes que escrevem do mesmo número, mas clientes que entram por um **novo número** ainda geram `Novo Lead` caso não haja cruzamento secundário por e-mail/usuário ou nome + empresa.
-   * **Higiene de Dados Legados e Assinatura de Webhooks:** persiste a necessidade de limpar registros órfãos antigos no Firestore e validar assinaturas criptográficas (`X-Hub-Signature-256` / `secret_token`) nos endpoints públicos `/api/*`.
-   * **Cobertura de Testes Automatizados:** regras de segurança e webhooks de IA ainda dependem de validação manual; adicionar testes com Firestore Emulator evita regressões em deploy.
+   * **Webhook WhatsApp:** a identificação de contatos por telefone, e-mail e nome + empresa, a assinatura HMAC sobre o corpo bruto, a idempotência das gravações CRM e a entrega independente da resposta estão implementadas e cobertas por testes unitários locais. Ainda não foram validadas contra Firestore/Meta reais ou em implantação Vercel.
+   * **Higiene de Dados Legados e outros Webhooks:** persiste a necessidade de limpar registros órfãos antigos no Firestore; as pendências de segurança/execução assinaladas para Telegram continuam em seus itens específicos.
+   * **Cobertura de Testes Automatizados:** há testes unitários WhatsApp com dependências simuladas; testes de regras no Firebase Emulator e validação de integração em serviços reais continuam pendentes.
 
 ---
 
@@ -42,12 +42,12 @@ Ao cruzar a evolução recente até a release **`1.5.0`** com o código em produ
 ### 2.1. Separação por Horizonte de Necessidade
 
 #### Curto Prazo (Imediato — Próximos 7 a 15 dias)
-1. **Identificação Secundária no Webhook WhatsApp (`api/whatsapp-webhook.js`):**
-   * Expandir `buscarContatoPorTelefone` para `buscarContatoExistente` cruzando também **e-mail/identificador** e **nome + empresa** quando o cliente entra em contato a partir de um número de WhatsApp diferente do cadastrado, evitando criar `Novo Lead` duplicado.
+1. **Identificação Secundária no Webhook WhatsApp (`api/whatsapp-webhook.js`) — concluída:**
+   * A busca atual cruza telefone normalizado, e-mail e nome + empresa para localizar e atualizar contatos existentes, inclusive quando o número remetente é diferente.
 2. **Saneamento de Dados Legados no Firestore (`usuarios`, `empresas`, `contatos`):**
    * Corrigir ou remover documentos antigos sem `empresaId` em `usuarios` e registros legados de teste que não pertencem aos tenants ativos.
 3. **Assinatura Criptográfica nos Endpoints Serverless (`/api`):**
-   * Validar `X-Hub-Signature-256` (Meta/WhatsApp) e `X-Telegram-Bot-Api-Secret-Token` (Telegram) nos webhooks públicos e garantir `api/_auth.js` em todas as rotas internas.
+   * WhatsApp: HMAC `X-Hub-Signature-256` sobre corpo bruto original implementado e testado localmente. Permanecem as verificações específicas do Telegram e a revisão das rotas internas com `api/_auth.js` conforme seus itens próprios.
 
 #### Médio Prazo (30 a 60 dias)
 1. **Persistência da Ordenação Vertical (`order` float) e UX Mobile no Kanban:**
@@ -73,9 +73,9 @@ Ao cruzar a evolução recente até a release **`1.5.0`** com o código em produ
 
 | Urgência | Impacto Real | Ações Técnicas Prioritárias |
 | :--- | :--- | :--- |
-| **P0 — Crítico**<br>*(Segurança & Integridade)* | Webhooks públicos sem validação criptográfica de assinatura e registros órfãos antigos no banco. | 1. Validar `X-Hub-Signature-256` (Meta) e `secret_token` (Telegram) em `/api/*`.<br>2. Limpar/corrigir documentos sem `empresaId` em `usuarios` e registros legados.<br>3. Restringir leitura aberta em `convites` ao fluxo de validação por token/autenticação. |
-| **P1 — Alto**<br>*(Qualidade de Dados & Atendimento)* | Cliente cadastrado que fala de outro telefone ainda pode gerar `Novo Lead` duplicado. | 1. Implementar busca secundária por e-mail e nome+empresa no `api/whatsapp-webhook.js`.<br>2. Unificar fallback `429`/timeout e reconhecimento de cliente no `api/telegram-webhook.js`. |
-| **P2 — Médio**<br>*(Operação & Escalabilidade)* | Limitação de tenant padrão nos webhooks (`DEFAULT_EMPRESA_ID`), alertas de tarefas isolados e UX mobile do Kanban. | 1. Roteamento dinâmico por `empresaId` nos webhooks.<br>2. Unificar alertas de Tarefas no sino global.<br>3. Sheet `"Mover para…"` no Kanban mobile. |
+| **P0 — Crítico**<br>*(Segurança & Integridade)* | Pendências de execução/autenticação do Telegram identificadas em `ROADMAP.md` e registros órfãos antigos no banco. O WhatsApp valida HMAC do corpo bruto. | 1. Concluir correções específicas do Telegram.<br>2. Limpar/corrigir documentos sem `empresaId` em `usuarios` e registros legados.<br>3. Restringir leitura aberta em `convites` ao fluxo de validação por token/autenticação. |
+| **P1 — Alto**<br>*(Qualidade de Dados & Atendimento)* | Pendências de fallback `429`/timeout e reconhecimento de cliente no Telegram; o WhatsApp já busca contatos por telefone, e-mail e nome + empresa e protege efeitos por evento. | 1. Concluir o fluxo de reconhecimento e fallback em `api/telegram-webhook.js`. |
+| **P2 — Médio**<br>*(Operação & Escalabilidade)* | WhatsApp usa tenant configurado por `WHATSAPP_EMPRESA_ID` em produção (fallback `DEFAULT_EMPRESA_ID` somente fora de produção); não há roteamento dinâmico. Alertas de tarefas e UX mobile do Kanban também seguem pendentes. | 1. Avaliar roteamento dinâmico por `empresaId` nos webhooks.<br>2. Unificar alertas de Tarefas no sino global.<br>3. Sheet `"Mover para…"` no Kanban mobile. |
 | **P3 — Baixo**<br>*(Acabamento Visual)* | Pequenos ajustes visuais em telas estreitas e limpeza de warning de mídia no DevTools. | 1. Tooltip/truncamento na `Sidebar`.<br>2. Responsividade do `BannerNovaVersao` no mobile.<br>3. Correção da tag de mídia com `src` vazio. |
 
 ---

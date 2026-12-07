@@ -13,12 +13,10 @@
  * @module api/whatsapp-webhook
  */
 
+import crypto from 'node:crypto';
 import { Timestamp, FieldValue } from 'firebase-admin/firestore';
 import { getAdminDb } from './_auth.js';
-import {
-  validarAssinaturaMeta,
-  verificarERegistrarIdempotencia,
-} from './_webhookGuard.js';
+import { validarAssinaturaMeta } from './_webhookGuard.js';
 
 const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN;
 const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
@@ -35,6 +33,158 @@ const TIMEOUT_IA_MS = 6000;
  */
 function obterDb() {
   return getAdminDb();
+}
+
+async function lerRawBody(req) {
+  const raw = req?.rawBody;
+  if (Buffer.isBuffer(raw)) return raw;
+  if (typeof raw === 'string') return Buffer.from(raw, 'utf8');
+  // Vercel documenta req.body como interpretação sob demanda. Leia o stream
+  // antes de acessar req.body; não tente reconstruir bytes a partir do JSON.
+  if (!req || typeof req[Symbol.asyncIterator] !== 'function') return null;
+
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buffer.length;
+    if (total > 6 * 1024 * 1024) throw new Error('Payload WhatsApp excede o limite permitido.');
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks);
+}
+
+export async function obterPayloadMeta(req, appSecret = WHATSAPP_APP_SECRET) {
+  if (!appSecret) return null;
+  const rawBody = await lerRawBody(req);
+  if (!rawBody || !validarAssinaturaMeta(rawBody, req.headers?.['x-hub-signature-256'], appSecret)) {
+    return null;
+  }
+  try {
+    return JSON.parse(rawBody.toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
+export function coletarMensagensWhatsApp(payload) {
+  const mensagens = [];
+  for (const entry of payload?.entry || []) {
+    for (const change of entry?.changes || []) {
+      const value = change?.value;
+      for (const message of value?.messages || []) {
+        mensagens.push({ entryId: String(entry?.id || ''), value, message });
+      }
+    }
+  }
+  return mensagens;
+}
+
+export function criarEventoIdWhatsApp(entryId, message, telefone) {
+  if (message?.id) return String(message.id);
+  if (!message?.timestamp || !telefone) return '';
+  const texto = message.text?.body || message.button?.text ||
+    message.interactive?.button_reply?.title || message.interactive?.list_reply?.title || '';
+  const identidade = `${entryId}:${telefone}:${message.timestamp}:${message.type || ''}:${texto}`;
+  return `fallback_${idDocumentoWebhook(identidade)}`;
+}
+
+function idDocumentoWebhook(valor) {
+  return crypto.createHash('sha256').update(String(valor)).digest('hex');
+}
+
+function idDocumentoCRMEvento(colecao, empresaId, eventoId) {
+  return `wa_${idDocumentoWebhook(`${colecao}:${empresaId}:${eventoId}`)}`;
+}
+
+export async function criarDocumentoCRMEvento(db, colecao, empresaId, eventoId, dados) {
+  const ref = db.collection(colecao).doc(idDocumentoCRMEvento(colecao, empresaId, eventoId));
+  const criado = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (snap.exists) return false;
+    tx.create(ref, dados);
+    return true;
+  });
+  return { ref, criado };
+}
+
+export async function reservarEventoWhatsApp(db, empresaId, eventoId) {
+  const ref = db.collection('webhook_eventos').doc(
+    `whatsapp_${idDocumentoWebhook(`${empresaId}:${eventoId}`)}`
+  );
+  const agoraMs = Date.now();
+  const token = crypto.randomUUID();
+  const expiraEm = Timestamp.fromMillis(agoraMs + 60_000);
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const atual = snap.exists ? snap.data() || {} : {};
+    if (atual.efeitosCRMConcluidos) {
+      return { status: 'crm_concluido', ref };
+    }
+    if (atual.status === 'concluido') return { status: 'duplicado' };
+    const expiraMs = atual.expiraEm?.toMillis?.() ?? 0;
+    if (atual.status === 'processando' && expiraMs > agoraMs) return { status: 'ocupado' };
+    tx.set(ref, {
+      provedor: 'whatsapp', eventoId, empresaId, status: 'processando', token,
+      expiraEm, iniciadoEm: FieldValue.serverTimestamp(), atualizadoEm: FieldValue.serverTimestamp(),
+    }, { merge: true });
+    return { status: 'reservado', token, ref };
+  });
+}
+
+export async function marcarEfeitosCRMConcluidos(db, reserva, resposta) {
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(reserva.ref);
+    if (!snap.exists || snap.data()?.token !== reserva.token) return false;
+    tx.set(reserva.ref, {
+      efeitosCRMConcluidos: true,
+      respostaWhatsApp: resposta?.texto && resposta?.para
+        ? {
+          status: 'pendente', para: resposta.para, texto: resposta.texto,
+          atualizadoEm: FieldValue.serverTimestamp(),
+        }
+        : { status: 'nao_necessaria', atualizadoEm: FieldValue.serverTimestamp() },
+      atualizadoEm: FieldValue.serverTimestamp(),
+    }, { merge: true });
+    return true;
+  });
+}
+
+export async function atualizarReservaWhatsApp(db, reserva, status) {
+  if (!reserva?.ref || !reserva.token) return;
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(reserva.ref);
+    if (!snap.exists || snap.data()?.token !== reserva.token) return;
+    tx.set(reserva.ref, {
+      status, token: null, expiraEm: null, atualizadoEm: FieldValue.serverTimestamp(),
+      ...(status === 'concluido' ? { concluidoEm: FieldValue.serverTimestamp() } : {}),
+    }, { merge: true });
+  });
+}
+
+export async function adquirirLockWhatsApp(db, empresaId, telefone) {
+  const ref = db.collection('whatsapp_sessoes').doc(`${empresaId}_${telefone}`);
+  const agoraMs = Date.now();
+  const token = crypto.randomUUID();
+  const expiraEm = Timestamp.fromMillis(agoraMs + 60_000);
+  const adquirido = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const atual = snap.exists ? snap.data() || {} : {};
+    if (atual.lockToken && (atual.lockExpiraEm?.toMillis?.() ?? 0) > agoraMs) return false;
+    tx.set(ref, { lockToken: token, lockExpiraEm: expiraEm }, { merge: true });
+    return true;
+  });
+  return adquirido ? { ref, token } : null;
+}
+
+export async function liberarLockWhatsApp(db, lock) {
+  if (!lock) return;
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(lock.ref);
+    if (snap.exists && snap.data()?.lockToken === lock.token) {
+      tx.set(lock.ref, { lockToken: null, lockExpiraEm: null }, { merge: true });
+    }
+  });
 }
 
 /**
@@ -61,18 +211,6 @@ function resolverEmpresaWhatsApp() {
  * @param {Object} req - Requisição HTTP.
  * @returns {boolean}
  */
-function assinaturaMetaValida(req) {
-  if (!WHATSAPP_APP_SECRET) {
-    return process.env.NODE_ENV !== 'production';
-  }
-
-  return validarAssinaturaMeta(
-    req,
-    req.headers?.['x-hub-signature-256'],
-    WHATSAPP_APP_SECRET
-  );
-}
-
 /**
  * Converte valores numéricos ou strings monetárias em número finito com fallback seguro.
  *
@@ -283,6 +421,7 @@ export async function processarRecompraOuNovoPedidoCliente({
   quantidade = 1,
   valorEstimado = 0,
   negocioId = null,
+  eventoId,
 }) {
   if (!firestoreDb || !empresaId) {
     return { matchedCliente: false, contatoId: null, clienteNome: nome || '', alertaGerado: false };
@@ -349,7 +488,7 @@ export async function processarRecompraOuNovoPedidoCliente({
     atualizadoEm: FieldValue.serverTimestamp(),
   });
 
-  await firestoreDb.collection('solicitacoes_compra').add({
+  await criarDocumentoCRMEvento(firestoreDb, 'solicitacoes_compra', empresaId, eventoId, {
     empresaId,
     contatoId: clienteDoc.id,
     negocioId: negocioId || null,
@@ -551,6 +690,7 @@ Retorne APENAS JSON válido com: nome, telefone, interesse, quantidade, empresa,
  */
 async function gerarOuAtualizarLeadNoCRM({
   empresaId,
+  eventoId,
   dados,
   textoOriginal,
   remetenteWa,
@@ -576,6 +716,11 @@ async function gerarOuAtualizarLeadNoCRM({
     )
     : null;
 
+  if (itemPedido) {
+    itemPedido.id = `whatsapp_${idDocumentoWebhook(`${empresaId}:${eventoId}`)}`;
+    itemPedido.eventoId = eventoId;
+  }
+
   let negocioId = sessaoAtual?.ultimoNegocioId || null;
 
   const recompraResult = await processarRecompraOuNovoPedidoCliente({
@@ -589,6 +734,7 @@ async function gerarOuAtualizarLeadNoCRM({
     quantidade,
     valorEstimado: itemPedido?.subtotal || 0,
     negocioId,
+    eventoId,
   });
 
   let contatoId = recompraResult.contatoId;
@@ -620,7 +766,8 @@ async function gerarOuAtualizarLeadNoCRM({
         atualizadoEm: FieldValue.serverTimestamp(),
       });
     } else {
-      const novoContato = await db.collection('contatos').add({
+      const { ref: contatoRef } = await criarDocumentoCRMEvento(
+        db, 'contatos', empresaId, eventoId, {
         empresaId,
         nome: nomeFinal,
         cargo: '',
@@ -637,8 +784,9 @@ async function gerarOuAtualizarLeadNoCRM({
         dataCriacao: agora,
         criadoEm: FieldValue.serverTimestamp(),
         atualizadoEm: FieldValue.serverTimestamp(),
-      });
-      contatoId = novoContato.id;
+        }
+      );
+      contatoId = contatoRef.id;
     }
   }
 
@@ -649,6 +797,9 @@ async function gerarOuAtualizarLeadNoCRM({
       if (negocioSnap.exists && negocioSnap.data()?.empresaId === empresaId) {
         const atual = negocioSnap.data();
         const pedidosAtuais = Array.isArray(atual.pedidos) ? atual.pedidos : [];
+        if (pedidosAtuais.some((pedido) => pedido.eventoId === eventoId || pedido.id === itemPedido.id)) {
+          return { contatoId, negocioId, nomeFinal, telefoneFinal, interesseFinal, ehCliente };
+        }
         const pedidosAtualizados = [...pedidosAtuais, itemPedido];
         const valorTotal = pedidosAtualizados.reduce(
           (acc, p) => acc + toNumeroSeguro(p.subtotal, 0),
@@ -672,7 +823,8 @@ async function gerarOuAtualizarLeadNoCRM({
     }
 
     const valorInicial = toNumeroSeguro(itemPedido.subtotal, 0);
-    const novoNegocio = await db.collection('negocios').add({
+    const { ref: negocioRef } = await criarDocumentoCRMEvento(
+      db, 'negocios', empresaId, eventoId, {
       empresaId,
       titulo: `${itemPedido.nome} - ${nomeFinal}`,
       contatoId,
@@ -691,8 +843,9 @@ async function gerarOuAtualizarLeadNoCRM({
       observacoes: `Mensagem original: "${textoOriginal}"`,
       dataCriacao: agora,
       atualizadoEm: FieldValue.serverTimestamp(),
-    });
-    negocioId = novoNegocio.id;
+      }
+    );
+    negocioId = negocioRef.id;
   }
 
   return { contatoId, negocioId, nomeFinal, telefoneFinal, interesseFinal, ehCliente };
@@ -705,30 +858,95 @@ async function gerarOuAtualizarLeadNoCRM({
  * @param {string} texto - Conteúdo da mensagem.
  * @returns {Promise<void>}
  */
-async function tentarResponderWhatsApp(para, texto) {
-  if (!WHATSAPP_TOKEN || !PHONE_NUMBER_ID || !para || !texto) return;
-  try {
-    const resp = await fetch(`https://graph.facebook.com/v25.0/${PHONE_NUMBER_ID}/messages`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${WHATSAPP_TOKEN}`,
-        'Content-Type': 'application/json',
+async function atualizarEntregaResposta(db, ref, token, atualizacao) {
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists || snap.data()?.respostaWhatsApp?.token !== token) return false;
+    tx.set(ref, {
+      respostaWhatsApp: {
+        ...snap.data().respostaWhatsApp,
+        ...atualizacao,
+        atualizadoEm: FieldValue.serverTimestamp(),
       },
-      body: JSON.stringify({
-        messaging_product: 'whatsapp',
-        to: para,
-        type: 'text',
-        text: { body: texto },
-      }),
+    }, { merge: true });
+    return true;
+  });
+}
+
+export async function entregarRespostaWhatsApp(db, eventoRef) {
+  const token = crypto.randomUUID();
+  const reservaEnvio = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(eventoRef);
+    if (!snap.exists) return { status: 'ausente' };
+    const dados = snap.data() || {};
+    const resposta = dados.respostaWhatsApp || {};
+    if (resposta.status === 'enviada' || resposta.status === 'nao_necessaria') return { status: resposta.status };
+    if (resposta.status === 'enviando' || resposta.status === 'indeterminada') return { status: 'indeterminada' };
+    if (!resposta.para || !resposta.texto) return { status: 'ausente' };
+    tx.set(eventoRef, {
+      respostaWhatsApp: {
+        ...resposta, status: 'enviando', token,
+        tentativas: (Number(resposta.tentativas) || 0) + 1,
+        tentativaEm: FieldValue.serverTimestamp(), atualizadoEm: FieldValue.serverTimestamp(),
+      },
+    }, { merge: true });
+    return { status: 'reservada', token, resposta };
+  });
+
+  if (reservaEnvio.status !== 'reservada') return reservaEnvio;
+  const { para, texto } = reservaEnvio.resposta;
+  if (!WHATSAPP_TOKEN || !PHONE_NUMBER_ID) {
+    await atualizarEntregaResposta(db, eventoRef, token, {
+      status: 'falhou', erro: 'Credenciais do WhatsApp nao configuradas.', token: null,
     });
-    if (!resp.ok) {
-      console.error(
-        `Falha ao enviar mensagem WhatsApp (HTTP ${resp.status}):`,
-        await resp.text()
-      );
+    return { status: 'falhou' };
+  }
+
+  let resp;
+  try {
+    resp = await fetch('https://graph.facebook.com/v25.0/' + PHONE_NUMBER_ID + '/messages', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + WHATSAPP_TOKEN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messaging_product: 'whatsapp', to: para, type: 'text', text: { body: texto } }),
+    });
+  } catch (error) {
+    // A conexao pode cair depois de a Meta aceitar a mensagem; nao reenviar automaticamente.
+    try {
+      await atualizarEntregaResposta(db, eventoRef, token, {
+        status: 'indeterminada', erro: error.message, token: null,
+      });
+    } catch (stateError) {
+      console.error('Falha ao registrar estado indeterminado da resposta WhatsApp:', stateError.message);
     }
-  } catch (err) {
-    console.error('Exceção ao tentar responder WhatsApp:', err.message);
+    return { status: 'indeterminada' };
+  }
+
+  if (!resp.ok) {
+    const erro = await resp.text().catch(() => 'Falha HTTP da Graph API');
+    try {
+      await atualizarEntregaResposta(db, eventoRef, token, {
+        status: 'falhou', erro: 'HTTP ' + resp.status + ': ' + erro, token: null,
+      });
+    } catch (stateError) {
+      console.error('Falha ao registrar erro de envio WhatsApp:', stateError.message);
+      return { status: 'indeterminada' };
+    }
+    return { status: 'falhou' };
+  }
+
+  let respostaApi = {};
+  try { respostaApi = await resp.json(); } catch { /* HTTP 2xx confirma a aceitacao da mensagem. */ }
+  try {
+    const persistida = await atualizarEntregaResposta(db, eventoRef, token, {
+      status: 'enviada', token: null,
+      messageId: respostaApi.messages?.[0]?.id || null,
+      enviadaEm: FieldValue.serverTimestamp(), erro: null,
+    });
+    return { status: persistida ? 'enviada' : 'indeterminada' };
+  } catch (error) {
+    // O registro permanece em "enviando"; replays nao fazem um segundo POST.
+    console.error('Envio WhatsApp confirmado, mas falhou a atualizacao do estado:', error.message);
+    return { status: 'indeterminada' };
   }
 }
 
@@ -739,131 +957,122 @@ async function tentarResponderWhatsApp(para, texto) {
  * @param {Object} res
  * @returns {Promise<Object>}
  */
+async function processarMensagemWhatsApp(db, empresaId, evento) {
+  const { entryId, value, message } = evento;
+  const telefoneNorm = normalizarTelefone(message.from);
+  const messageId = String(message.id || '');
+  const textoMensagem = String(
+    message.text?.body || message.button?.text || message.interactive?.button_reply?.title ||
+    message.interactive?.list_reply?.title || ''
+  ).trim();
+  if (!telefoneNorm || !textoMensagem) return { status: 'ignored_message' };
+  const eventoId = criarEventoIdWhatsApp(entryId, message, telefoneNorm);
+  if (!eventoId) return { status: 'invalid_message' };
+  const reserva = await reservarEventoWhatsApp(db, empresaId, eventoId);
+  if (reserva.status === 'crm_concluido') {
+    const entrega = await entregarRespostaWhatsApp(db, reserva.ref);
+    return {
+      status: entrega.status === 'falhou' ? 'falha_envio' : 'duplicado',
+      entrega: entrega.status,
+      eventoId,
+    };
+  }
+  if (reserva.status !== 'reservado') return { status: reserva.status, eventoId };
+  let lock;
+  try {
+    lock = await adquirirLockWhatsApp(db, empresaId, telefoneNorm);
+    if (!lock) {
+      await atualizarReservaWhatsApp(db, reserva, 'pendente');
+      return { status: 'ocupado', eventoId };
+    }
+    const sessaoSnap = await lock.ref.get();
+    const sessaoAtual = sessaoSnap.exists ? sessaoSnap.data() : {};
+    const contatoWa = (value.contacts || []).find((c) => c.wa_id === message.from);
+    const nomePerfilWa = contatoWa?.profile?.name || value.contacts?.[0]?.profile?.name || '';
+    const contatoExistente = await localizarContatoExistente({ empresaId, telefone: telefoneNorm, nome: nomePerfilWa });
+    const produtos = await buscarProdutosEmpresa(empresaId);
+    const historicoAtual = Array.isArray(sessaoAtual.historico) ? sessaoAtual.historico : [];
+    const dadosExtraidos = await extrairDadosLead({ textoMensagem, nomePerfilWa, telefoneRemetente: telefoneNorm, produtos, contatoExistente, historico: historicoAtual });
+    const resultadoLead = await gerarOuAtualizarLeadNoCRM({ eventoId, empresaId, dados: dadosExtraidos, textoOriginal: textoMensagem, remetenteWa: telefoneNorm, sessaoAtual, catalogoProdutos: produtos });
+    const respostaFinal = dadosExtraidos.respostaCurta;
+    const agoraIso = new Date().toISOString();
+    await lock.ref.set({
+      empresaId, ultimoMessageId: messageId, nome: resultadoLead.nomeFinal,
+      telefone: resultadoLead.telefoneFinal,
+      interesse: resultadoLead.interesseFinal || sessaoAtual.interesse || '',
+      contatoId: resultadoLead.contatoId, ultimoNegocioId: resultadoLead.negocioId,
+      provedorUltimaIA: dadosExtraidos.provedorIA || 'groq', atualizadoEm: FieldValue.serverTimestamp(),
+      historico: [...historicoAtual.slice(-10), { role: 'user', text: textoMensagem, timestamp: agoraIso }, ...(respostaFinal ? [{ role: 'assistant', text: respostaFinal, timestamp: agoraIso }] : [])],
+    }, { merge: true });
+    const efeitosMarcados = await marcarEfeitosCRMConcluidos(db, reserva, {
+      para: message.from,
+      texto: respostaFinal,
+    });
+    if (!efeitosMarcados) throw new Error('Reserva perdida antes de registrar efeitos concluídos.');
+    await atualizarReservaWhatsApp(db, reserva, 'concluido');
+    const entrega = await entregarRespostaWhatsApp(db, reserva.ref);
+    return {
+      status: entrega.status === 'falhou' ? 'falha_envio' : 'processado',
+      entrega: entrega.status,
+      eventoId,
+      lead: resultadoLead,
+    };
+  } catch (error) {
+    try { await atualizarReservaWhatsApp(db, reserva, 'pendente'); }
+    catch (reservaError) { console.warn('Falha ao liberar evento WhatsApp:', reservaError.message); }
+    throw error;
+  } finally {
+    if (lock) {
+      try { await liberarLockWhatsApp(db, lock); }
+      catch (lockError) { console.warn('Falha ao liberar sessao WhatsApp:', lockError.message); }
+    }
+  }
+}
+
 export default async function handler(req, res) {
   if (req.method === 'GET') {
     const mode = req.query['hub.mode'];
     const token = req.query['hub.verify_token'];
     const challenge = req.query['hub.challenge'];
-
-    if (mode === 'subscribe' && VERIFY_TOKEN && token === VERIFY_TOKEN) {
-      return res.status(200).send(challenge);
-    }
+    if (mode === 'subscribe' && VERIFY_TOKEN && token === VERIFY_TOKEN) return res.status(200).send(challenge);
     return res.status(403).send('Forbidden');
   }
-
-  if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method Not Allowed' });
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method Not Allowed' });
+  let payload;
+  try { payload = await obterPayloadMeta(req); }
+  catch (error) {
+    console.error('Erro ao ler corpo bruto do webhook WhatsApp:', error);
+    return res.status(413).json({ error: 'Invalid webhook body' });
   }
-
-  if (!assinaturaMetaValida(req)) {
-    return res.status(401).json({ error: 'Invalid webhook signature' });
-  }
-
+  if (!payload) return res.status(401).json({ error: 'Invalid webhook signature or raw body' });
   const empresaId = resolverEmpresaWhatsApp();
-  if (!empresaId) {
-    return res.status(503).json({ error: 'Tenant do webhook WhatsApp não configurado.' });
-  }
-
+  if (!empresaId) return res.status(503).json({ error: 'Tenant do webhook WhatsApp nao configurado.' });
   try {
     const db = obterDb();
-    const value = req.body?.entry?.[0]?.changes?.[0]?.value;
-    const message = value?.messages?.[0];
-
-    if (!message) {
-      return res.status(200).json({ status: 'ignored_event' });
+    const eventos = coletarMensagensWhatsApp(payload);
+    if (eventos.length === 0) return res.status(200).json({ status: 'ignored_event' });
+    const resultados = [];
+    let houveFalha = false;
+    for (const evento of eventos) {
+      try {
+        const resultado = await processarMensagemWhatsApp(db, empresaId, evento);
+        resultados.push(resultado);
+        if (['ocupado', 'falha_envio'].includes(resultado.status)) houveFalha = true;
+      } catch (error) {
+        houveFalha = true;
+        resultados.push({ status: 'erro' });
+        console.error('Erro ao processar mensagem WhatsApp:', error);
+      }
     }
-
-    const messageId = String(message.id || '');
-    const remetenteWa = message.from;
-    const telefoneNorm = normalizarTelefone(remetenteWa);
-    const nomePerfilWa = value?.contacts?.[0]?.profile?.name || '';
-    const textoMensagem =
-      message.text?.body ||
-      message.button?.text ||
-      message.interactive?.button_reply?.title ||
-      '';
-
-    if (!textoMensagem.trim()) {
-      return res.status(200).json({ status: 'empty_message' });
-    }
-
-    const eventoId = messageId || `${telefoneNorm}_${msgTimestamp(message)}`;
-    const jaDuplicado = await verificarERegistrarIdempotencia(
-      'whatsapp',
-      eventoId,
-      empresaId
-    );
-    if (jaDuplicado) {
-      return res.status(200).json({ status: 'duplicated_message' });
-    }
-
-    const sessaoRef = db.collection('whatsapp_sessoes').doc(`${empresaId}_${telefoneNorm}`);
-    const sessaoSnap = await sessaoRef.get();
-    const sessaoAtual = sessaoSnap.exists ? sessaoSnap.data() : {};
-
-    const contatoExistente = await localizarContatoExistente({
-      empresaId,
-      telefone: telefoneNorm,
-      nome: nomePerfilWa,
+    return res.status(houveFalha ? 503 : 200).json({
+      status: houveFalha ? 'retry' : 'processed',
+      processed: resultados.filter((r) => r.status === 'processado').length,
+      duplicated: resultados.filter((r) => r.status === 'duplicado').length,
+      ignored: resultados.filter((r) => ['ignored_message', 'invalid_message'].includes(r.status)).length,
+      results: resultados,
     });
-
-    const produtos = await buscarProdutosEmpresa(empresaId);
-    const historicoAtual = Array.isArray(sessaoAtual.historico) ? sessaoAtual.historico : [];
-
-    const dadosExtraidos = await extrairDadosLead({
-      textoMensagem,
-      nomePerfilWa,
-      telefoneRemetente: telefoneNorm,
-      produtos,
-      contatoExistente,
-      historico: historicoAtual,
-    });
-
-    const resultadoLead = await gerarOuAtualizarLeadNoCRM({
-      empresaId,
-      dados: dadosExtraidos,
-      textoOriginal: textoMensagem,
-      remetenteWa: telefoneNorm,
-      sessaoAtual,
-      catalogoProdutos: produtos,
-    });
-
-    const respostaFinal = dadosExtraidos.respostaCurta;
-    const agoraIso = new Date().toISOString();
-
-    await sessaoRef.set(
-      {
-        empresaId,
-        ultimoMessageId: messageId,
-        nome: resultadoLead.nomeFinal,
-        telefone: resultadoLead.telefoneFinal,
-        interesse: resultadoLead.interesseFinal || sessaoAtual.interesse || '',
-        contatoId: resultadoLead.contatoId,
-        ultimoNegocioId: resultadoLead.negocioId,
-        provedorUltimaIA: dadosExtraidos.provedorIA || 'groq',
-        atualizadoEm: FieldValue.serverTimestamp(),
-        historico: [
-          ...historicoAtual.slice(-10),
-          { role: 'user', text: textoMensagem, timestamp: agoraIso },
-          ...(respostaFinal
-            ? [{ role: 'assistant', text: respostaFinal, timestamp: agoraIso }]
-            : []),
-        ],
-      },
-      { merge: true }
-    );
-
-    await tentarResponderWhatsApp(remetenteWa, respostaFinal);
-
-    return res.status(200).json({ status: 'processado', lead: resultadoLead });
   } catch (error) {
     console.error('Erro ao processar webhook WhatsApp:', error);
-    return res
-      .status(500)
-      .json({ status: 'erro', error: 'Erro interno ao processar webhook.' });
+    return res.status(500).json({ status: 'erro', error: 'Erro interno ao processar webhook.' });
   }
-}
-
-function msgTimestamp(message) {
-  return String(message?.timestamp || Date.now());
 }

@@ -176,13 +176,15 @@ Objetivo: eliminar os riscos que podem permitir execução não autorizada ou co
 - [x] Revisar webhook Telegram
 - [x] Revisar mecanismo de idempotência
 - [x] Identificar registro do evento antes do processamento
-- [ ] Definir estados de processamento
-- [ ] Evitar perda de eventos após falhas
-- [ ] Validar reprocessamento seguro
+- [x] Definir estados de evento/efeitos CRM/entrega para WhatsApp
+- [x] Cobrir recuperação de reservas e reprocessamento WhatsApp sem repetir efeitos CRM
+- [ ] Concluir recuperação segura de eventos no Telegram
 - [ ] Avaliar colisões de identificadores
 - [ ] Avaliar limpeza de eventos antigos
-- [ ] Criar testes de duplicidade e falha
-- [ ] Validar assinaturas e payloads reais em homologação
+- [x] Criar testes unitários WhatsApp de duplicidade, falha parcial de lote e entrega da resposta com dependências simuladas
+- [ ] Validar assinaturas e payloads contra serviços reais em homologação
+
+**Limites WhatsApp:** estados `enviando` e `indeterminada` não são reenviados automaticamente; exigem reconciliação. Ainda não há validação em Firestore/Graph API reais nem em implantação Vercel.
 
 **Critério de conclusão:** eventos duplicados não geram operações repetidas e eventos que falham podem ser recuperados com segurança.
 

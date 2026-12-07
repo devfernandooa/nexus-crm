@@ -89,6 +89,22 @@ Como o funil permite configuração dinâmica de etapas (`empresas/{empresaId}.e
 2. **Persistência Padronizada:** Cria/atualiza documentos em `contatos` (com `status: 'Novo'` e `observacoes` detalhando o interesse), registra oportunidades/solicitações quando aplicável e mantém estado de conversa nas coleções de sessão.
 3. **Alerta Instantâneo na UI (`NotificacoesLeads.jsx`):** Listener `onSnapshot` filtrado por `empresaId` ignora o snapshot inicial (`primeiraCargaRef`) e, a cada novo lead (`added`), dispara sinal sonoro via Web Audio API, exibe `toast` interativo e incrementa o badge do sino no cabeçalho.
 
+#### WhatsApp: segurança e processamento
+
+- O handler lê `req.rawBody` quando fornecido ou consome o fluxo bruto da requisição antes de interpretar JSON. `_webhookGuard.js` valida `x-hub-signature-256` com HMAC-SHA256 sobre esses bytes e comparação de tempo constante; objeto `req.body` reserializado não é aceito como substituto.
+- A assinatura é validada antes da resolução do tenant e do parsing do payload. Segredo ausente, corpo bruto indisponível, assinatura inválida ou JSON que não possa ser interpretado são rejeitados com `401`; corpo acima do limite de leitura de 6 MiB resulta em `413`. O `GET` de verificação da Meta continua usando `WHATSAPP_VERIFY_TOKEN`.
+- O payload é percorrido por `entry`, `changes` e `messages`. Mensagens textuais são processadas sequencialmente e isoladas por evento; mensagens duplicadas não repetem efeitos do CRM e não impedem a continuação do lote. Falhas por mensagem são acumuladas e o handler continua o lote; se houver falha recuperável, responde `503` para que a entrega possa ser repetida.
+- O ID de evento usa `message.id` da Meta; quando ausente, usa hash determinístico de `entry.id`, telefone, timestamp, tipo e texto. A reserva fica em `webhook_eventos`, com lease de 60 segundos e token. Uma reserva expirada pode ser retomada. A sessão também usa lock transacional de 60 segundos em `whatsapp_sessoes`, impedindo processamento simultâneo do mesmo tenant e telefone.
+
+#### WhatsApp: efeitos no CRM e respostas
+
+- Criações de contatos novos, negócios e solicitações de recompra usam ID determinístico derivado da coleção, tenant e evento e são protegidas por transação create-if-absent. Contatos existentes continuam sendo localizados por telefone e, quando necessário, por e-mail ou nome+empresa e são atualizados. Pedidos anexados a um negócio existente guardam `eventoId` para não anexar o mesmo item duas vezes.
+- Depois de persistir CRM e sessão, `efeitosCRMConcluidos` é gravado junto com a intenção de resposta. A reserva do evento e a entrega da resposta têm estados separados. Uma repetição de evento com CRM concluído não reexecuta CRM; ela retoma apenas uma resposta pendente ou falha conhecida.
+- `respostaWhatsApp.status` pode ser `pendente` (aguarda envio), `enviando` (tentativa reservada), `falhou` (falha HTTP explícita, elegível a nova tentativa), `enviada` (Graph API confirmou e o estado foi salvo), `indeterminada` (resultado ou persistência incertos; não reenviar automaticamente) ou `nao_necessaria` (sem resposta para enviar). Falha HTTP da Graph API retorna `503`; uma nova entrega do webhook tenta novamente sem reexecutar CRM.
+- Se a conexão falhar com resultado ambíguo, ou a Meta confirmar o envio mas o Firestore falhar ao salvar `enviada`, o estado permanece `indeterminada` ou `enviando`. Esses casos exigem reconciliação para evitar resposta duplicada; não há worker automático de reconciliação.
+
+**Limitações operacionais do WhatsApp:** O tenant continua selecionado por `WHATSAPP_EMPRESA_ID` em produção e pelo fallback `DEFAULT_EMPRESA_ID` fora de produção; não há roteamento dinâmico de vários números para tenants. Firestore e Graph API são dependências do processamento e da resposta. Os testes unitários locais usam Firestore e chamadas HTTP simulados; o fluxo não foi validado contra serviços reais ou uma implantação Vercel ativa.
+
 ### 4.3. Versionamento Semântico (`X.Y.Z`) e Atualização Sem Perda de Sessão
 1. **Build Time (`vite.config.js`):** O plugin `gerarVersionJsonPlugin` lê `version` do `package.json`, injeta `__APP_VERSION__` no bundle e grava `public/version.json` (`version`, `data`, `obrigatoria`, `destaques`).
 2. **Runtime (`useVersionCheck.js` + `BannerNovaVersao.jsx`):** Consulta `/version.json?t=<timestamp>` com `cache: 'no-store'` na inicialização, ao retornar o foco para a aba (`visibilitychange`) e a cada 5 minutos. Havendo divergência com `__APP_VERSION__`, exibe aviso ao usuário (`admin` e `vendedor`) para concluir formulários em andamento e clicar em **Atualizar agora** (limpa `caches` do navegador e recarrega mantendo o token do Firebase Auth).
@@ -108,5 +124,3 @@ Como o funil permite configuração dinâmica de etapas (`empresas/{empresaId}.e
    * Logout automático após `30 minutos` de inatividade (`useInactivityLogout.js`).
 3. **Camada 3 — Isolamento de Privilégios no Backend:**
    * Credenciais de serviço (`FIREBASE_SERVICE_ACCOUNT_JSON` / chaves privadas) existem apenas nas variáveis de ambiente da Vercel para uso exclusivo do `firebase-admin` em `/api/*`, nunca expostas em variáveis `VITE_*`.
-
-   

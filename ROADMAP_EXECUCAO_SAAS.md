@@ -73,6 +73,8 @@
     - [ ] Controle de idempotência ativo para evitar duplicidade de eventos.
   - **Evidências:** `PR: #__` | `Commit: _______` | `Concluído em: ____-__-__`
 
+  **Estado parcial do WhatsApp:** HMAC sobre corpo bruto, falha segura, tenant fixado por `WHATSAPP_EMPRESA_ID`, idempotência por mensagem, recuperação de reservas e estados separados para CRM/resposta estão implementados e cobertos por testes unitários locais com dependências simuladas. O aceite SEC-004 permanece aberto: o critério de tenant exige roteamento validado por integração, que não existe nesta etapa; validação em serviços reais também está pendente. Estados `enviando` e `indeterminada` exigem reconciliação para evitar reenvio duplicado; não há rotina automática de reconciliação implementada.
+
 - [ ] **`[SEC-005]` Proteger fluxo de convites e gestão de equipe por tenant** (`P1`)
   - **Critérios de aceite:**
     - [ ] Tokens aleatórios não previsíveis, com expiração e uso único.

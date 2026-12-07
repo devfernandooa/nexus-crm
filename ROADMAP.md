@@ -70,7 +70,7 @@ Garantir isolamento estrito entre empresas (`empresaId`) tanto nas regras do Fir
 
 **Prioridade:** P0
 **Fase:** Fase 1 — Segurança e fundação multi-tenant
-**Status:** Em andamento — mecanismos de assinatura e resolução de tenant revisados; identificado caminho de processamento não autenticado no webhook Telegram e pendências na confiabilidade da idempotência.
+**Status:** Em andamento — auditoria WhatsApp implementada e coberta por testes unitários locais; permanecem pendências do Telegram, roteamento multi-tenant e validação em serviços reais.
 
 ### Problema
 
@@ -81,19 +81,24 @@ Impedir webhooks forjados, duplicação por *retry*, resolução ambígua de ten
 - [x] Revisar validação da assinatura/segredo oficial nos webhooks (`validarAssinaturaMeta` / `validarSecretTokenTelegram`).
 - [x] Revisar resolução de tenant e comportamento de produção sem configuração.
 - [x] Revisar mecanismo de idempotência em `api/_webhookGuard.js`.
+- [x] WhatsApp: validar HMAC sobre corpo bruto, processar e reservar cada mensagem individualmente e recuperar reservas após falhas.
+- [x] WhatsApp: proteger criações e atualizações CRM por evento e separar o estado de entrega da resposta.
+- [x] WhatsApp: cobrir lotes, duplicatas, falhas parciais, reenvio de resposta e conclusão CRM com testes unitários usando dependências simuladas.
+- [ ] Validar o webhook WhatsApp contra Firestore, Graph API e uma implantação Vercel reais.
+- [ ] Reconciliar entregas WhatsApp que permaneçam em `enviando` ou `indeterminada` sem reenviar automaticamente.
 - [x] Identificar execução de processamento de sessões ociosas no webhook Telegram antes da validação do segredo.
 - [ ] Corrigir a ordem de validação de método HTTP e autenticação no webhook Telegram.
 - [ ] Separar processamento agendado de sessões do endpoint público de webhook.
 - [ ] Implementar autenticação específica para o processamento agendado.
-- [ ] Revisar idempotência para permitir recuperação segura após falhas de processamento.
+- [ ] Concluir a auditoria de idempotência e recuperação do webhook Telegram.
 - [ ] Confirmar ausência de segredos privados em variáveis `VITE_*` no build/bundle.
-- [ ] Criar testes de segurança e reprocessamento dos webhooks.
+- [ ] Completar testes de segurança e reprocessamento do webhook Telegram.
 
 ### Critérios de aceite
 
 - [~] Requisições sem assinatura válida ou com segredo incorreto são rejeitadas nos caminhos revisados. O caminho alternativo do Telegram ainda precisa ser corrigido.
-- [ ] Eventos duplicados não geram efeitos colaterais repetidos.
-- [ ] Eventos com falha podem ser recuperados sem perda ou duplicação indevida.
+- [~] WhatsApp: eventos duplicados não repetem efeitos CRM; falhas HTTP da Graph API podem retomar apenas a resposta. Estados incertos exigem reconciliação.
+- [ ] Telegram: eventos com falha podem ser recuperados sem perda ou duplicação indevida.
 - [ ] Nenhuma operação administrativa pode ser disparada por requisição pública sem autenticação apropriada.
 - [ ] Auditoria confirma zero segredos privados expostos no bundle do cliente.
 
@@ -300,7 +305,7 @@ Manter clareza técnica para evolução contínua e onboarding.
 - [~] **Resolução de tenant e permissões:** `empresaId`, perfis e serviços revisados; pendente validar e corrigir todos os caminhos de acesso.
 - [~] **Coleções e Firestore Security Rules:** regras e testes revisados; pendentes ajustes de campos permitidos e ampliação da cobertura.
 - [~] **Endpoints com Admin SDK:** endpoints revisados; pendente corrigir e testar os caminhos identificados.
-- [~] **Integrações e webhooks:** assinatura, segredo, resolução de tenant e idempotência revisados; pendente corrigir o processamento não autenticado do Telegram e validar recuperação de eventos.
+- [~] **Integrações e webhooks:** WhatsApp validado em código e testes unitários locais; pendem verificação em serviços reais, reconciliação de entregas incertas e correções de segurança/recuperação do Telegram.
 - [~] **Fluxos críticos e testes:** 23 testes unitários passaram; execução dos testes de regras precisa ser reproduzida no ambiente atual.
 - [ ] **Variáveis e segredos:** auditar variáveis `VITE_*` e confirmar ausência de segredos privados no bundle.
 - [ ] **Classificação e backlog inicial:** consolidar classificação (`manter`, `refatorar`, `reconstruir`, `remover`) por módulo no repositório.
