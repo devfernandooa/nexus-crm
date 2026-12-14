@@ -1,9 +1,27 @@
-import { Navigate } from 'react-router-dom';
+import { Fragment } from 'react';
+import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
+
+function AreaRoot({ handleLogout }) {
+    const { pathname } = useLocation();
+    if (pathname !== '/app' && pathname !== '/app/') return <Navigate to="/app" replace />;
+
+    return (
+        <main className="flex min-h-screen flex-col items-center justify-center gap-4 px-6 text-center dark:bg-slate-950 dark:text-white">
+            <h1 className="text-2xl font-semibold">Administração global</h1>
+            <p>Esta conta ROOT não está vinculada a uma empresa.</p>
+            <button type="button" onClick={() => handleLogout()} className="rounded bg-emerald-700 px-4 py-2 text-white">
+                Sair
+            </button>
+        </main>
+    );
+}
 
 export default function RotaProtegida({ children }) {
     const {
         user,
+        dadosUsuario,
+        isSuperAdmin,
         loading,
         authStatus,
         pendingSignup,
@@ -50,7 +68,7 @@ export default function RotaProtegida({ children }) {
         );
     }
 
-    if (authStatus !== 'authenticated') {
+    if (authStatus !== 'authenticated' || (!isSuperAdmin && !dadosUsuario?.empresaId)) {
         return (
             <div className="flex min-h-screen flex-col items-center justify-center gap-4 px-6 text-center text-slate-600">
                 <p>O perfil desta conta está incompleto ou inconsistente. O acesso empresarial foi bloqueado. Entre em contato com o suporte.</p>
@@ -61,5 +79,7 @@ export default function RotaProtegida({ children }) {
         );
     }
 
-    return children;
+    // O layout empresarial e suas rotas só montam no escopo da sessão atual.
+    if (isSuperAdmin) return <AreaRoot handleLogout={handleLogout} />;
+    return <Fragment key={JSON.stringify([user.uid, dadosUsuario.empresaId])}>{children}</Fragment>;
 }

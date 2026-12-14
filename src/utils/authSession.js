@@ -26,7 +26,12 @@ export function resolverEstadoSessao({
     return 'invalid_profile';
   }
   const empresaId = typeof profile.empresaId === 'string' ? profile.empresaId.trim() : '';
-  if (superAdminClaim) return empresaId ? 'invalid_profile' : 'authenticated';
+  if (superAdminClaim === true) {
+    const rootValido = profile.superAdmin === true && profile.role === 'superadmin' &&
+      profile.tipoIdentidade === 'root' && profile.uid === user.uid &&
+      (profile.empresaId == null || profile.empresaId === '');
+    return rootValido ? 'authenticated' : 'invalid_profile';
+  }
   if (profile.superAdmin === true) return 'invalid_profile';
 
   const role = typeof profile.role === 'string' ? profile.role.trim().toLowerCase() : '';

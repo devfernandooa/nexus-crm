@@ -1,10 +1,12 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { resolverEstadoSessao } from '@/utils/authSession';
 
-const mocks = vi.hoisted(() => ({ auth: vi.fn() }));
+const mocks = vi.hoisted(() => ({ auth: vi.fn(), pathname: '/app' }));
 vi.mock('@/hooks/useAuth', () => ({ useAuth: mocks.auth }));
 vi.mock('react-router-dom', () => ({
+  useLocation: () => ({ pathname: mocks.pathname }),
   Navigate: ({ to }) => React.createElement('div', { 'data-navigation': to }),
 }));
 
@@ -21,6 +23,7 @@ function renderRoute(authState) {
 
 const authorizedState = {
   user: { uid: 'uid-test' },
+  dadosUsuario: { empresaId: 'empresa-a', role: 'admin', ativo: true },
   loading: false,
   authStatus: 'authenticated',
   pendingSignup: false,
@@ -29,7 +32,52 @@ const authorizedState = {
 };
 
 describe('RotaProtegida', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.pathname = '/app';
+  });
+
+  function sessao(profile, superAdminClaim) {
+    const authStatus = resolverEstadoSessao({
+      user: authorizedState.user, profile, profileLoaded: true, superAdminClaim,
+      empresaIdCarregada: 'empresa-a', empresaLoaded: true, empresaExists: true,
+    });
+    return { ...authorizedState, dadosUsuario: profile, authStatus,
+      isSuperAdmin: authStatus === 'authenticated' && superAdminClaim === true };
+  }
+
+  const root = { uid: 'uid-test', role: 'superadmin', tipoIdentidade: 'root', ativo: true, superAdmin: true };
+
+  it.each(['/app', '/app/', '/app/contatos', '/app/equipe', '/app/configuracoes', '/app/auditoria'])(
+    'não monta o layout nem inicia consultas empresariais para ROOT em %s', (path) => {
+      mocks.pathname = path;
+      mocks.auth.mockReturnValue(sessao(root, true));
+      const layout = vi.fn(() => 'Minha Empresa');
+      const html = renderToStaticMarkup(React.createElement(RotaProtegida, null, React.createElement(layout)));
+      expect(layout).not.toHaveBeenCalled();
+      expect(html).not.toMatch(/Minha Empresa|Carregando|animate-pulse/);
+      if (path === '/app' || path === '/app/') {
+        expect(html).toContain('Administração global');
+        expect(html).toContain('Sair');
+      } else expect(html).toContain('data-navigation="/app"');
+    });
+
+  it.each([[root, false], [{ ...root, ativo: false }, true], [{ ...root, role: 'admin' }, true],
+    [{ ativo: true, role: 'vendedor' }, false]])('bloqueia sessão sem acesso válido %j', (profile, claim) => {
+    expect(renderRoute(sessao(profile, claim))).not.toMatch(/Administração global|CONTEUDO_PRIVADO/);
+  });
+
+  it.each(['admin', 'vendedor', 'leitor'])('preserva o painel empresarial para %s', (role) => {
+    expect(renderRoute(sessao({ ...authorizedState.dadosUsuario, role }, false))).toContain('CONTEUDO_PRIVADO');
+  });
+
+  it('remonta a árvore empresarial ao trocar de empresa ou usuário', () => {
+    const key = (uid, empresaId) => {
+      mocks.auth.mockReturnValue({ ...authorizedState, user: { uid }, dadosUsuario: { empresaId } });
+      return RotaProtegida({ children: 'painel' }).key;
+    };
+    expect(new Set([key('a', '1'), key('a', '2'), key('b', '2')]).size).toBe(3);
+  });
 
   it('não renderiza conteúdo protegido enquanto o estado inicial carrega', () => {
     const markup = renderRoute({ ...authorizedState, loading: true, authStatus: 'loading' });

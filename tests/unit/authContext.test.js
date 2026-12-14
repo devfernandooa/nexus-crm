@@ -71,7 +71,12 @@ describe('estado de sessão usado pelo AuthContext', () => {
   });
 
   it('exige claim Root e perfil ativo, sem exigir empresaId para Root', () => {
-    const rootProfile = { ativo: true, superAdmin: true };
+    const rootProfile = { uid: user.uid, ativo: true, superAdmin: true, role: 'superadmin', tipoIdentidade: 'root' };
+    for (const patch of [{ role: 'admin' }, { role: undefined }, { superAdmin: false },
+      { uid: 'outro' }, { tipoIdentidade: 'auth' }, { empresaId: false }]) {
+      expect(resolve({ profile: { ...rootProfile, ...patch }, superAdminClaim: true })).toBe('invalid_profile');
+    }
+    expect(resolve({ profile: rootProfile, superAdminClaim: 'true' })).toBe('invalid_profile');
     expect(resolve({ profile: rootProfile })).toBe('invalid_profile');
     expect(resolve({ profile: rootProfile, superAdminClaim: true })).toBe('authenticated');
     expect(resolve({ profile: { ...rootProfile, ativo: false }, superAdminClaim: true })).toBe('inactive');
