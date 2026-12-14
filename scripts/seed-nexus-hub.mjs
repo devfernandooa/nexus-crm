@@ -1,23 +1,24 @@
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
-import { initializeApp, cert } from 'firebase-admin/app';
+import { randomUUID } from 'node:crypto';
+import { initializeGuardedAdminApp } from './_localEmulatorGuard.mjs';
 import { getAuth } from 'firebase-admin/auth';
 import { initializeFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
+import {
+  acquireIdentityMaintenanceLock,
+  identityCoverageReference,
+  loadIdentityKeyConfig,
+  releaseIdentityMaintenanceLock,
+  reserveIdentityInTransaction,
+} from '../api/_identity.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const keyPath = path.resolve(__dirname, '../serviceAccountKey.json');
-
-const serviceAccount = JSON.parse(fs.readFileSync(keyPath, 'utf8'));
-
-const app = initializeApp({
-  credential: cert(serviceAccount),
-  projectId: serviceAccount.project_id,
+const app = initializeGuardedAdminApp({
+  requireAuth: true,
+  confirmationFlag: '--confirm-emulator-reset',
 });
 
 const auth = getAuth(app);
 const db = initializeFirestore(app, { preferRest: true });
+const identityKeyConfig = loadIdentityKeyConfig(process.env);
+let maintenanceOwner;
 
 const SENHA_PADRAO = 'senha123';
 const EMPRESA_ID = 'agrotec-produtos-servicos-agropecuarios';
@@ -161,6 +162,23 @@ async function limparUsuariosAntigos() {
     }
     nextPageToken = listUsersResult.pageToken;
   } while (nextPageToken);
+
+  const identityKeys = await db.collection('identityEmailKeys').get();
+  for (let i = 0; i < identityKeys.docs.length; i += 400) {
+    const batch = db.batch();
+    identityKeys.docs.slice(i, i + 400).forEach((doc) => batch.delete(doc.ref));
+    await batch.commit();
+  }
+}
+
+async function exigirCoberturaLegadaVazia() {
+  const snap = await identityCoverageReference(db).get();
+  const coverage = snap.data() || {};
+  if (!snap.exists || coverage.schemaVersion !== 1 || coverage.status !== 'complete' ||
+      coverage.hmacKeyVersion !== identityKeyConfig.keyVersion ||
+      coverage.legacyProfileCount !== 0 || coverage.indexedLegacyProfileCount !== 0) {
+    throw new Error('Seed bloqueado: exige marcador de cobertura já completo, versão HMAC correspondente e zero perfis legados.');
+  }
 }
 
 async function criarOuAtualizarUsuarioAuth(membro) {
@@ -171,7 +189,8 @@ async function criarOuAtualizarUsuarioAuth(membro) {
       displayName: membro.nome,
       password: SENHA_PADRAO,
     });
-  } catch {
+  } catch (error) {
+    if (error?.code !== 'auth/user-not-found') throw error;
     userRecord = await auth.createUser({
       email: membro.email,
       password: SENHA_PADRAO,
@@ -179,23 +198,37 @@ async function criarOuAtualizarUsuarioAuth(membro) {
     });
   }
 
-  await db.collection('usuarios').doc(userRecord.uid).set({
+  const profile = {
     uid: userRecord.uid,
     nome: membro.nome,
     email: membro.email,
+    emailNormalizado: membro.email.trim().toLowerCase(),
+    tipoIdentidade: 'auth',
     role: membro.role,
     cargo: membro.cargo,
     telefone: membro.telefone,
     empresaId: EMPRESA_ID,
     nomeEmpresa: DADOS_EMPRESA.nome,
     ativo: true,
+    superAdmin: false,
     dataCriacao: FieldValue.serverTimestamp(),
-  });
+  };
+  await db.runTransaction((tx) => reserveIdentityInTransaction(tx, db, {
+    email: profile.emailNormalizado,
+    keyConfig: identityKeyConfig,
+    candidate: { uid: userRecord.uid, empresaId: EMPRESA_ID, isRoot: false },
+    profile,
+    maintenanceOwner,
+  }).then(() => undefined));
 
   return { ...membro, uid: userRecord.uid };
 }
 
 async function seed() {
+  maintenanceOwner = await acquireIdentityMaintenanceLock(db, identityKeyConfig, {
+    ownerId: 'seed-nexus-hub-mjs', runId: randomUUID(), operation: 'seed',
+  });
+  await exigirCoberturaLegadaVazia();
   console.log('1/5 Limpando dados anteriores...');
   await limparColecao('negocios', false);
   await limparColecao('contatos', false);
@@ -313,6 +346,7 @@ async function seed() {
   console.log('Seed concluído com sucesso!');
   console.log('Admin:', EQUIPE[0].email, '| Senha:', SENHA_PADRAO);
   console.log('Vendedores:', vendedores.map((v) => `${v.nome} (${v.email})`).join(', '));
+  await releaseIdentityMaintenanceLock(db, maintenanceOwner);
 }
 
 seed().catch((err) => {

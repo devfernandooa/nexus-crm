@@ -1,3 +1,4 @@
+import { useListaPorEscopo } from '@/hooks/useListaPorEscopo';
 import { useEffect, useMemo, useState } from 'react';
 import {
     collection,
@@ -61,24 +62,21 @@ function formatarData(valor) {
 
 export default function ControleChamados() {
     const { dadosUsuario } = useAuth();
-    const [chamados, setChamados] = useState([]);
-    const [loading, setLoading] = useState(true);
+    const isAdmin = String(dadosUsuario?.role || '').toLowerCase() === 'admin';
+    const usuarioAtualId = dadosUsuario?.uid || dadosUsuario?.id || '';
+    const [chamados, setChamados, loading] = useListaPorEscopo(
+        dadosUsuario?.empresaId && usuarioAtualId &&
+        JSON.stringify([dadosUsuario.empresaId, usuarioAtualId, isAdmin])
+    );
     const [busca, setBusca] = useState('');
     const [filtroStatus, setFiltroStatus] = useState('todos');
     const [modalAberto, setModalAberto] = useState(false);
     const [respostasRascunho, setRespostasRascunho] = useState({});
     const [atualizandoId, setAtualizandoId] = useState(null);
 
-    const isAdmin = String(dadosUsuario?.role || '').toLowerCase() === 'admin';
-    const usuarioAtualId = dadosUsuario?.uid || dadosUsuario?.id || '';
-
     useEffect(() => {
-        if (!dadosUsuario?.empresaId || !usuarioAtualId) {
-            setLoading(false);
-            return;
-        }
+        if (!dadosUsuario?.empresaId || !usuarioAtualId) return;
 
-        setLoading(true);
         const qChamados = isAdmin
             ? query(
                 collection(db, 'chamados'),
@@ -100,17 +98,16 @@ export default function ControleChamados() {
                     return msB - msA;
                 });
                 setChamados(lista);
-                setLoading(false);
             },
             (err) => {
                 console.error('Erro ao escutar chamados:', err);
                 toast.error('Não foi possível carregar os chamados.');
-                setLoading(false);
+                setChamados([]);
             }
         );
 
         return () => unsub();
-    }, [dadosUsuario?.empresaId, usuarioAtualId, isAdmin]);
+    }, [dadosUsuario?.empresaId, usuarioAtualId, isAdmin, setChamados]);
 
     const chamadosFiltrados = useMemo(() => {
         const termo = busca.trim().toLowerCase();

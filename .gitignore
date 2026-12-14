@@ -31,3 +31,4 @@ firebase.json
 .env.emulator
 .firestore_backup_versao_anterior.rules
 .QWEN.md
+.env*

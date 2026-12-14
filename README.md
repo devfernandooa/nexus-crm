@@ -80,38 +80,23 @@ nexus-crm/
    npm install
    ```
 
-2. **Configure as variáveis de ambiente (`.env` na raiz):**
+2. **Configure o cliente local (`.env.local` na raiz) para usar apenas os Emulators:**
    ```env
-   # Firebase Client (Vite)
-   VITE_FIREBASE_API_KEY="sua-chave"
-   VITE_FIREBASE_AUTH_DOMAIN="seu-projeto.firebaseapp.com"
-   VITE_FIREBASE_PROJECT_ID="seu-projeto"
-   VITE_FIREBASE_STORAGE_BUCKET="seu-projeto.appspot.com"
-   VITE_FIREBASE_MESSAGING_SENDER_ID="seu-id"
-   VITE_FIREBASE_APP_ID="seu-app-id"
-
-   # Firebase Admin SDK (Vercel Serverless Functions em /api)
-   FIREBASE_PROJECT_ID="seu-projeto"
-   FIREBASE_CLIENT_EMAIL="firebase-adminsdk-xxx@seu-projeto.iam.gserviceaccount.com"
-   FIREBASE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
-
-   # WhatsApp Cloud API
-   WHATSAPP_VERIFY_TOKEN="seu-token-verificacao"
-   WHATSAPP_APP_SECRET="app-secret-da-meta"
-   WHATSAPP_EMPRESA_ID="id-empresa-do-webhook"
-   WHATSAPP_TOKEN="seu-token-meta-graph"
-   PHONE_NUMBER_ID="seu-phone-number-id"
-
-   # Fallback de tenant usado apenas fora de produção
-   DEFAULT_EMPRESA_ID="id-empresa-padrao"
-
-   # Provedores de IA (opcionais; sem chave, o webhook usa fallback local)
-   GROQ_API_KEY="sua-chave-groq"
-   GEMINI_API_KEY="sua-chave-gemini"
+   VITE_FIREBASE_API_KEY="demo-nexus-e2e-public-key"
+   VITE_FIREBASE_AUTH_DOMAIN="127.0.0.1"
+   VITE_FIREBASE_PROJECT_ID="demo-nexus-e2e"
+   VITE_FIREBASE_STORAGE_BUCKET="demo-nexus-e2e.appspot.com"
+   VITE_FIREBASE_MESSAGING_SENDER_ID="0"
+   VITE_FIREBASE_APP_ID="1:0:web:e2e-local-only"
+   VITE_USE_FIREBASE_EMULATOR="true"
+   VITE_AUTH_EMULATOR_URL="http://127.0.0.1:9099"
+   VITE_FIRESTORE_EMULATOR_HOST="127.0.0.1"
+   VITE_FIRESTORE_EMULATOR_PORT="8080"
    ```
 
-   `WHATSAPP_APP_SECRET` é necessário para validar o HMAC das requisições POST. Em produção, configure `WHATSAPP_EMPRESA_ID`; o webhook não resolve tenant por número de telefone. `WHATSAPP_TOKEN` e `PHONE_NUMBER_ID` habilitam o envio das respostas pela Graph API. Sem essas credenciais, o CRM ainda pode concluir os efeitos, mas a entrega fica registrada como falha e pode ser tentada novamente.
+   Inicie Auth e Firestore Emulator em loopback antes de `npm run dev` (projeto `demo-nexus-e2e`). O cliente aborta antes de inicializar Firebase se projeto, flag ou endpoints divergirem. Nunca coloque credenciais Admin, tokens, chaves privadas ou outros segredos em variáveis `VITE_*`: esse prefixo integra valores ao bundle público. Exercite APIs locais pela harness `npm run test:e2e`, que prepara credenciais sintéticas e ambiente isolado.
 
+   Homologação e produção exigem variáveis configuradas separadamente no escopo correspondente do Vercel. Configure `VITE_FIREBASE_*` para o app Firebase do ambiente e as variáveis server-side `FIREBASE_PROJECT_ID`, `FIREBASE_SERVICE_ACCOUNT_JSON` (ou `FIREBASE_CLIENT_EMAIL` + `FIREBASE_PRIVATE_KEY`), `NEXUS_IDENTITY_HMAC_SECRET`, `NEXUS_IDENTITY_HMAC_KEY_VERSION` e os segredos/IDs de integração necessários (`TELEGRAM_*`, `WHATSAPP_*` e provedores de IA). O backend exige correspondência entre projeto e credencial; Preview deve apontar somente para homologação e Production somente para produção. Essa configuração remota ainda precisa ser verificada no painel Vercel antes de disponibilizar uma versão.
 3. **Execute em modo de desenvolvimento:**
    ```bash
    npm run dev

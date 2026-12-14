@@ -11,6 +11,7 @@
  * @module pages/Contatos
  */
 
+import { useListaPorEscopo } from '@/hooks/useListaPorEscopo';
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useSearchParams, useLocation } from 'react-router-dom';
 import {
@@ -539,8 +540,7 @@ export default function Contatos() {
       .toLowerCase()
   );
 
-  const [contatos, setContatos] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [contatos, setContatos, loading] = useListaPorEscopo(empresaId);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isImportCsvOpen, setIsImportCsvOpen] = useState(false);
   const [isImportPdfOpen, setIsImportPdfOpen] = useState(false);
@@ -676,37 +676,22 @@ export default function Contatos() {
     }
   }
 
-  useEffect(() => {
-    const tipo = searchParams.get('tipo') || 'todos';
-    setFiltro(tipo);
+  const [rotaAnterior, setRotaAnterior] = useState(null);
+  if (rotaAnterior?.params !== searchParams || rotaAnterior?.lead !== leadAlvoId) {
+    setRotaAnterior({ params: searchParams, lead: leadAlvoId });
+    setFiltro(leadAlvoId ? 'leads' : searchParams.get('tipo') || 'todos');
+    if (leadAlvoId) setBusca('');
     setPaginaAtual(1);
-  }, [searchParams]);
+  }
 
   useEffect(() => {
-    if (!leadAlvoId) return;
-    setFiltro('leads');
-    setBusca('');
-    setPaginaAtual(1);
-  }, [leadAlvoId]);
+    if (!empresaId) return;
 
-  useEffect(() => {
-    setPaginaAtual(1);
-  }, [itensPorPagina, filtro, busca]);
-
-  useEffect(() => {
-    if (!empresaId) {
-      setContatos([]);
-      setLoading(false);
-      return;
-    }
-
-    setLoading(true);
     const unsubscribe = escutarContatos(empresaId, (lista) => {
       setContatos(lista);
-      setLoading(false);
     });
     return () => unsubscribe();
-  }, [empresaId]);
+  }, [empresaId, setContatos]);
 
   // Monitora novos pedidos de clientes em tempo real e dispara alerta sonoro/visual
   useEffect(() => {
@@ -805,20 +790,14 @@ export default function Contatos() {
   }, [contatos, filtro, busca]);
 
   const totalPaginas = Math.max(1, Math.ceil(contatosFiltrados.length / itensPorPagina));
-  const paginaSegura = Math.min(paginaAtual, totalPaginas);
+  const indiceAlvo = leadAlvoId ? contatosFiltrados.findIndex((c) => c.id === leadAlvoId) : -1;
+  const paginaSegura = indiceAlvo < 0
+    ? Math.min(paginaAtual, totalPaginas)
+    : Math.floor(indiceAlvo / itensPorPagina) + 1;
 
   // Navega automaticamente até a página e linha do lead quando aberto via notificação/rota
   useEffect(() => {
-    if (!leadAlvoId || loading) return;
-
-    const indiceNoFiltrado = contatosFiltrados.findIndex((c) => c.id === leadAlvoId);
-    if (indiceNoFiltrado === -1) return;
-
-    const paginaDoLead = Math.floor(indiceNoFiltrado / itensPorPagina) + 1;
-    if (paginaDoLead !== paginaSegura) {
-      setPaginaAtual(paginaDoLead);
-      return;
-    }
+    if (indiceAlvo < 0 || loading) return;
 
     const timer = setTimeout(() => {
       const elemento = rowRefs.current.get(leadAlvoId);
@@ -837,6 +816,7 @@ export default function Contatos() {
     return () => clearTimeout(timer);
   }, [
     leadAlvoId,
+    indiceAlvo,
     loading,
     contatosFiltrados,
     itensPorPagina,
@@ -953,7 +933,7 @@ export default function Contatos() {
             <button
               key={aba.id}
               type="button"
-              onClick={() => setFiltro(aba.id)}
+              onClick={() => { setFiltro(aba.id); setPaginaAtual(1); }}
               className={`flex-1 md:flex-none px-3.5 py-1.5 rounded-md text-xs sm:text-sm font-semibold transition-all inline-flex items-center justify-center gap-1.5 cursor-pointer ${
                 filtro === aba.id
                   ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-2xs'
@@ -975,13 +955,13 @@ export default function Contatos() {
             type="text"
             placeholder="Buscar por nome, CPF/CNPJ, canal, vendedor..."
             value={busca}
-            onChange={(e) => setBusca(e.target.value)}
+            onChange={(e) => { setBusca(e.target.value); setPaginaAtual(1); }}
             className="w-full h-9 pl-8 pr-7 text-xs sm:text-sm rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-500 transition-all"
           />
           {busca && (
             <button
               type="button"
-              onClick={() => setBusca('')}
+              onClick={() => { setBusca(''); setPaginaAtual(1); }}
               aria-label="Limpar busca"
               className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded transition-colors cursor-pointer"
             >
@@ -1410,7 +1390,7 @@ export default function Contatos() {
                   <select
                     id="select-itens-pagina"
                     value={itensPorPagina}
-                    onChange={(e) => setItensPorPagina(Number(e.target.value))}
+                    onChange={(e) => { setItensPorPagina(Number(e.target.value)); setPaginaAtual(1); }}
                     className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 font-semibold text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-500 cursor-pointer transition-all"
                   >
                     {OPCOES_ITENS_POR_PAGINA.map((qtd) => (

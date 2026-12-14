@@ -70,7 +70,7 @@ Garantir isolamento estrito entre empresas (`empresaId`) tanto nas regras do Fir
 
 **Prioridade:** P0
 **Fase:** Fase 1 — Segurança e fundação multi-tenant
-**Status:** Em andamento — auditoria WhatsApp implementada e coberta por testes unitários locais; permanecem pendências do Telegram, roteamento multi-tenant e validação em serviços reais.
+**Status:** Em andamento — endpoint de sessões ociosas do Telegram protegido e validado localmente; permanecem pendências de roteamento multi-tenant Telegram, recuperação completa do webhook, WhatsApp e validação externa.
 
 ### Problema
 
@@ -88,15 +88,18 @@ Impedir webhooks forjados, duplicação por *retry*, resolução ambígua de ten
 - [ ] Reconciliar entregas WhatsApp que permaneçam em `enviando` ou `indeterminada` sem reenviar automaticamente.
 - [x] Identificar execução de processamento de sessões ociosas no webhook Telegram antes da validação do segredo.
 - [ ] Corrigir a ordem de validação de método HTTP e autenticação no webhook Telegram.
-- [ ] Separar processamento agendado de sessões do endpoint público de webhook.
-- [ ] Implementar autenticação específica para o processamento agendado.
+- [x] Separar processamento agendado de sessões do endpoint público de webhook (`api/telegram-idle.js`).
+- [x] Exigir `POST` e `TELEGRAM_IDLE_SECRET` antes de qualquer operação Admin/Firestore no processamento agendado.
+- [x] Exigir `TELEGRAM_EMPRESA_ID` como configuração server-side; não usar `DEFAULT_EMPRESA_ID` nem aceitar tenant do request.
+- [x] Validar isolamento por tenant, locks, concorrência e repetição com testes unitários e Firestore Emulator.
+- [ ] Implementar registro e roteamento de múltiplas integrações/bots Telegram por tenant (evolução futura; não suportado atualmente).
 - [ ] Concluir a auditoria de idempotência e recuperação do webhook Telegram.
 - [ ] Confirmar ausência de segredos privados em variáveis `VITE_*` no build/bundle.
 - [ ] Completar testes de segurança e reprocessamento do webhook Telegram.
 
 ### Critérios de aceite
 
-- [~] Requisições sem assinatura válida ou com segredo incorreto são rejeitadas nos caminhos revisados. O caminho alternativo do Telegram ainda precisa ser corrigido.
+- [~] Requisições sem assinatura válida ou com segredo incorreto são rejeitadas nos caminhos revisados; o endpoint idle foi validado localmente, enquanto a revisão completa do webhook Telegram permanece aberta.
 - [~] WhatsApp: eventos duplicados não repetem efeitos CRM; falhas HTTP da Graph API podem retomar apenas a resposta. Estados incertos exigem reconciliação.
 - [ ] Telegram: eventos com falha podem ser recuperados sem perda ou duplicação indevida.
 - [ ] Nenhuma operação administrativa pode ser disparada por requisição pública sem autenticação apropriada.
@@ -284,7 +287,7 @@ Manter clareza técnica para evolução contínua e onboarding.
 
 ### Próxima ação
 
-- Corrigir primeiro os riscos P0 do webhook Telegram e das rotas protegidas.
+- Concluir a auditoria de recuperação/idempotência do webhook público Telegram e os riscos P0 remanescentes das rotas protegidas.
 - Revisar o isolamento multi-tenant em todas as coleções e operações críticas.
 - Corrigir as permissões excessivas identificadas nas Firestore Security Rules.
 - Definir e implementar política segura de aceite de convites.
@@ -292,6 +295,25 @@ Manter clareza técnica para evolução contínua e onboarding.
 - Reproduzir a execução dos testes de regras no ambiente atual.
 - Revisar os 17 erros de lint individualmente.
 - Auditar variáveis `VITE_*` e o bundle de produção.
+
+### Pendências preservadas de ciclos anteriores
+
+- [ ] Definir normalização e tratamento de colisões para e-mails de perfis legados; não consultar nem migrar dados reais sem plano e autorização específicos.
+- [~] Modelo técnico implementado localmente via `api/equipe-membros.js`/`api/_identity.js`: papel e tenant determinados no servidor, estado de placeholder separado da conta Auth e sem associação automática; coberto por testes no Emulator. A definição de produto/limites de acesso e validação operacional ainda requerem ratificação; manter a pendência aberta até então.
+- [ ] Definir controles proporcionais contra abuso do provisionamento público antes de ampliar o onboarding.
+- [ ] Revalidar e resolver os problemas preexistentes do ESLint completo; o lint focado da Etapa D não conclui essa tarefa.
+
+> **Prontidão para homologação:** o registro operacional E.2.2.6 e a sequência única de gates estão em `ROADMAP_EXECUCAO_SAAS.md`. Use essa lista como fonte dos bloqueadores de homologação; as pendências acima permanecem backlog de segurança/produto, sem duplicar os gates aqui.
+
+> **Atualização de estado — Ciclo 6 / Etapa 5:** a pendência de definir a política de token e implementar o índice de unicidade de convites foi atendida nos testes locais e no Firestore Emulator. O texto de SEC-001 acima que dizia faltar definir a política é histórico e está superado: atualmente todo aceite exige token não vazio, localizado por SHA-256 em `tokenHash`; as Rules bloqueiam leitura e escrita direta do cliente em `convites`. Isso não conclui SEC-001/SEC-002 integralmente: permanecem pendências de autorização, isolamento das demais coleções, auditoria ampla das Rules e validação no Firebase real.
+
+### Registro de validação — Ciclo 6 / Etapa 5
+
+- **Status:** validada em testes unitários e nos cenários exercitados no Firestore Emulator; backfill em Firebase real não executado.
+- **Resultados:** 50 testes unitários de `api/convites.js`, 31 de `api/aceitar-convite.js`, 9 testes de Rules e 9 testes de integração aprovados; `npm run test:all`: 169 aprovados, 0 falhos e 0 ignorados.
+- **Índice:** 205 convites processados em três lotes no Emulator; retomada por cursor, criações concorrentes e migrações simultâneas exercitadas.
+- **Execução:** scripts distintos para testes unitários, Rules, integração e execução completa.
+- **Limitação:** o retry interno automático do SDK não foi comprovado deterministicamente. CI, lint, auditoria geral das Firestore Rules e demais atividades não abrangidas permanecem abertas.
 
 ---
 

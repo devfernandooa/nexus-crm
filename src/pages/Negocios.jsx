@@ -17,6 +17,7 @@
  * @module pages/Negocios
  */
 
+import { useListaPorEscopo } from '@/hooks/useListaPorEscopo';
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
@@ -265,7 +266,7 @@ export default function Negocios() {
   const isAdmin = roleAtual === 'admin' || roleAtual === 'administrador';
   const isLeitor = roleAtual === 'leitor';
 
-  const [vendedores, setVendedores] = useState([]);
+  const [vendedores, setVendedores] = useListaPorEscopo(isAdmin && empresaId);
 
   const {
     negocios,
@@ -365,8 +366,8 @@ export default function Negocios() {
     }));
   }, [colunas, negociosFiltrados, temFiltroAtivo]);
 
-  const [produtosDisponiveis, setProdutosDisponiveis] = useState([]);
-  const [contatosCadastrados, setContatosCadastrados] = useState([]);
+  const [produtosDisponiveis, setProdutosDisponiveis] = useListaPorEscopo(empresaId);
+  const [contatosCadastrados, setContatosCadastrados] = useListaPorEscopo(empresaId);
 
   // Estados do Modal de Criação / Edição
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
@@ -436,19 +437,13 @@ export default function Negocios() {
   }, [viewMode]);
 
   useEffect(() => {
-    if (!empresaId) {
-      setProdutosDisponiveis([]);
-      return;
-    }
+    if (!empresaId) return;
     const unsub = escutarProdutos(empresaId, setProdutosDisponiveis);
     return () => unsub();
-  }, [empresaId]);
+  }, [empresaId, setProdutosDisponiveis]);
 
   useEffect(() => {
-    if (!empresaId || !isAdmin) {
-      setVendedores([]);
-      return;
-    }
+    if (!empresaId || !isAdmin) return;
 
     const q = query(collection(db, 'usuarios'), where('empresaId', '==', empresaId));
     const unsub = onSnapshot(
@@ -469,13 +464,10 @@ export default function Negocios() {
     );
 
     return () => unsub();
-  }, [empresaId, isAdmin]);
+  }, [empresaId, isAdmin, setVendedores]);
 
   useEffect(() => {
-    if (!empresaId) {
-      setContatosCadastrados([]);
-      return;
-    }
+    if (!empresaId) return;
 
     const q = query(collection(db, 'contatos'), where('empresaId', '==', empresaId));
     const unsub = onSnapshot(
@@ -492,7 +484,7 @@ export default function Negocios() {
     );
 
     return () => unsub();
-  }, [empresaId]);
+  }, [empresaId, setContatosCadastrados]);
 
   const contatoCorrespondente = useMemo(
     () =>

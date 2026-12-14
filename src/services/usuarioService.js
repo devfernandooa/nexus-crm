@@ -6,12 +6,15 @@
  */
 
 import { db } from '../firebase-config';
-import { doc, getDoc, updateDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 
 const COLECAO_USUARIOS = 'usuarios';
 const CAMPOS_SENSIVEIS_BLOQUEADOS = new Set([
   'id',
   'uid',
+  'email',
+  'emailNormalizado',
+  'tipoIdentidade',
   'empresaId',
   'role',
   'superAdmin',
@@ -91,16 +94,9 @@ export async function atualizarPerfilUsuario(uid, dados) {
  * @returns {Promise<{sucesso: boolean, erro?: string}>}
  */
 export async function deletarPerfilUsuario(uid) {
-  try {
-    if (!uid) {
-      return { sucesso: false, erro: 'Usuário não identificado.' };
-    }
-
-    const userRef = doc(db, COLECAO_USUARIOS, uid);
-    await deleteDoc(userRef);
-    return { sucesso: true };
-  } catch (error) {
-    console.error('Erro ao deletar perfil no Firestore:', error);
-    return { sucesso: false, erro: error.message };
-  }
+  if (!uid) return { sucesso: false, erro: 'Usuário não identificado.' };
+  return {
+    sucesso: false,
+    erro: 'A exclusão direta de perfis foi bloqueada para preservar a reserva global de identidade.',
+  };
 }

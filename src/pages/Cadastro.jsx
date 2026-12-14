@@ -1,13 +1,22 @@
 /**
- * @fileoverview Página de cadastro de nova conta e empresa (ou vinculação via convite)
- * no Nexus Hub.
+ * @fileoverview Cadastro público com verificação de e-mail, provisionamento backend
+ * e vinculação por convite.
  *
  * @module pages/Cadastro
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { criarContaComEmpresa } from '../services/authService';
+import {
+    criarContaComEmpresa,
+    concluirProvisionamentoPublico,
+    obterCadastroPendente,
+    obterEsperaReenvioVerificacao,
+    reenviarEmailVerificacao,
+    retomarAceiteConvite,
+} from '../services/authService';
+import { useAuth } from '@/hooks/useAuth';
+import { auth } from '../firebase-config';
 import AuthLayout from '../components/layouts/AuthLayout';
 import {
     Mail,
@@ -28,6 +37,7 @@ import {
  * @returns {JSX.Element}
  */
 export default function Cadastro() {
+    const { user: usuarioSessao } = useAuth();
     const [searchParams] = useSearchParams();
     const tokenConviteUrl = (
         searchParams.get('token') ||
@@ -43,13 +53,34 @@ export default function Cadastro() {
     const [showPassword, setShowPassword] = useState(false);
     const [erro, setErro] = useState('');
     const [loading, setLoading] = useState(false);
+    const [etapaVerificacaoAtiva, setEtapaVerificacaoAtiva] = useState(false);
+    const [etapaConviteAtiva, setEtapaConviteAtiva] = useState(false);
+    const [mensagemVerificacao, setMensagemVerificacao] = useState('');
+    const [usuarioPendente, setUsuarioPendente] = useState(null);
+    const [esperaReenvioMs, setEsperaReenvioMs] = useState(
+        () => auth.currentUser?.uid ? obterEsperaReenvioVerificacao(auth.currentUser.uid) : 0
+    );
     const navigate = useNavigate();
+    const cadastroPendenteSalvo = !tokenConviteUrl && usuarioSessao?.uid
+        ? obterCadastroPendente(usuarioSessao.uid)
+        : null;
+    const etapaVerificacao = etapaVerificacaoAtiva || Boolean(cadastroPendenteSalvo) ||
+        (Boolean(tokenConviteUrl) && Boolean(usuarioSessao?.uid)) || etapaConviteAtiva;
+    const usuarioVerificacao = usuarioPendente || usuarioSessao || auth.currentUser;
+
+    useEffect(() => {
+        if (!etapaVerificacao) return undefined;
+        const timer = window.setInterval(() => {
+            setEsperaReenvioMs(usuarioVerificacao?.uid ? obterEsperaReenvioVerificacao(usuarioVerificacao.uid) : 0);
+        }, 1000);
+        return () => window.clearInterval(timer);
+    }, [etapaVerificacao, usuarioVerificacao?.uid]);
 
     const senhasDiferentes = confirmarSenha.length > 0 && senha !== confirmarSenha;
     const senhasIguais = confirmarSenha.length > 0 && senha === confirmarSenha;
 
     /**
-     * Valida os campos do formulário e aciona o provisionamento da conta.
+     * Valida os campos e inicia o cadastro ou o fluxo independente de convite.
      *
      * @async
      * @param {import('react').FormEvent} e - Evento de submissão do formulário.
@@ -76,6 +107,24 @@ export default function Cadastro() {
                 senha,
                 tokenConviteUrl
             );
+            if (resultado?.etapa === 'verificacao') {
+                setUsuarioPendente(usuarioSessao || auth.currentUser);
+                setEtapaVerificacaoAtiva(true);
+                setEsperaReenvioMs(obterEsperaReenvioVerificacao((usuarioSessao || auth.currentUser)?.uid));
+                setMensagemVerificacao(resultado.mensagem || (resultado.emailVerificado
+                    ? 'Seu e-mail já está confirmado. Continue para concluir o cadastro.'
+                    : 'Enviamos um link de confirmação para o seu e-mail.'));
+                return;
+            }
+            if (resultado?.etapa === 'verificacao_convite') {
+                setUsuarioPendente(auth.currentUser);
+                setEtapaConviteAtiva(true);
+                setEtapaVerificacaoAtiva(true);
+                setMensagemVerificacao(resultado.emailVerificado
+                    ? 'Seu e-mail está confirmado. Continue para concluir o aceite do convite.'
+                    : 'Enviamos um link de verificação. Depois de confirmar, volte a este link para concluir o aceite.');
+                return;
+            }
             if (resultado?.sucesso) {
                 navigate('/app');
             } else {
@@ -87,6 +136,88 @@ export default function Cadastro() {
             }
         } catch {
             setErro('Erro ao criar conta. Verifique os dados e tente novamente.');
+        } finally {
+            setLoading(false);
+        }
+    }
+
+    async function handleContinuarAposVerificacao() {
+        const usuario = usuarioVerificacao;
+        if (!usuario) {
+            setMensagemVerificacao('Sua sessão expirou. Entre com a conta criada para retomar o cadastro.');
+            return;
+        }
+
+        setLoading(true);
+        setMensagemVerificacao(tokenConviteUrl ? 'Verificando a sessão e concluindo o aceite...' : 'Verificando o e-mail e concluindo o cadastro...');
+        try {
+            if (tokenConviteUrl) {
+                const resultadoConvite = await retomarAceiteConvite(usuario, nome || usuario.displayName || '', tokenConviteUrl);
+                if (resultadoConvite.sucesso && resultadoConvite.convite) {
+                    navigate('/app');
+                    return;
+                }
+                setMensagemVerificacao(resultadoConvite.etapa === 'verificacao'
+                    ? 'O e-mail ainda não aparece como confirmado. Abra o link recebido e tente novamente.'
+                    : resultadoConvite.mensagem || 'Não foi possível concluir o aceite. O convite e a conta foram preservados para nova tentativa.');
+                return;
+            }
+            const resultado = await concluirProvisionamentoPublico(usuario);
+            if (resultado.sucesso) {
+                navigate('/app');
+                return;
+            }
+            if (resultado.status === 401) {
+                setMensagemVerificacao('Sua sessão expirou ou não é válida. Entre pelo login para retomar; seus dados pendentes foram preservados.');
+            } else if (resultado.status === 403 && resultado.erro === 'email_nao_verificado') {
+                setMensagemVerificacao('O e-mail ainda não aparece como confirmado. Abra o link recebido e tente novamente.');
+            } else if (resultado.status === 403) {
+                setMensagemVerificacao(resultado.mensagem || 'Esta conta não pode iniciar um cadastro público.');
+            } else if (resultado.status === 409) {
+                setMensagemVerificacao('O servidor encontrou um cadastro ou provisionamento existente. Nenhuma nova empresa foi criada; entre novamente ou procure suporte para verificar o estado.');
+            } else if (resultado.status === 503) {
+                setMensagemVerificacao('O serviço está temporariamente indisponível. Seus dados foram preservados; tente novamente em instantes.');
+            } else if (resultado.status === 500) {
+                setMensagemVerificacao('O servidor não confirmou o provisionamento. Seus dados foram preservados para nova tentativa.');
+            } else {
+                setMensagemVerificacao(resultado.mensagem || 'Não foi possível confirmar o provisionamento. Tente novamente.');
+            }
+        } catch {
+            setMensagemVerificacao('Não foi possível confirmar o provisionamento. Seus dados foram preservados para nova tentativa.');
+        } finally {
+            setLoading(false);
+        }
+    }
+
+    async function handleReenviarVerificacao() {
+        const usuario = usuarioVerificacao;
+        if (!usuario) {
+            setMensagemVerificacao('Entre com a conta criada para reenviar a verificação.');
+            return;
+        }
+
+        setLoading(true);
+        try {
+            if (tokenConviteUrl) {
+                const resultadoConvite = await retomarAceiteConvite(usuario, nome || usuario.displayName || '', tokenConviteUrl);
+                if (resultadoConvite.sucesso && resultadoConvite.convite) {
+                    navigate('/app');
+                    return;
+                }
+                setMensagemVerificacao(resultadoConvite.etapa === 'verificacao'
+                    ? 'Solicitação de verificação enviada. Confira sua caixa de entrada.'
+                    : resultadoConvite.mensagem || 'Não foi possível reenviar a verificação agora.');
+                return;
+            }
+            const resultado = await reenviarEmailVerificacao(usuario);
+            setMensagemVerificacao(resultado.jaVerificado
+                ? 'A confirmação foi detectada. Selecione “Já confirmei o e-mail” para continuar.'
+                : resultado.sucesso
+                    ? 'Enviamos outro link de confirmação. Confira sua caixa de entrada.'
+                    : resultado.esperaMs
+                        ? 'Aguarde antes de solicitar outro e-mail.'
+                        : resultado.mensagem || 'Não foi possível reenviar o e-mail agora.');
+            setEsperaReenvioMs(obterEsperaReenvioVerificacao(usuario.uid));
         } finally {
             setLoading(false);
         }
@@ -111,8 +242,69 @@ export default function Cadastro() {
             leftTitle="Crie sua Conta"
             leftDescription="Já tem uma conta? Faça login para acessar todos os seus recursos e continuar de onde parou."
             linkText="Fazer Login"
-            linkTo="/login"
+            linkTo={tokenConviteUrl ? `/login?token=${encodeURIComponent(tokenConviteUrl)}` : '/login'}
         >
+            {etapaVerificacao ? (
+                <div className="space-y-4 text-left">
+                    <div>
+                        <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mb-1">
+                            Confirme seu e-mail
+                        </h3>
+                        <p className="text-slate-600 dark:text-slate-300 text-sm">
+                            Enviamos um link para <strong>{usuarioPendente?.email || usuarioSessao?.email || email}</strong>. Abra o link e volte aqui para concluir {tokenConviteUrl ? 'o aceite do convite' : 'o cadastro'}.
+                        </p>
+                    </div>
+                    {tokenConviteUrl && !usuarioVerificacao?.displayName && (
+                        <div>
+                            <label className={labelClass}>Nome para o perfil</label>
+                            <div className="relative">
+                                <User className={iconClass} size={16} />
+                                <input
+                                    type="text"
+                                    autoComplete="name"
+                                    value={nome}
+                                    onChange={(event) => setNome(event.target.value)}
+                                    maxLength={160}
+                                    className={inputNormal}
+                                    placeholder="Seu nome completo"
+                                    required
+                                />
+                            </div>
+                        </div>
+                    )}
+                    {mensagemVerificacao && (
+                        <p role="status" className="text-slate-600 dark:text-slate-300 text-xs break-words">
+                            {mensagemVerificacao}
+                        </p>
+                    )}
+                    <button
+                        type="button"
+                        onClick={handleContinuarAposVerificacao}
+                        disabled={loading}
+                        className="min-h-[44px] w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-60"
+                    >
+                        {loading ? 'Verificando...' : tokenConviteUrl ? 'CONTINUAR COM O CONVITE' : 'JÁ CONFIRMEI O E-MAIL'}
+                    </button>
+                    <button
+                        type="button"
+                        onClick={handleReenviarVerificacao}
+                        disabled={loading || esperaReenvioMs > 0}
+                        className="min-h-[44px] w-full rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 disabled:opacity-60 dark:border-slate-700 dark:text-slate-200"
+                    >
+                        {esperaReenvioMs > 0
+                            ? `Reenviar em ${Math.ceil(esperaReenvioMs / 1000)} s`
+                            : 'REENVIAR E-MAIL DE VERIFICAÇÃO'}
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => navigate(tokenConviteUrl ? `/login?token=${encodeURIComponent(tokenConviteUrl)}` : '/login')}
+                        className="w-full py-2 text-xs font-medium text-emerald-700 hover:text-emerald-600 dark:text-emerald-400"
+                    >
+                        Continuar depois pelo login
+                    </button>
+                </div>
+            ) : (
+                <>
             <div className="mb-4 sm:mb-5 text-left min-w-0">
                 <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mb-1">
                     Preencha os dados abaixo
@@ -260,6 +452,8 @@ export default function Cadastro() {
                     {loading ? 'Criando conta...' : 'CRIAR CONTA'}
                 </button>
             </form>
+                </>
+            )}
         </AuthLayout>
     );
 }

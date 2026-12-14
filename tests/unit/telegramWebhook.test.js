@@ -1,3 +1,4 @@
+import process from 'node:process';
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -103,7 +104,7 @@ beforeEach(() => {
   mocks.getAdminDb.mockReturnValue(mockDb);
 
   // CORREÇÃO: Mock do fetch para simular envio de mensagem bem-sucedido
-  global.fetch = vi.fn().mockResolvedValue({
+  globalThis.fetch = vi.fn().mockResolvedValue({
     ok: true,
     json: vi.fn().mockResolvedValue({}),
     text: vi.fn().mockResolvedValue(""),

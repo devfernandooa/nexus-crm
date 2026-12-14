@@ -176,7 +176,7 @@ export default function Layout() {
 
         {/* Rodapé Mobile-First */}
         <footer className="py-2 shrink-0 text-center text-[11px] text-slate-400 dark:text-slate-600 border-t border-slate-200 dark:border-slate-800 md:hidden bg-white dark:bg-[#0b192c]">
-          Nexus Hub v1.0 • Pro
+          Nexus Hub • Pro
         </footer>
       </div>
 

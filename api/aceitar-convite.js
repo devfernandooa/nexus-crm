@@ -5,11 +5,61 @@
  * @module api/aceitar-convite
  */
 
-import { initializeApp, getApps, cert } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
+import { createHash } from 'node:crypto';
+import { ensureAdminApp } from './_auth.js';
+import {
+    IdentityError,
+    IdentityReservationError,
+    loadIdentityKeyConfig,
+    normalizeIdentityEmail,
+    reserveIdentityInTransaction,
+} from './_identity.js';
 
+function hashToken(token) {
+    return createHash('sha256').update(token, 'utf8').digest('hex');
+}
+
+// Keep this allowlist aligned with api/convites.js; invite acceptance cannot grant admin.
 const ROLES_CONVITE_PERMITIDOS = new Set(['vendedor', 'leitor']);
+
+function criarErroConvite(codigo) {
+    const erro = new Error(codigo);
+    erro.codigoConvite = codigo;
+    return erro;
+}
+
+function respostaErroFirestore(error) {
+    const codigo = String(error?.code || '').toLowerCase();
+    const indisponivel = ['unavailable', 'deadline-exceeded', 'resource-exhausted', 'internal']
+        .some((parte) => codigo.includes(parte));
+    return indisponivel
+        ? { status: 503, erro: 'servico_indisponivel', mensagem: 'Serviço temporariamente indisponível.' }
+        : { status: 500, erro: 'erro_interno', mensagem: 'Não foi possível concluir o aceite do convite.' };
+}
+
+function classificarErroAuth(error) {
+    const codigo = String(error?.code || '').toLowerCase();
+    if (new Set([
+        'auth/argument-error',
+        'auth/id-token-expired',
+        'auth/id-token-revoked',
+        'auth/invalid-id-token',
+    ]).has(codigo)) return { status: 401, erro: 'invalid_token', mensagem: 'Sessão inválida, expirada ou revogada.' };
+    if (new Set(['auth/user-disabled', 'auth/user-not-found']).has(codigo)) {
+        return { status: 403, erro: 'identidade_inelegivel', mensagem: 'Esta conta não pode aceitar convites.' };
+    }
+    if (new Set([
+        'auth/internal-error',
+        'auth/network-request-failed',
+        'auth/quota-exceeded',
+        'auth/too-many-requests',
+    ]).has(codigo)) {
+        return { status: 503, erro: 'servico_indisponivel', mensagem: 'Não foi possível validar a conta agora.' };
+    }
+    return { status: 500, erro: 'erro_interno', mensagem: 'Não foi possível validar a conta agora.' };
+}
 
 /**
  * Inicializa e retorna a instância do Firebase Admin SDK.
@@ -17,25 +67,7 @@ const ROLES_CONVITE_PERMITIDOS = new Set(['vendedor', 'leitor']);
  * @returns {import('firebase-admin/app').App}
  */
 function obterAdminApp() {
-    if (getApps().length > 0) {
-        return getApps()[0];
-    }
-
-    const projectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID;
-    const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
-    const privateKeyRaw = process.env.FIREBASE_PRIVATE_KEY;
-
-    if (clientEmail && privateKeyRaw) {
-        return initializeApp({
-            credential: cert({
-                projectId,
-                clientEmail,
-                privateKey: privateKeyRaw.replace(/\\n/g, '\n'),
-            }),
-        });
-    }
-
-    return initializeApp(projectId ? { projectId } : {});
+    return ensureAdminApp();
 }
 
 /**
@@ -86,104 +118,223 @@ export default async function handler(req, res) {
     }
 
     try {
-        const app = obterAdminApp();
-        const adminAuth = getAuth(app);
-        const db = getFirestore(app);
-
-        const decodedToken = await adminAuth.verifyIdToken(idToken);
-        const uid = decodedToken.uid;
-        const emailAuth = String(decodedToken.email || '').trim().toLowerCase();
-
-        if (!emailAuth) {
-            res.status(400).json({ sucesso: false, erro: 'email_ausente', mensagem: 'Conta sem e-mail verificado.' });
-            return;
+        let app;
+        let db;
+        try {
+            app = obterAdminApp();
+            db = getFirestore(app);
+        } catch (error) {
+            console.error('Falha ao inicializar Firebase Admin:', error?.code || 'erro_interno');
+            return res.status(503).json({ sucesso: false, erro: 'servico_indisponivel', mensagem: 'Serviço temporariamente indisponível.' });
         }
 
-        const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
-        const nomeInformado = String(body.nome || decodedToken.name || '').trim();
+        let decodedToken;
+        let authUser;
+        try {
+            const auth = getAuth(app);
+            decodedToken = await auth.verifyIdToken(idToken, true);
+            if (!decodedToken?.uid) {
+                return res.status(401).json({ sucesso: false, erro: 'invalid_token', mensagem: 'Sessão inválida, expirada ou revogada.' });
+            }
+            authUser = await auth.getUser(decodedToken.uid);
+        } catch (error) {
+            const falhaAuth = classificarErroAuth(error);
+            if (falhaAuth.status >= 500) console.error('Falha ao validar identidade do aceite:', error?.code || 'erro_interno');
+            return res.status(falhaAuth.status).json({ sucesso: false, erro: falhaAuth.erro, mensagem: falhaAuth.mensagem });
+        }
+
+        const uid = decodedToken.uid;
+        if (authUser.disabled) {
+            return res.status(403).json({ sucesso: false, erro: 'identidade_inelegivel', mensagem: 'Esta conta não pode aceitar convites.' });
+        }
+        if (authUser.emailVerified !== true) {
+            return res.status(403).json({ sucesso: false, erro: 'email_nao_verificado', mensagem: 'Verifique o e-mail antes de aceitar o convite.' });
+        }
+        let emailAuth;
+        try {
+            emailAuth = normalizeIdentityEmail(authUser.email);
+        } catch {
+            return res.status(400).json({ sucesso: false, erro: 'email_ausente', mensagem: 'A conta autenticada precisa ter um e-mail válido.' });
+        }
+
+        if (!emailAuth) {
+            return res.status(400).json({ sucesso: false, erro: 'email_ausente', mensagem: 'A conta autenticada precisa ter um e-mail.' });
+        }
+
+        let body;
+        try {
+            body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+        } catch {
+            return res.status(400).json({ sucesso: false, erro: 'corpo_invalido', mensagem: 'Corpo da requisição inválido.' });
+        }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            return res.status(400).json({ sucesso: false, erro: 'corpo_invalido', mensagem: 'Corpo da requisição inválido.' });
+        }
+        if (Object.keys(body).some((key) => !['nome', 'tokenConvite'].includes(key))) {
+            return res.status(400).json({ sucesso: false, erro: 'campo_nao_permitido', mensagem: 'A requisição contém campos não permitidos.' });
+        }
+        if ((body.nome !== undefined && typeof body.nome !== 'string') ||
+            (body.tokenConvite !== undefined && typeof body.tokenConvite !== 'string')) {
+            return res.status(400).json({ sucesso: false, erro: 'dados_invalidos', mensagem: 'Informe os dados do convite em formato válido.' });
+        }
+        const nomeInformado = String(body.nome || authUser.displayName || '').trim();
         const tokenConviteInformado = String(body.tokenConvite || '').trim();
 
-        if (!nomeInformado) {
-            res.status(400).json({ sucesso: false, erro: 'nome_obrigatorio', mensagem: 'Informe o seu nome completo.' });
-            return;
+        /**
+         * Validações iniciais do convite e do usuário autenticado
+         */
+        if (!tokenConviteInformado) {
+            return res.status(403).json({ sucesso: false, erro: 'token_obrigatorio', mensagem: 'O token do convite é obrigatório.' });
+        }
+        if (!nomeInformado || nomeInformado.length > 160 || tokenConviteInformado.length > 512) {
+            return res.status(400).json({ sucesso: false, erro: 'dados_invalidos', mensagem: 'Informe os dados do convite em formato válido.' });
+        }
+        if (decodedToken.superAdmin === true || authUser.customClaims?.superAdmin === true) {
+            return res.status(403).json({ sucesso: false, erro: 'conta_administrativa', mensagem: 'Contas administrativas não podem ser vinculadas por convite.' });
         }
 
         const convitesRef = db.collection('convites');
-        const snapshot = tokenConviteInformado
-            ? await convitesRef
-                .where('email', '==', emailAuth)
-                .where('token', '==', tokenConviteInformado)
-                .where('status', '==', 'pendente')
-                .limit(1)
-                .get()
-            : await convitesRef
-                .where('email', '==', emailAuth)
-                .where('status', '==', 'pendente')
-                .limit(1)
-                .get();
-
-        if (snapshot.empty) {
-            res.status(404).json({
-                sucesso: false,
-                erro: 'convite_nao_encontrado',
-                mensagem: 'Nenhum convite pendente válido foi encontrado para este e-mail.',
-            });
-            return;
-        }
-
-        const conviteDoc = snapshot.docs[0];
+        const tokenHashInformado = hashToken(tokenConviteInformado);
+        const convitesQuery = convitesRef
+            .where('tokenHash', '==', tokenHashInformado)
+            .limit(2);
         const usuarioRef = db.collection('usuarios').doc(uid);
+        const usuariosPorEmailQuery = db.collection('usuarios').where('email', '==', emailAuth).limit(2);
         const auditRef = db.collection('audit_logs').doc();
 
         let resultadoTx;
         try {
             resultadoTx = await db.runTransaction(async (tx) => {
-                const conviteSnap = await tx.get(conviteDoc.ref);
-                if (!conviteSnap.exists) {
-                    throw new Error('CONVITE_INEXISTENTE');
+                const [convitesSnap, usuarioSnap, usuariosPorEmailSnap] = await Promise.all([
+                    tx.get(convitesQuery),
+                    tx.get(usuarioRef),
+                    tx.get(usuariosPorEmailQuery),
+                ]);
+                if (convitesSnap.empty) {
+                    throw criarErroConvite('TOKEN_NAO_ENCONTRADO');
+                }
+                if (convitesSnap.docs.length > 1) {
+                    throw criarErroConvite('TOKEN_AMBIGUO');
                 }
 
-                const dadosConvite = conviteSnap.data() || {};
+                const conviteDoc = convitesSnap.docs[0];
+                const dadosConvite = conviteDoc.data() || {};
                 const emailConvite = String(dadosConvite.email || '').trim().toLowerCase();
                 const empresaId = String(dadosConvite.empresaId || '').trim();
                 const expiraMs = obterMillisExpiracao(dadosConvite.expiraEm);
 
                 if (emailConvite !== emailAuth) {
-                    throw new Error('EMAIL_DIVERGENTE');
-                }
-                if (dadosConvite.status !== 'pendente') {
-                    throw new Error('CONVITE_INDISPONIVEL');
+                    throw criarErroConvite('TOKEN_EMAIL_DIVERGENTE');
                 }
                 if (!empresaId) {
-                    throw new Error('EMPRESA_AUSENTE');
+                    throw criarErroConvite('TOKEN_TENANT_INVALIDO');
                 }
-                if (!expiraMs || expiraMs < Date.now()) {
-                    throw new Error('CONVITE_EXPIRADO');
+                const empresaSnap = await tx.get(db.collection('empresas').doc(empresaId));
+                if (!empresaSnap.exists) {
+                    throw criarErroConvite('TOKEN_EMPRESA_INEXISTENTE');
                 }
-                if (tokenConviteInformado && dadosConvite.token !== tokenConviteInformado) {
-                    throw new Error('TOKEN_INVALIDO');
+                if (
+                    Object.prototype.hasOwnProperty.call(dadosConvite, 'token') ||
+                    typeof dadosConvite.tokenHash !== 'string' ||
+                    dadosConvite.tokenHash !== tokenHashInformado
+                ) {
+                    throw criarErroConvite('TOKEN_INVALIDO');
                 }
 
-                const roleNormalizado = String(dadosConvite.role || 'vendedor').trim().toLowerCase();
-                const roleSeguro = ROLES_CONVITE_PERMITIDOS.has(roleNormalizado)
-                    ? roleNormalizado
-                    : 'vendedor';
+                const roleConvite = String(dadosConvite.role || '').trim().toLowerCase();
+                if (!ROLES_CONVITE_PERMITIDOS.has(roleConvite)) {
+                    throw criarErroConvite('ROLE_CONVITE_INVALIDA');
+                }
 
-                tx.set(
-                    usuarioRef,
-                    {
+                const usuarioExistente = usuarioSnap.exists ? usuarioSnap.data() || {} : null;
+                if (usuariosPorEmailSnap.docs.length > 1) {
+                    throw criarErroConvite('CONTA_EMAIL_AMBIGUA');
+                }
+                const perfilEmail = usuariosPorEmailSnap.docs[0];
+                if (perfilEmail && perfilEmail.id !== uid) {
+                    throw criarErroConvite('CONTA_EMAIL_EXISTENTE');
+                }
+                const statusConvite = String(dadosConvite.status || '').trim().toLowerCase();
+                if (statusConvite === 'aceito') {
+                    const roleExistente = String(usuarioExistente?.role || '').trim().toLowerCase();
+                    const mesmoAceiteValido = dadosConvite.aceitoPorUid === uid &&
+                        usuarioExistente &&
+                        String(usuarioExistente.email || '').trim().toLowerCase() === emailAuth &&
+                        String(usuarioExistente.empresaId || '').trim() === empresaId &&
+                        usuarioExistente.ativo === true &&
+                        usuarioExistente.superAdmin !== true &&
+                        ['admin', ...ROLES_CONVITE_PERMITIDOS].includes(roleExistente);
+                    if (!mesmoAceiteValido) throw criarErroConvite('TOKEN_INDISPONIVEL');
+                    return { empresaId, role: roleExistente, conviteId: conviteDoc.id, repetido: true };
+                }
+                if (statusConvite !== 'pendente') throw criarErroConvite('TOKEN_INDISPONIVEL');
+                if (!expiraMs || expiraMs <= Date.now()) {
+                    throw criarErroConvite('TOKEN_EXPIRADO');
+                }
+                if (usuarioExistente?.superAdmin === true || String(usuarioExistente?.role || '').trim().toLowerCase() === 'superadmin') {
+                    throw criarErroConvite('CONTA_ADMINISTRATIVA');
+                }
+
+                let roleSeguro;
+                if (usuarioExistente) {
+                    const empresaExistente = String(usuarioExistente.empresaId || '').trim();
+                    const roleExistente = String(usuarioExistente.role || '').trim().toLowerCase();
+                    if (empresaExistente && empresaExistente !== empresaId) {
+                        throw criarErroConvite('CONTA_OUTRO_TENANT');
+                    }
+                    if (!empresaExistente) {
+                        throw criarErroConvite('CONTA_SEM_VINCULO');
+                    }
+                    if (usuarioExistente.ativo !== true) {
+                        throw criarErroConvite('CONTA_INATIVA');
+                    }
+                    if (!['admin', ...ROLES_CONVITE_PERMITIDOS].includes(roleExistente)) {
+                        throw criarErroConvite('CONTA_ROLE_INVALIDA');
+                    }
+                    if (String(usuarioExistente.email || '').trim().toLowerCase() !== emailAuth) {
+                        throw criarErroConvite('CONTA_EMAIL_DIVERGENTE');
+                    }
+                    // Conta já vinculada ao mesmo tenant: preservar papel, nome,
+                    // estado e privilégios; o convite apenas é consumido.
+                    roleSeguro = String(usuarioExistente.role || '').trim().toLowerCase();
+                } else {
+                    roleSeguro = roleConvite;
+                }
+
+                let keyConfig;
+                try {
+                    keyConfig = loadIdentityKeyConfig(process.env);
+                } catch {
+                    throw criarErroConvite('IDENTITY_UNAVAILABLE');
+                }
+                const profile = usuarioExistente || {
+                    uid,
+                    email: emailAuth,
+                    emailNormalizado: emailAuth,
+                    tipoIdentidade: 'auth',
+                    nome: nomeInformado,
+                    empresaId,
+                    role: roleSeguro,
+                    superAdmin: false,
+                    ativo: true,
+                    conviteId: conviteDoc.id,
+                    dataCriacao: FieldValue.serverTimestamp(),
+                    atualizadoEm: FieldValue.serverTimestamp(),
+                };
+                try {
+                    await reserveIdentityInTransaction(tx, db, {
                         email: emailAuth,
-                        nome: nomeInformado,
-                        empresaId,
-                        role: roleSeguro,
-                        superAdmin: false,
-                        ativo: true,
-                        conviteId: conviteDoc.id,
-                        dataCriacao: FieldValue.serverTimestamp(),
-                        atualizadoEm: FieldValue.serverTimestamp(),
-                    },
-                    { merge: true }
-                );
+                        keyConfig,
+                        candidate: { uid, empresaId, isRoot: false },
+                        profile,
+                    });
+                } catch (error) {
+                    if (error instanceof IdentityError || error instanceof IdentityReservationError) {
+                        const indisponivel = ['coverage_unproven', 'invalid_hmac_configuration', 'maintenance_lock_active', 'maintenance_lock_invalid'].includes(error.code);
+                        throw criarErroConvite(indisponivel ? 'IDENTITY_UNAVAILABLE' : 'IDENTITY_CONFLICT');
+                    }
+                    throw error;
+                }
 
                 tx.update(conviteDoc.ref, {
                     status: 'aceito',
@@ -194,7 +345,7 @@ export default async function handler(req, res) {
                 tx.set(auditRef, {
                     empresaId,
                     modulo: 'equipe',
-                    acao: 'criar',
+                    acao: usuarioExistente ? 'aceitar_convite' : 'criar',
                     entidadeId: uid,
                     entidadeNome: nomeInformado,
                     resumo: `Aceitou convite (${roleSeguro}) e vinculou-se à empresa via ${emailAuth}.`,
@@ -207,35 +358,65 @@ export default async function handler(req, res) {
                 return { empresaId, role: roleSeguro, conviteId: conviteDoc.id };
             });
         } catch (txError) {
-            const codigo = txError?.message || 'ERRO_TRANSACAO';
+            const codigo = txError?.codigoConvite;
             const mensagens = {
-                CONVITE_INEXISTENTE: 'Convite não encontrado.',
-                EMAIL_DIVERGENTE: 'Este convite não pertence ao e-mail autenticado.',
-                CONVITE_INDISPONIVEL: 'Este convite já foi utilizado ou cancelado.',
-                EMPRESA_AUSENTE: 'Convite sem empresa associada.',
-                CONVITE_EXPIRADO: 'Este convite expirou. Solicite um novo convite ao administrador.',
-                TOKEN_INVALIDO: 'Token de convite inválido.',
+                CONTA_OUTRO_TENANT: 'Esta conta já está vinculada a outra empresa.',
+                CONTA_SEM_VINCULO: 'Esta conta existente precisa ser revisada por um administrador.',
+                CONTA_INATIVA: 'Esta conta está inativa. Solicite a liberação ao administrador da empresa.',
+                CONTA_ADMINISTRATIVA: 'Contas administrativas não podem ser vinculadas por convite.',
+                CONTA_EMAIL_DIVERGENTE: 'O perfil existente não corresponde ao e-mail autenticado.',
+                CONTA_ROLE_INVALIDA: 'O perfil existente possui um papel incompatível.',
             };
-            res.status(400).json({
+            const errosPrivadosDoConvite = new Set([
+                'TOKEN_NAO_ENCONTRADO',
+                'TOKEN_AMBIGUO',
+                'TOKEN_EMAIL_DIVERGENTE',
+                'TOKEN_INDISPONIVEL',
+                'TOKEN_TENANT_INVALIDO',
+                'TOKEN_EMPRESA_INEXISTENTE',
+                'TOKEN_EXPIRADO',
+                'TOKEN_INVALIDO',
+                'ROLE_CONVITE_INVALIDA',
+            ]);
+            if (errosPrivadosDoConvite.has(codigo)) {
+                return res.status(400).json({
+                    sucesso: false,
+                    erro: 'convite_invalido',
+                    mensagem: 'Não foi possível validar este convite. Confira os dados ou solicite um novo convite.',
+                });
+            }
+            if (!codigo) {
+                console.error('Falha na transação de aceite de convite:', txError?.code || 'erro_interno');
+                const falha = respostaErroFirestore(txError);
+                return res.status(falha.status).json({ sucesso: false, erro: falha.erro, mensagem: falha.mensagem });
+            }
+            if (codigo === 'IDENTITY_UNAVAILABLE') {
+                return res.status(503).json({ sucesso: false, erro: 'servico_indisponivel', mensagem: 'Serviço temporariamente indisponível.' });
+            }
+            if (codigo === 'IDENTITY_CONFLICT') {
+                return res.status(409).json({ sucesso: false, erro: 'identidade_em_conflito', mensagem: 'A identidade precisa de revisão antes de ser vinculada.' });
+            }
+            const conflitos = new Set(['CONTA_OUTRO_TENANT', 'CONTA_SEM_VINCULO', 'CONTA_INATIVA', 'CONTA_ADMINISTRATIVA', 'CONTA_EMAIL_DIVERGENTE', 'CONTA_ROLE_INVALIDA']);
+            conflitos.add('CONTA_EMAIL_EXISTENTE');
+            conflitos.add('CONTA_EMAIL_AMBIGUA');
+            const statusErro = conflitos.has(codigo) ? 409 : 400;
+            return res.status(statusErro).json({
                 sucesso: false,
                 erro: codigo,
-                mensagem: mensagens[codigo] || 'Não foi possível validar o convite.',
+                mensagem: mensagens[codigo],
             });
-            return;
         }
 
-        res.status(200).json({
+        return res.status(200).json({
             sucesso: true,
             empresaId: resultadoTx.empresaId,
             role: resultadoTx.role,
             conviteId: resultadoTx.conviteId,
+            repetido: resultadoTx.repetido === true,
         });
     } catch (error) {
-        console.error('Erro ao aceitar convite com Admin SDK:', error?.message || error);
-        res.status(401).json({
-            sucesso: false,
-            erro: 'invalid_token',
-            mensagem: 'Sessão inválida ou expirada.',
-        });
+        console.error('Erro ao aceitar convite com Admin SDK:', error?.code || 'erro_interno');
+        const falha = respostaErroFirestore(error);
+        return res.status(falha.status).json({ sucesso: false, erro: falha.erro, mensagem: falha.mensagem });
     }
 }

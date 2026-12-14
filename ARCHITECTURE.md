@@ -22,6 +22,8 @@ O **Nexus Hub** é um SaaS multi-tenant de CRM B2B/B2C projetado para gestão co
 nexus-crm/
 ├── api/                           # Vercel Serverless Functions (Node.js + firebase-admin)
 │   ├── _auth.js                   # Helper de validação JWT Firebase Admin para rotas internas
+│   ├── convites.js                # Emissão, rotação, listagem e backfill do índice de convites
+│   ├── aceitar-convite.js         # Aceite por token validado no backend
 │   ├── whatsapp-webhook.js        # Ingestão WhatsApp Business Cloud API + extração IA
 │   └── telegram-webhook.js        # Ingestão Telegram Bot API + fluxo conversacional IA
 ├── public/
@@ -70,7 +72,9 @@ nexus-crm/
 | `tarefas` | `{docId}` | `empresaId`, `usuarioId`, `titulo`, `descricao`/`observacoes`, `dataVencimento`, `horaVencimento`, `antecedenciaLembrete`, `concluida`, `negocioId` | **Escopo estritamente individual:** leitura, criação, edição e exclusão permitidas apenas para `usuarioId == request.auth.uid` dentro da `empresaId`. |
 | `produtos` | `{docId}` | `empresaId`, `nome`, `tipoItem` (`'produto' \| 'servico'`), `categoria`, `preco`, `estoque`, `unidade`, `ativo` | CRUD restrito a `admin` e `vendedor` da mesma `empresaId`. |
 | `solicitacoes_compra` | `{docId}` | `empresaId`, `contatoId`, `origem`, `itens[]`, `status`, `dataCriacao` | Alertas de intenção de compra/recompra originados pelos bots de mensageria. |
-| `convites` | `{conviteId}` | `empresaId`, `email`, `role`, `status`, `criadoPor` | Gestão de convites de novos membros pela equipe administrativa. |
+| `convites` | `{conviteId}` | `empresaId`, `email` (normalizado), `role`, `status`, `tokenHash`, `tokenVersion`, `expiraEm`, `criadoPor` | Token original não é persistido. Emissão, rotação, listagem e cancelamento passam pelo backend autenticado; o cliente não lê nem grava diretamente a coleção. |
+| `conviteLocks` | chave determinística de `empresaId` + e-mail normalizado | `conviteId`, `empresaId`, `email` | Índice de unicidade por tenant/e-mail; lock preservado e validado contra o estado do convite referenciado em transação. |
+| `conviteIndexMigracoes` | `{empresaId}` | `status`, `cursor`, progresso e conflitos | Estado de backfill por tenant; novas emissões são bloqueadas até validação integral sem conflitos. |
 | `whatsapp_sessoes` / `sessoes_telegram` | `{chatId / phone}` | Estado conversacional temporário do bot de IA | Acesso exclusivo via `firebase-admin` (webhooks) e `superAdmin`. |
 | `audit_logs` | `{docId}` | `empresaId`, `usuarioId`, `acao`, `detalhes`, `timestamp` | Trilha de auditoria append-only (`create` autenticado na empresa, `read` restrito a `superAdmin`). |
 
@@ -103,6 +107,12 @@ Como o funil permite configuração dinâmica de etapas (`empresas/{empresaId}.e
 - `respostaWhatsApp.status` pode ser `pendente` (aguarda envio), `enviando` (tentativa reservada), `falhou` (falha HTTP explícita, elegível a nova tentativa), `enviada` (Graph API confirmou e o estado foi salvo), `indeterminada` (resultado ou persistência incertos; não reenviar automaticamente) ou `nao_necessaria` (sem resposta para enviar). Falha HTTP da Graph API retorna `503`; uma nova entrega do webhook tenta novamente sem reexecutar CRM.
 - Se a conexão falhar com resultado ambíguo, ou a Meta confirmar o envio mas o Firestore falhar ao salvar `enviada`, o estado permanece `indeterminada` ou `enviando`. Esses casos exigem reconciliação para evitar resposta duplicada; não há worker automático de reconciliação.
 
+#### Telegram: sessões ociosas e limite de tenant
+
+- `api/telegram-idle.js` é o endpoint `POST` separado para o agendador. Ele valida `TELEGRAM_IDLE_SECRET` e exige `TELEGRAM_EMPRESA_ID` configurado no servidor antes de inicializar o Admin SDK; não aceita `empresaId` do request nem usa `DEFAULT_EMPRESA_ID` como fallback.
+- `processarSessoesOciosas` consulta apenas sessões com o `empresaId` configurado. Locks transacionais por empresa/chat e gravação determinística de negócio/solicitação protegem chamadas concorrentes e repetições.
+- **Limite atual:** existe uma configuração de bot e tenant por implantação. Não há registro nem roteamento dinâmico de múltiplos bots para empresas distintas; esse comportamento não deve ser descrito como suporte Telegram multiempresa.
+
 **Limitações operacionais do WhatsApp:** O tenant continua selecionado por `WHATSAPP_EMPRESA_ID` em produção e pelo fallback `DEFAULT_EMPRESA_ID` fora de produção; não há roteamento dinâmico de vários números para tenants. Firestore e Graph API são dependências do processamento e da resposta. Os testes unitários locais usam Firestore e chamadas HTTP simulados; o fluxo não foi validado contra serviços reais ou uma implantação Vercel ativa.
 
 ### 4.3. Versionamento Semântico (`X.Y.Z`) e Atualização Sem Perda de Sessão
@@ -110,6 +120,34 @@ Como o funil permite configuração dinâmica de etapas (`empresas/{empresaId}.e
 2. **Runtime (`useVersionCheck.js` + `BannerNovaVersao.jsx`):** Consulta `/version.json?t=<timestamp>` com `cache: 'no-store'` na inicialização, ao retornar o foco para a aba (`visibilitychange`) e a cada 5 minutos. Havendo divergência com `__APP_VERSION__`, exibe aviso ao usuário (`admin` e `vendedor`) para concluir formulários em andamento e clicar em **Atualizar agora** (limpa `caches` do navegador e recarrega mantendo o token do Firebase Auth).
 
 ---
+
+### 4.4. Convites — emissão, índice e aceite
+
+1. **Emissão e rotação (`api/convites.js`):** o backend autentica o Firebase ID Token com verificação de revogação, carrega o perfil pelo UID e resolve tenant e papel no servidor. A emissão verifica `conviteIndexMigracoes/{empresaId}` e consulta `conviteLocks/{chave}` dentro da transação. Convite, lock e `audit_logs` são gravados atomicamente. Rotação valida tenant, status, validade e `tokenVersion` na transação.
+2. **Segredo do convite:** o token é gerado no backend, retornado somente na resposta autorizada de criação/rotação e persistido somente como SHA-256 em `tokenHash`; `tokenVersion` permite controlar versões durante rotação. Respostas de listagem contêm metadados sem token nem hash.
+3. **Backfill (`migrateIndex`):** rotina administrativa autenticada processa documentos legados em páginas limitadas, com cursor e progresso retomáveis. Duplicidades ativas são registradas como conflitos; o tenant permanece bloqueado para novas emissões até a validação terminar. A validação de backfill foi feita no Firestore Emulator; não representa migração executada no Firebase real.
+4. **Aceite (`api/aceitar-convite.js`):** todo aceite exige token não vazio. O backend calcula SHA-256 e procura pelo `tokenHash`, sem busca por e-mail e sem fallback para tokens legados em texto puro. E-mail é comparado após `trim().toLowerCase()`; status, expiração, tenant, papel e uso único são verificados e consumidos na mesma transação. As Firestore Rules negam leitura e escrita direta do cliente na coleção `convites`.
+
+**Validação registrada:** 50 testes unitários de `api/convites.js`, 31 de `api/aceitar-convite.js`, 9 testes de Rules e 9 testes de integração no Firestore Emulator aprovados; a execução `npm run test:all` aprovou 169 testes (0 falhos, 0 ignorados). O backfill de 205 convites foi exercitado em três lotes, com retomada por cursor, criações concorrentes e migrações simultâneas. O retry automático interno do SDK não foi comprovado deterministicamente.
+
+---
+
+### 4.5 Reserva global de identidade Auth
+
+- `api/aceitar-convite.js` e `api/provisionar-empresa.js` usam `reserveIdentityInTransaction` de `api/_identity.js` na transação Firestore que já controla cada operação. O helper lê o marcador de cobertura, a chave HMAC e o perfil antes de gravar; reserva `identityEmailKeys/{chaveOpaca}` e cria o perfil `usuarios/{uid}` na mesma transação.
+- `api/equipe-membros.js` centraliza criação e manutenção de membros pelo backend. A criação de placeholder valida o token e o perfil admin ativo, deriva o tenant do perfil do autor, rejeita e-mails já associados a contas Auth e reserva a identidade global e a auditoria na mesma transação.
+- A aprovação de solicitações de desbloqueio também passa por `api/equipe-membros.js`; o endpoint valida o tenant no servidor e atualiza o perfil, a solicitação e a auditoria em uma única transação, com repetição idempotente.
+- Placeholder usa `tipoIdentidade: 'placeholder'`, não possui `uid`, permanece `ativo: false` para autenticação e usa `statusEquipe` (`ativo`, `inativo`, `removido`) para o estado operacional. A remoção pela interface é lógica e mantém o documento/reserva para evitar reutilização silenciosa do e-mail.
+- `src/services/equipeService.js` encaminha criação, atualização, status e remoção ao endpoint. `email` e campos de identidade são imutáveis nesses fluxos; `src/services/usuarioService.js` bloqueia edição de e-mail/identidade e exclusão direta pelo serviço.
+- Os seeds Admin exigem chave HMAC e marcador de cobertura já existente, completo e com zero perfis legados; limpam os registros HMAC junto dos perfis e criam novos perfis via helper. `scripts/set-super-admin.js` só atribui a custom claim após validar Auth ativo, perfil Root ativo sem tenant e reserva global Root coerente. Esses scripts não foram executados nesta etapa.
+- O perfil Auth recém-criado contém `uid`, `tipoIdentidade: 'auth'`, `emailNormalizado`, tenant, papel e atividade explícitos. A normalização considera apenas espaços externos e caixa; não aplica regras específicas de alias de provedores.
+- A ausência de configuração HMAC ou do marcador completo resulta em resposta fail-closed (`503`). Colisão, placeholder ou perfil preexistente sem reserva indexada resulta em conflito e exige revisão; não existe associação automática de perfil legado.
+- Repetições de provisionamento já concluído e aceite de convite já consumido pelo mesmo UID mantêm o retorno idempotente sem criar novas reservas ou auditorias.
+- A harness E2E gera um segredo sintético por execução e cria um marcador de cobertura somente no Firestore Emulator `demo-nexus-e2e`. Isso valida o fluxo local; não comprova configuração de produção nem autoriza backfill real.
+- **Regras locais da Etapa E.2.2.4:** o Client SDK não pode criar ou excluir perfis; só permite ao próprio usuário ativo alterar `nome` e `atualizadoEm`, mantendo os demais campos existentes. Admin e Root gerenciam perfis por endpoints; as coleções `identityEmailKeys` e `identityEmailKeyCoverage` são inacessíveis pelo cliente. Root não tem exceção para mutações de identidade.
+- **Limite operacional:** as regras foram alteradas e validadas somente no repositório e no Firestore Emulator. Não foram publicadas. Até uma publicação autorizada, não se deve presumir que o Firebase remoto esteja protegido por estas restrições. Nenhum backfill, marcador de cobertura real, segredo ou alteração real foi executado.
+- **Gate operacional:** antes de habilitar o fluxo em produção, deve haver chave HMAC versionada e marcador de cobertura sustentado por backfill auditado; a etapa de Rules deve restringir mutações diretas de identidade e manter apenas os campos/permissões necessários. Nenhuma migração, backfill, configuração de segredo ou alteração real foi feita aqui.
+- **Inventário/backfill local de identidades (Etapa E.2.2.5):** `scripts/identity-inventory-backfill.mjs` executa inventário paginado de perfis, contas Auth e reservas em modo somente leitura por padrão; `--apply --confirm-emulator-write` inicia a barreira `in_progress`, bloqueia reservas pelo helper, normaliza apenas `emailNormalizado` em perfis compatíveis e cria reservas HMAC ou bloqueios de colisão. `--resume=<runId>` retoma a execução interrompida desde o início de forma idempotente. A ferramenta usa o guard local, projeto `demo-nexus-e2e`, Auth/Firestore Emulator e a configuração HMAC sintética; não altera custom claims nem contas Auth. O marcador só é `complete` após reconciliar digest e reservas e quando não há inconsistências manuais; colisões ficam bloqueadas, sem associação automática. Marcadores legados sem atestação verificável deixam de autorizar novas reservas. A execução em ambiente real não foi autorizada nem realizada.
 
 ## 5. Arquitetura de Segurança (Defesa em Profundidade)
 
@@ -124,3 +162,14 @@ Como o funil permite configuração dinâmica de etapas (`empresas/{empresaId}.e
    * Logout automático após `30 minutos` de inatividade (`useInactivityLogout.js`).
 3. **Camada 3 — Isolamento de Privilégios no Backend:**
    * Credenciais de serviço (`FIREBASE_SERVICE_ACCOUNT_JSON` / chaves privadas) existem apenas nas variáveis de ambiente da Vercel para uso exclusivo do `firebase-admin` em `/api/*`, nunca expostas em variáveis `VITE_*`.
+
+## Coordenacao operacional do indice global de identidade
+
+O documento `identityEmailKeyCoverage/legacyProfiles` tambem guarda o lock compartilhado entre backfill de identidades e escritores administrativos. Aquisicao e liberacao ocorrem em transacao Firestore e exigem cobertura previamente comprovada, proprietario, `runId` e operacao validos. Escritores comuns verificam cobertura e lock nas proprias transacoes; nao adquirem lock global, preservando concorrencia entre operacoes normais.
+
+Locks abandonados permanecem bloqueantes mesmo apos `leaseExpiresAt`. A recuperacao requer confirmacao explicita de que a execucao anterior cessou; a cobertura permanece `blocked` ate nova reconciliacao. Efeitos externos do Auth e custom claims nao sao desfeitos automaticamente. A validacao foi feita com dados sinteticos nos Firebase Emulators locais; nao comprova estado ou configuracao Firebase remota.
+## Bootstrap administrativo da homologação
+
+O bootstrap inicial de `nexus-crm-homolog` é uma ferramenta local, fora das APIs públicas, descrita em [docs/BOOTSTRAP_IDENTIDADE_HOMOLOG.md](docs/BOOTSTRAP_IDENTIDADE_HOMOLOG.md). O destino é fixo, `--dry-run` é padrão e toda escrita exige confirmação explícita do projeto e operação. O Admin SDK só inicializa depois da validação da credencial exclusiva do projeto.
+
+A cobertura inicial exige inventário vazio e verificável de Auth e Firestore. Um lock na cobertura impede os escritores de identidade do Nexus; o primeiro Root recebe UID de operação e sua reserva HMAC e perfil são criados em transação. `superAdmin` só é aplicado após perfil/reserva e inventário coerentes. O lock Firestore não bloqueia Admin SDK externo; credenciais/IAM precisam ser exclusivos e provedores públicos devem ser congelados durante inventário e finalização. Nenhuma execução remota foi realizada.

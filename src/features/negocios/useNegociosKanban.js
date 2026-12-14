@@ -1,3 +1,4 @@
+import { useListaPorEscopo } from '@/hooks/useListaPorEscopo';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { escutarNegocios, atualizarNegocio, deletarNegocio } from '@/services/negocioService';
 import { buscarConfiguracoesEmpresa } from '@/services/empresaService';
@@ -23,25 +24,21 @@ const ordenarPorEixoY = (lista = []) =>
     });
 
 export function useNegociosKanban(empresaId, userRole, userId, usuario = null) {
-    const [negocios, setNegocios] = useState([]);
-    const [loading, setLoading] = useState(true);
+    const [negocios, setNegocios, loading] = useListaPorEscopo(
+        empresaId && userRole && userId && JSON.stringify([empresaId, userRole, userId])
+    );
     const [negocioDetalhes, setNegocioDetalhes] = useState(null);
     const [isConfirmOpen, setIsConfirmOpen] = useState(false);
     const [idParaDeletar, setIdParaDeletar] = useState(null);
-    const [colunasDinamicas, setColunasDinamicas] = useState([]);
-    const [loadingFunil, setLoadingFunil] = useState(true);
+    const [colunasDinamicas, setColunasDinamicas, loadingFunil] = useListaPorEscopo(empresaId);
 
     const idsMigradosRef = useRef(new Set());
 
     // Carregar Funil Dinâmico
     useEffect(() => {
-        if (!empresaId) {
-            setLoadingFunil(false);
-            return;
-        }
+        if (!empresaId) return;
 
         let ativo = true;
-        setLoadingFunil(true);
 
         const carregarFunil = async () => {
             try {
@@ -68,8 +65,7 @@ export function useNegociosKanban(empresaId, userRole, userId, usuario = null) {
                 setColunasDinamicas(colunas);
             } catch (error) {
                 console.error('Erro ao carregar funil:', error);
-            } finally {
-                if (ativo) setLoadingFunil(false);
+                if (ativo) setColunasDinamicas([]);
             }
         };
 
@@ -77,23 +73,13 @@ export function useNegociosKanban(empresaId, userRole, userId, usuario = null) {
         return () => {
             ativo = false;
         };
-    }, [empresaId]);
+    }, [empresaId, setColunasDinamicas]);
 
     // Carregar Negócios em tempo real
     useEffect(() => {
-        if (!empresaId || !userRole || !userId) {
-            setLoading(false);
-            return;
-        }
-
-        setLoading(true);
-        const unsubscribe = escutarNegocios(empresaId, userRole, userId, (lista) => {
-            setNegocios(lista);
-            setLoading(false);
-        });
-
-        return () => unsubscribe();
-    }, [empresaId, userRole, userId]);
+        if (!empresaId || !userRole || !userId) return;
+        return escutarNegocios(empresaId, userRole, userId, setNegocios);
+    }, [empresaId, userRole, userId, setNegocios]);
 
     // Migração pontual de status legado (nome da etapa -> id/slug) sem re-disparos repetitivos
     useEffect(() => {

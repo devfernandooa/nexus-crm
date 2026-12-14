@@ -4,7 +4,7 @@
 >
 > **Documento operacional:** este arquivo deve ser atualizado sempre que uma atividade mudar de status.
 >
-> **Última atualização:** 05/12/2026
+> **Última atualização:** 10/12/2026
 
 ---
 
@@ -93,16 +93,20 @@ Objetivo: eliminar os riscos que podem permitir execução não autorizada ou co
 
 ### P1.1 — Aceite de convites
 
+> **Política anterior substituída no Ciclo 6 / Etapa 4:** e-mail verificado sem token ou token como alternativa. A política vigente exige token em todos os aceites, localizado por hash SHA-256.
+
 - [x] Revisar `api/aceitar-convite.js`
 - [x] Revisar `src/services/authService.js`
 - [x] Identificar ausência de validação de e-mail verificado
-- [ ] Definir política de validação do token de convite
-- [ ] Exigir comprovação de propriedade do e-mail
-- [ ] Validar expiração e uso único do convite
-- [ ] Impedir associação indevida de contas existentes
-- [ ] Revisar atribuição de empresa e papel
-- [ ] Criar testes de segurança do fluxo
-- [ ] Validar aceite legítimo e tentativas inválidas
+- [x] Definir política de validação do token de convite (política histórica: e-mail verificado ou token válido; substituída pela exigência de token em todos os aceites)
+- [x] Exigir token válido em todos os aceites, validar e-mail normalizado e localizar convite por `tokenHash`
+- [x] Validar expiração e uso único do convite na transação
+- [x] Impedir associação indevida de contas existentes (administrativas, inativas, sem vínculo ou de outro tenant)
+- [x] Revisar atribuição de empresa e papel; preservar os dados de conta ativa já vinculada ao mesmo tenant
+- [x] Criar testes unitários do fluxo em `tests/unit/aceitar-convite.test.js` (31 aprovados após a política de token obrigatório)
+- [x] Validar aceite legítimo, tentativas inválidas e concorrência com fake Firestore
+
+**Limite de validação:** os 31 testes unitários usam mocks/fakes; a suíte de integração de índice e fluxo executa no Firestore Emulator. Não houve migração no Firebase real nem validação em implantação.
 
 **Critério de conclusão:** somente o destinatário autorizado pode aceitar o convite, respeitando empresa, validade e papel definido.
 
@@ -208,14 +212,16 @@ Objetivo: eliminar os riscos que podem permitir execução não autorizada ou co
 
 - [x] Levantar testes existentes
 - [x] Confirmar execução de `npm test`
-- [x] Identificar ausência do Firebase CLI no ambiente analisado
-- [ ] Preparar execução reproduzível do Firebase Emulator
+- [x] Identificar ausência do Firebase CLI no ambiente analisado (achado histórico; posteriormente superado no ambiente de validação)
+- [x] Preparar execução reproduzível do Firebase Emulator para as suítes Rules e integração de convites
 - [ ] Ampliar testes de integração
 - [ ] Testar endpoints de API
 - [ ] Testar fluxos de autenticação
 - [ ] Testar permissões de equipe
 - [ ] Testar operações críticas de negócio
 - [ ] Configurar execução automatizada no CI
+
+**Registro Ciclo 6 / Etapa 5:** os scripts `test`/`test:unit` executam unitários e o fluxo unitário de Rules sem Emulator; `test:rules` e `test:integration` executam suas suítes específicas com Firestore Emulator; `test:all` executa a cobertura completa uma vez. Resultados: 50 testes unitários de `api/convites.js`, 31 de `api/aceitar-convite.js`, 9 Rules e 9 integração aprovados; `npm run test:all`: 169 aprovados, 0 falhos, 0 ignorados. Backfill de 205 convites em três lotes, retomada por cursor, criações concorrentes e migrações simultâneas foram exercitados no Emulator. O retry interno do SDK não foi comprovado deterministicamente.
 
 ### P2.2 — ESLint e React
 
@@ -322,6 +328,34 @@ Cada atividade concluída deve gerar um registro com:
 **Módulo:** Webhook Telegram  
 **Prioridade:** P0  
 **Status da revisão:** Concluída  
-**Status da correção:** Não iniciada  
+**Status da correção:** Endpoint de sessões ociosas protegido e validado localmente na Etapa D; auditoria completa do webhook continua aberta.
 
-**Próxima ação:** separar o processamento de sessões ociosas do endpoint público do webhook e implementar proteção específica para sua execução.
+**Resultado da Etapa D:** `api/telegram-idle.js` exige `POST`, segredo configurado e `TELEGRAM_EMPRESA_ID` válido no servidor; não aceita `empresaId` do request nem usa `DEFAULT_EMPRESA_ID`. Testes unitários e integração no Firestore Emulator cobrem autorização, isolamento, concorrência e repetição.
+
+**Limitação arquitetural:** Telegram suporta uma única configuração de bot/tenant por implantação. Registro e roteamento dinâmico de várias integrações permanecem como evolução futura; não classificar o Telegram atual como multiempresa.
+
+**Próxima ação:** completar a auditoria de recuperação/idempotência do webhook público Telegram e decidir o modelo server-side para futuras integrações multiempresa.
+
+### Registro de validação — Ciclo 6 / Etapa D
+
+- 237 testes unitários passaram em 23 arquivos.
+- 17 testes de integração passaram em 3 arquivos com Firestore Emulator em projeto sintético `demo-nexus-e2e`.
+- Lint dos três arquivos alterados nesta etapa passou.
+- Build Vite passou em diretório temporário; permanece o aviso existente de chunk acima de 500 kB.
+- Nenhum Firebase real, credencial real, deploy, commit ou push foi utilizado.
+
+---
+
+## 10. CICLO 6 — ETAPA 5: ÍNDICE E FLUXO SEGURO DE CONVITES
+
+**Status da Etapa 5:** [x] Validada em testes unitários e cenários executados no Firestore Emulator.
+
+- [x] Índice determinístico `conviteLocks` por empresa e e-mail normalizado validado.
+- [x] Migração paginada e retomável por cursor validada com 205 convites em três lotes.
+- [x] Criações concorrentes e migrações simultâneas exercitadas no Emulator.
+- [x] Aceite com token obrigatório localizado por `tokenHash`; Rules negam leitura e escrita direta de convites pelo cliente.
+- [x] Scripts separados para unitários, Rules, integração e execução completa; suíte completa: 169 aprovados, 0 falhos e 0 ignorados.
+- [ ] Validar uma migração/backfill no Firebase real; não executada nesta etapa.
+- [ ] Comprovar deterministicamente o retry automático interno do SDK.
+
+**Pendências gerais mantidas:** auditoria completa das Firestore Rules e isolamento de todas as coleções, CI, lint e demais atividades P0–P3 não foram concluídos por esta validação. Não houve commit, push ou deploy.

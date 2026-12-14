@@ -25,18 +25,15 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      return hasSuperAdminClaim() || (
+      return hasSuperAdminClaim() &&
         userDocExists() &&
-        getUserDoc().get('superAdmin', false) == true &&
-        getUserDoc().get('ativo', true) != false
-      );
+        getUserDoc().get('ativo', false) == true &&
+        getUserDoc().get('empresaId', '') is string &&
+        getUserDoc().get('empresaId', '').size() == 0;
     }
 
     function isAtivo() {
-      return isSuperAdmin() || (
-        userDocExists() &&
-        getUserDoc().get('ativo', true) != false
-      );
+      return userDocExists() && getUserDoc().get('ativo', false) == true;
     }
 
     function getEmpresaId() {
@@ -49,6 +46,7 @@ service cloud.firestore {
 
     function isSameEmpresa(empresaId) {
       return isAuthenticated() &&
+        !hasSuperAdminClaim() &&
         isAtivo() &&
         empresaId is string &&
         empresaId.size() > 0 &&
@@ -59,12 +57,40 @@ service cloud.firestore {
       return isSameEmpresa(empresaId) && getRole() == 'admin';
     }
 
+    function identidadeEmManutencaoLiberada() {
+      let coveragePath = /databases/$(database)/documents/identityEmailKeyCoverage/legacyProfiles;
+      return !exists(coveragePath) || (
+        get(coveragePath).data.get('status', '') == 'complete' &&
+        get(coveragePath).data.get('maintenanceLock', null) == null
+      );
+    }
+
+    // Vínculo de tenant usado pela solicitação de desbloqueio, inclusive para
+    // usuários inativos que não passam por isSameEmpresa().
+    function isSolicitanteVinculadoAoTenant(empresaId) {
+      return isAuthenticated() &&
+        userDocExists() &&
+        empresaId is string &&
+        empresaId.size() > 0 &&
+        getEmpresaId() is string &&
+        getEmpresaId().size() > 0 &&
+        getEmpresaId() == empresaId;
+    }
+
     function mantemMesmoEmpresaId() {
       return request.resource.data.get('empresaId', '') == resource.data.get('empresaId', '');
     }
 
-    function mantemMesmoSuperAdmin() {
-      return request.resource.data.get('superAdmin', false) == resource.data.get('superAdmin', false);
+    function podeAtualizarProprioNome(userId) {
+      return isAuthenticated() &&
+        request.auth.uid == userId &&
+        isAtivo() &&
+        request.resource.data.keys().hasAll(resource.data.keys()) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nome', 'atualizadoEm']) &&
+        request.resource.data.get('nome', null) is string &&
+        request.resource.data.get('nome', '').size() > 0 &&
+        request.resource.data.get('nome', '').size() <= 160 &&
+        request.resource.data.get('atualizadoEm', null) is timestamp;
     }
 
     // =========================================================================
@@ -76,29 +102,24 @@ service cloud.firestore {
     // =========================================================================
     match /empresas/{empresaId} {
       allow read: if isSuperAdmin() ||
-        isSameEmpresa(empresaId) ||
-        (isAuthenticated() && isAtivo() && resource.data.get('ownerId', '') == request.auth.uid) ||
-        (isAuthenticated() && isAtivo() && resource.data.get('criadoPor', '') == request.auth.uid);
+        isSameEmpresa(empresaId);
 
-      allow create: if isAuthenticated() &&
-        request.resource.data.get('nome', '') is string &&
-        request.resource.data.get('nome', '').size() > 0 &&
-        (
-          request.resource.data.get('ownerId', '') == request.auth.uid ||
-          request.resource.data.get('criadoPor', '') == request.auth.uid
-        );
+      // Novas empresas são criadas exclusivamente pelo endpoint de provisionamento
+      // usando Admin SDK; clientes não podem criar tenants diretamente.
+      allow create: if false;
 
-      allow update: if isSuperAdmin() || (
-        (
-          isEmpresaAdmin(empresaId) ||
-          (isAuthenticated() && isAtivo() && resource.data.get('ownerId', '') == request.auth.uid) ||
-          (isAuthenticated() && isAtivo() && resource.data.get('criadoPor', '') == request.auth.uid)
-        ) &&
+      allow update: if (isSuperAdmin() || (
+        isEmpresaAdmin(empresaId) &&
         request.resource.data.get('ownerId', '') == resource.data.get('ownerId', '') &&
         request.resource.data.get('criadoPor', '') == resource.data.get('criadoPor', '')
+      )) && (
+        identidadeEmManutencaoLiberada() || (
+          request.resource.data.get('ownerId', '') == resource.data.get('ownerId', '') &&
+          request.resource.data.get('responsavelAdministradorId', '') == resource.data.get('responsavelAdministradorId', '')
+        )
       );
 
-      allow delete: if isSuperAdmin();
+      allow delete: if isSuperAdmin() && identidadeEmManutencaoLiberada();
     }
     // =========================================================================
     // [FIM] MÓDULO: EMPRESAS
@@ -115,78 +136,41 @@ service cloud.firestore {
         )
       );
 
-      // Novo utilizador só pode criar o próprio perfil inicial sem privilégios elevados
-      allow create: if isSuperAdmin() || (
-        isAuthenticated() &&
-        request.auth.uid == userId &&
-        request.resource.data.get('superAdmin', false) == false &&
-        string(request.resource.data.get('role', 'vendedor')).lower() in ['vendedor', 'leitor', 'usuario'] &&
-        request.resource.data.get('empresaId', '') == ''
-      ) || (
-        isEmpresaAdmin(request.resource.data.get('empresaId', '')) &&
-        request.resource.data.get('superAdmin', false) == false &&
-        string(request.resource.data.get('role', '')).lower() in ['admin', 'vendedor', 'leitor']
-      );
+      // Perfis e vínculos são criados/removidos por fluxos server-side auditados.
+      allow create, delete: if false;
 
-      allow update: if isSuperAdmin() || (
-        isAuthenticated() && isAtivo() &&
-        getRole() == 'admin' &&
-        getEmpresaId() == resource.data.get('empresaId', '') &&
-        mantemMesmoEmpresaId() &&
-        mantemMesmoSuperAdmin()
-      ) || (
-        isAuthenticated() &&
-        request.auth.uid == userId &&
-        mantemMesmoEmpresaId() &&
-        mantemMesmoSuperAdmin() &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'role',
-          'empresaId',
-          'ativo',
-          'superAdmin'
-        ])
-      );
-
-      allow delete: if isSuperAdmin() || (
-        isAtivo() &&
-        getRole() == 'admin' &&
-        getEmpresaId() == resource.data.get('empresaId', '') &&
-        resource.data.get('superAdmin', false) == false
-      );
+      // O Client SDK só pode alterar o próprio nome. Admin e Root gerenciam
+      // identidade, tenant, papel e status por endpoints protegidos.
+      allow update: if podeAtualizarProprioNome(userId);
     }
     // =========================================================================
     // [FIM] MÓDULO: USUÁRIOS
     // =========================================================================
 
     // =========================================================================
+    // [INÍCIO] REGISTRO PRIVADO DE IDENTIDADE GLOBAL
+    // =========================================================================
+    match /identityEmailKeys/{identityKeyId} {
+      allow read, write: if false;
+    }
+
+    match /identityEmailKeyCoverage/{coverageId} {
+      allow read, write: if false;
+    }
+    // =========================================================================
+    // [FIM] REGISTRO PRIVADO DE IDENTIDADE GLOBAL
+    // =========================================================================
+
+    // =========================================================================
     // [INICIO] MÓDULO: CONVITES
     // =========================================================================
     match /convites/{conviteId} {
-      allow read: if isSuperAdmin() || (
-        isAuthenticated() && (
-          isSameEmpresa(resource.data.get('empresaId', '')) ||
-          (
-            resource.data.get('email', '') is string &&
-            resource.data.get('email', '').lower() == string(request.auth.token.get('email', '')).lower()
-          )
-        )
-      );
+      // A listagem usa o endpoint autenticado, que retorna apenas metadados.
+      // Bloqueia leitura de documentos completos, inclusive hashes e tokens legados.
+      allow read: if false;
 
-      allow create: if isSuperAdmin() || (
-        isEmpresaAdmin(request.resource.data.get('empresaId', '')) &&
-        request.resource.data.get('email', '') is string &&
-        request.resource.data.get('email', '').size() > 3 &&
-        string(request.resource.data.get('role', '')).lower() in ['admin', 'vendedor', 'leitor'] &&
-        request.resource.data.get('status', 'pendente') == 'pendente'
-      );
-
-      allow update: if isSuperAdmin() || (
-        isEmpresaAdmin(resource.data.get('empresaId', '')) &&
-        mantemMesmoEmpresaId() &&
-        request.resource.data.get('email', '') == resource.data.get('email', '')
-      );
-
-      allow delete: if isSuperAdmin() || isEmpresaAdmin(resource.data.get('empresaId', ''));
+      // Criação e rotação são executadas exclusivamente pelo endpoint Admin SDK.
+      allow create, update, delete: if false;
     }
     // =========================================================================
     // [FIM] MÓDULO: CONVITES
@@ -206,8 +190,30 @@ service cloud.firestore {
       allow create: if isAuthenticated() &&
         request.resource.data.get('usuarioId', '') == request.auth.uid &&
         request.resource.data.get('status', '') == 'pendente' &&
-        request.resource.data.get('empresaId', '') is string &&
-        request.resource.data.get('empresaId', '').size() > 0;
+        isSolicitanteVinculadoAoTenant(request.resource.data.get('empresaId', '')) &&
+        request.resource.data.keys().hasAll([
+          'usuarioId',
+          'nome',
+          'email',
+          'empresaId',
+          'mensagem',
+          'status',
+          'criadoEm'
+        ]) &&
+        request.resource.data.keys().hasOnly([
+          'usuarioId',
+          'nome',
+          'email',
+          'empresaId',
+          'mensagem',
+          'status',
+          'criadoEm'
+        ]) &&
+        request.resource.data.get('nome', '') is string &&
+        request.resource.data.get('email', '') is string &&
+        request.resource.data.get('mensagem', '') is string &&
+        request.resource.data.get('mensagem', '').size() <= 500 &&
+        request.resource.data.get('criadoEm', null) is timestamp;
 
       allow update: if isSuperAdmin() || (
         isEmpresaAdmin(resource.data.get('empresaId', '')) &&

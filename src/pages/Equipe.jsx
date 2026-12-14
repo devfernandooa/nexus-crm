@@ -93,6 +93,13 @@ function formatarRole(role) {
   return role || 'Membro';
 }
 
+function membroEstaAtivoOperacionalmente(membro) {
+  if (membro?.statusEquipe === 'removido') return false;
+  if (membro?.statusEquipe === 'ativo') return true;
+  if (membro?.statusEquipe === 'inativo') return false;
+  return membro?.ativo !== false;
+}
+
 /**
  * Componente principal da página de Gestão de Equipa.
  *
@@ -247,7 +254,7 @@ export default function Equipe() {
     return membros.filter(
       (m) =>
         m.id !== origemId &&
-        m.ativo !== false &&
+        membroEstaAtivoOperacionalmente(m) &&
         ['admin', 'vendedor'].includes(String(m.role || '').toLowerCase())
     );
   }, [membros, redistribuicaoModal.membroOrigem]);
@@ -330,7 +337,7 @@ export default function Equipe() {
     );
 
     if (resultado.sucesso) {
-      toast.success('Convite gerado com sucesso!');
+      await copiarLinkConvite(resultado.token);
       setEmailConvite('');
       setRoleConvite('vendedor');
       setIsInviteModalOpen(false);
@@ -338,6 +345,17 @@ export default function Equipe() {
       toast.error(resultado.erro || 'Não foi possível criar o convite.');
     }
     setEnviandoConvite(false);
+  }
+
+  async function copiarLinkConvite(token) {
+    const link = new URL('/cadastro', window.location.origin);
+    link.searchParams.set('token', token);
+    try {
+      await navigator.clipboard.writeText(link.toString());
+      toast.success('Link seguro do convite copiado. Compartilhe-o com o destinatário.');
+    } catch {
+      window.prompt('Copie e compartilhe este link. Ele contém o token secreto do convite:', link.toString());
+    }
   }
 
   /**
@@ -348,13 +366,12 @@ export default function Equipe() {
    * @returns {Promise<void>}
    */
   async function handleCopiarConvite(convite) {
-    const texto = `Convite Nexus Hub (${nomeEquipe}) — E-mail: ${convite.email} | Função: ${formatarRole(convite.role)}`;
-    try {
-      await navigator.clipboard.writeText(texto);
-      toast.success('Dados do convite copiados!');
-    } catch {
-      toast.error('Não foi possível copiar automaticamente.');
+    const resultado = await reenviarConvite(convite.id, convite.tokenVersion, dadosUsuario);
+    if (!resultado.sucesso) {
+      toast.error(resultado.erro || 'Não foi possível gerar um novo link de convite.');
+      return;
     }
+    await copiarLinkConvite(resultado.token);
   }
 
   /**
@@ -367,9 +384,9 @@ export default function Equipe() {
   async function handleReenviarConvite(convite) {
     if (!convite?.id) return;
     setReenviandoId(convite.id);
-    const resultado = await reenviarConvite(convite.id, dadosUsuario, convite);
+    const resultado = await reenviarConvite(convite.id, convite.tokenVersion, dadosUsuario);
     if (resultado.sucesso) {
-      toast.success(`Convite reenviado para ${convite.email}!`);
+      await copiarLinkConvite(resultado.token);
     } else {
       toast.error(resultado.erro || 'Erro ao reenviar convite.');
     }
@@ -389,7 +406,7 @@ export default function Equipe() {
       return;
     }
 
-    const proximoStatus = membro.ativo === false ? true : false;
+    const proximoStatus = !membroEstaAtivoOperacionalmente(membro);
     setAlternandoId(membro.id);
     const res = await alternarStatusMembro(
       membro.id,
@@ -461,7 +478,6 @@ export default function Equipe() {
       aberto: true,
       tipo: 'convite',
       id: convite.id,
-      snapshot: convite,
       titulo: 'Cancelar Convite',
       mensagem: `Deseja cancelar o convite pendente para ${convite.email}?`,
       textoBotao: 'Sim, cancelar',
@@ -547,7 +563,7 @@ export default function Equipe() {
       const primeiroCandidato = membros.find(
         (m) =>
           m.id !== membro.id &&
-          m.ativo !== false &&
+          membroEstaAtivoOperacionalmente(m) &&
           ['admin', 'vendedor'].includes(String(m.role || '').toLowerCase())
       );
 
@@ -660,8 +676,7 @@ export default function Equipe() {
     } else if (confirmacao.tipo === 'convite') {
       const resultado = await cancelarConvite(
         confirmacao.id,
-        dadosUsuario,
-        confirmacao.snapshot
+        dadosUsuario
       );
       if (resultado.sucesso) {
         toast.success('Convite cancelado.');
@@ -897,7 +912,7 @@ export default function Equipe() {
             ) : (
               membrosFiltrados.map((membro) => {
                 const isAdmin = String(membro.role || '').toLowerCase() === 'admin';
-                const estaAtivo = membro.ativo !== false;
+                const estaAtivo = membroEstaAtivoOperacionalmente(membro);
                 return (
                   <div
                     key={membro.id}
@@ -1033,7 +1048,7 @@ export default function Equipe() {
                       type="button"
                       onClick={() => handleCopiarConvite(convite)}
                       className="p-1.5 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-500/10 transition-colors cursor-pointer"
-                      title="Copiar convite"
+                      title="Gerar um novo link e copiar (invalida o link anterior)"
                     >
                       <Copy size={15} />
                     </button>
@@ -1042,7 +1057,7 @@ export default function Equipe() {
                       disabled={reenviandoId === convite.id}
                       onClick={() => handleReenviarConvite(convite)}
                       className="p-1.5 text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 rounded-lg hover:bg-amber-50 dark:hover:bg-amber-500/10 transition-colors cursor-pointer"
-                      title="Reenviar convite"
+                      title="Rotacionar o token e copiar o novo link"
                     >
                       <RotateCw size={15} className={reenviandoId === convite.id ? 'animate-spin' : ''} />
                     </button>
@@ -1192,7 +1207,6 @@ export default function Equipe() {
               className={SELECT_PADRAO_CLASS}
             >
               <option value="vendedor">Vendedor</option>
-              <option value="admin">Administrador</option>
               <option value="leitor">Somente Leitura</option>
             </select>
           </div>
@@ -1248,9 +1262,10 @@ export default function Equipe() {
               <input
                 type="email"
                 value={formEdicao.email}
-                onChange={(e) => setFormEdicao((prev) => ({ ...prev, email: e.target.value }))}
+                readOnly
                 className={INPUT_PADRAO_CLASS}
                 required
+                title="O e-mail está vinculado à identidade global e não pode ser alterado aqui."
               />
             </div>
 

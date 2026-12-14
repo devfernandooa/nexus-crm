@@ -5,10 +5,12 @@ on:
     branches:
       - main
       - dev
+      - developer
   pull_request:
     branches:
       - main
       - dev
+      - developer
 
 jobs:
   qualidade-e-build:

@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { validarAssinaturaMeta } from '../../api/_webhookGuard.js';

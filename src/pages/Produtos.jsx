@@ -9,6 +9,7 @@
  * @module pages/Produtos
  */
 
+import { useListaPorEscopo } from '@/hooks/useListaPorEscopo';
 import { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '@/hooks/useAuth';
 import {
@@ -68,8 +69,7 @@ function normalizarTipo(tipo = 'Produto') {
  */
 export default function Produtos() {
   const { dadosUsuario } = useAuth();
-  const [produtos, setProdutos] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [produtos, setProdutos, loading] = useListaPorEscopo(dadosUsuario?.empresaId);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const [idParaDeletar, setIdParaDeletar] = useState(null);
@@ -89,12 +89,10 @@ export default function Produtos() {
     if (!dadosUsuario?.empresaId) return;
 
     let ativo = true;
-    setLoading(true);
 
     const unsubscribe = escutarProdutos(dadosUsuario.empresaId, (lista) => {
       if (ativo) {
         setProdutos(lista);
-        setLoading(false);
       }
     });
 
@@ -102,7 +100,7 @@ export default function Produtos() {
       ativo = false;
       unsubscribe();
     };
-  }, [dadosUsuario?.empresaId]);
+  }, [dadosUsuario?.empresaId, setProdutos]);
 
   /**
    * Calcula os totais de itens, produtos e serviços do catálogo.

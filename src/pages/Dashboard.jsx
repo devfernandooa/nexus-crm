@@ -273,24 +273,18 @@ export default function Dashboard() {
     configBoiEmpresa?.uf || dadosEmpresa?.estado || 'BA'
   ).toUpperCase();
 
-  const [cotacaoBoi, setCotacaoBoi] = useState({
-    carregando: false,
-    dados: null,
-    aviso: '',
-  });
+  const [resultadoBoi, setCotacaoBoi] = useState(null);
+  const cotacaoBoi = resultadoBoi?.uf === gadgetBoiUf
+    ? resultadoBoi
+    : { carregando: gadgetBoiAtivo, dados: null, aviso: '' };
 
   useEffect(() => {
-    if (!gadgetBoiAtivo) {
-      setCotacaoBoi({ carregando: false, dados: null, aviso: '' });
-      return;
-    }
-
+    if (!gadgetBoiAtivo) return;
     let ativo = true;
-    setCotacaoBoi((prev) => ({ ...prev, carregando: true, aviso: '' }));
-
     buscarCotacaoBoiGordo(gadgetBoiUf).then((res) => {
       if (!ativo) return;
       setCotacaoBoi({
+        uf: gadgetBoiUf,
         carregando: false,
         dados: res.dados,
         aviso: res.aviso || '',
@@ -310,11 +304,12 @@ export default function Dashboard() {
    */
   async function handleAtualizarCotacaoBoi() {
     if (!gadgetBoiAtivo) return;
-    setCotacaoBoi((prev) => ({ ...prev, carregando: true, aviso: '' }));
+    setCotacaoBoi({ ...cotacaoBoi, uf: gadgetBoiUf, carregando: true, aviso: '' });
     const res = await buscarCotacaoBoiGordo(gadgetBoiUf, {
       forcarAtualizacao: true,
     });
-    setCotacaoBoi({
+    setCotacaoBoi((atual) => atual?.uf !== gadgetBoiUf ? atual : {
+      uf: gadgetBoiUf,
       carregando: false,
       dados: res.dados,
       aviso: res.aviso || '',

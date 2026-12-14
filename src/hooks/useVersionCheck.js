@@ -11,7 +11,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 
-const VERSAO_ATUAL = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0';
+export const VERSAO_ATUAL = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0';
 
 /**
  * Verifica periodicamente se há uma versão mais recente publicada em `/version.json`.

@@ -7,11 +7,13 @@
 
 /* eslint-disable react-refresh/only-export-components */
 import { createContext, useState, useEffect, useMemo, useCallback } from 'react';
-import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { onIdTokenChanged, signOut } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
 import toast from 'react-hot-toast';
 import { auth, db } from '@/firebase-config';
 import { useInactivityLogout } from '@/hooks/useInactivityLogout';
+import { obterCadastroPendente } from '@/services/authService';
+import { resolverEstadoSessao } from '@/utils/authSession';
 
 /**
  * Tempo limite de inatividade antes de encerrar a sessão automaticamente (30 minutos).
@@ -48,37 +50,69 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [dadosUsuario, setDadosUsuario] = useState(null);
   const [dadosEmpresa, setDadosEmpresa] = useState(null);
-  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [estadoEmpresa, setEstadoEmpresa] = useState({
+    empresaId: '',
+    loaded: false,
+    exists: false,
+    error: false,
+  });
+  const [superAdminClaim, setSuperAdminClaim] = useState(false);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [profileLoaded, setProfileLoaded] = useState(false);
+  const [profileError, setProfileError] = useState(false);
+  const [claimsLoading, setClaimsLoading] = useState(false);
+  const [pendingSignup, setPendingSignup] = useState(false);
+  const [profileAttempt, setProfileAttempt] = useState(0);
+  const [empresaAttempt, setEmpresaAttempt] = useState(0);
 
   useEffect(() => {
     let active = true;
+    let authEventId = 0;
+    let currentUid = null;
 
-    const unsubscribeAuth = onAuthStateChanged(auth, async (usuario) => {
+    const unsubscribeAuth = onIdTokenChanged(auth, async (usuario) => {
       if (!active) return;
+      const currentEventId = ++authEventId;
+      const nextUid = usuario?.uid || null;
+      const identidadeAlterada = nextUid !== currentUid;
+      currentUid = nextUid;
 
       setUser(usuario);
+      setAuthLoading(false);
 
       if (!usuario) {
         setDadosUsuario(null);
         setDadosEmpresa(null);
-        setIsSuperAdmin(false);
-        setLoading(false);
+        setEstadoEmpresa({ empresaId: '', loaded: true, exists: false, error: false });
+        setSuperAdminClaim(false);
+        setPendingSignup(false);
+        setProfileLoaded(true);
+        setProfileError(false);
+        setClaimsLoading(false);
         return;
       }
 
-      setLoading(true);
+      if (identidadeAlterada) {
+        setDadosUsuario(null);
+        setDadosEmpresa(null);
+        setEstadoEmpresa({ empresaId: '', loaded: false, exists: false, error: false });
+        setSuperAdminClaim(false);
+        setPendingSignup(Boolean(obterCadastroPendente(usuario.uid)));
+        setProfileLoaded(false);
+        setProfileError(false);
+      }
+      setClaimsLoading(true);
 
       try {
-        const tokenResult = await usuario.getIdTokenResult(true);
-        if (active) {
-          setIsSuperAdmin(Boolean(tokenResult.claims?.superAdmin));
+        const tokenResult = await usuario.getIdTokenResult();
+        if (active && currentEventId === authEventId) {
+          setSuperAdminClaim(tokenResult.claims?.superAdmin === true);
         }
       } catch (error) {
         console.error('Erro ao atualizar token de autenticação:', error);
-        if (active) {
-          setIsSuperAdmin(false);
-        }
+        if (active && currentEventId === authEventId) setSuperAdminClaim(false);
+      } finally {
+        if (active && currentEventId === authEventId) setClaimsLoading(false);
       }
     });
 
@@ -111,23 +145,24 @@ export function AuthProvider({ children }) {
         if (snapshot.exists()) {
           const data = snapshot.data();
           setDadosUsuario({
-            id: snapshot.id,
             ...data,
-            ativo: data?.ativo !== false,
+            id: snapshot.id,
           });
         } else {
           console.warn('Documento do usuário não encontrado no Firestore.');
           setDadosUsuario(null);
           setDadosEmpresa(null);
         }
-        setLoading(false);
+        setProfileError(false);
+        setProfileLoaded(true);
       },
       (error) => {
         if (!ativo) return;
         console.error('Erro ao buscar usuário:', error.message);
         setDadosUsuario(null);
         setDadosEmpresa(null);
-        setLoading(false);
+        setProfileError(true);
+        setProfileLoaded(true);
       }
     );
 
@@ -135,21 +170,29 @@ export function AuthProvider({ children }) {
       ativo = false;
       unsubscribeUser();
     };
-  }, [user?.uid]);
+  }, [user?.uid, profileAttempt]);
 
   useEffect(() => {
     let ativo = true;
-    const empresaId = dadosUsuario?.empresaId;
+    const empresaId = typeof dadosUsuario?.empresaId === 'string'
+      ? dadosUsuario.empresaId.trim()
+      : '';
 
-    if (!empresaId || dadosUsuario?.ativo === false) {
+    if (!empresaId || dadosUsuario?.ativo !== true || superAdminClaim) {
       queueMicrotask(() => {
-        if (ativo) setDadosEmpresa(null);
+        if (ativo) {
+          setDadosEmpresa(null);
+          setEstadoEmpresa({ empresaId, loaded: true, exists: false, error: false });
+        }
       });
       return () => {
         ativo = false;
       };
     }
 
+    queueMicrotask(() => {
+      if (ativo) setDadosEmpresa(null);
+    });
     const empresaRef = doc(db, 'empresas', empresaId);
 
     const unsubscribeEmpresa = onSnapshot(
@@ -161,11 +204,13 @@ export function AuthProvider({ children }) {
         } else {
           setDadosEmpresa(null);
         }
+        setEstadoEmpresa({ empresaId, loaded: true, exists: snapshot.exists(), error: false });
       },
       (error) => {
         if (!ativo) return;
         console.error('Erro ao buscar empresa:', error.message);
         setDadosEmpresa(null);
+        setEstadoEmpresa({ empresaId, loaded: true, exists: false, error: true });
       }
     );
 
@@ -173,7 +218,15 @@ export function AuthProvider({ children }) {
       ativo = false;
       unsubscribeEmpresa();
     };
-  }, [dadosUsuario?.empresaId, dadosUsuario?.ativo]);
+  }, [dadosUsuario?.empresaId, dadosUsuario?.ativo, superAdminClaim, empresaAttempt]);
+
+  const retryProfile = useCallback(() => {
+    setProfileError(false);
+    setProfileLoaded(false);
+    setProfileAttempt((attempt) => attempt + 1);
+    setEmpresaAttempt((attempt) => attempt + 1);
+    setEstadoEmpresa((estado) => ({ ...estado, loaded: false, error: false }));
+  }, []);
 
   /**
    * Encerra a sessão no Firebase Auth e exibe feedback apropriado ao usuário.
@@ -187,7 +240,8 @@ export function AuthProvider({ children }) {
       await signOut(auth);
       setDadosUsuario(null);
       setDadosEmpresa(null);
-      setIsSuperAdmin(false);
+      setSuperAdminClaim(false);
+      setPendingSignup(false);
 
       if (isInatividade) {
         toast.error('Sua sessão expirou por inatividade. Faça login novamente.', {
@@ -208,9 +262,20 @@ export function AuthProvider({ children }) {
     [dadosEmpresa]
   );
 
-  if (loading) {
-    return <div className="flex h-screen items-center justify-center">Carregando sessão...</div>;
-  }
+  const authStatus = resolverEstadoSessao({
+    user,
+    profile: dadosUsuario,
+    superAdminClaim,
+    pendingSignup,
+    profileLoaded: !authLoading && profileLoaded && !claimsLoading,
+    profileError,
+    empresaIdCarregada: estadoEmpresa.empresaId,
+    empresaLoaded: estadoEmpresa.loaded,
+    empresaExists: estadoEmpresa.exists,
+    empresaError: estadoEmpresa.error,
+  });
+  const loading = authLoading || authStatus === 'loading';
+  const isSuperAdmin = authStatus === 'authenticated' && superAdminClaim;
 
   return (
     <AuthContext.Provider
@@ -221,6 +286,10 @@ export function AuthProvider({ children }) {
         cadastroEmpresaCompleto,
         isSuperAdmin,
         loading,
+        authStatus,
+        profileError,
+        pendingSignup,
+        retryProfile,
         handleLogout,
       }}
     >

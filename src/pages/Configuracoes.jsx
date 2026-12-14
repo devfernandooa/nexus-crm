@@ -9,7 +9,7 @@
  * @module pages/Configuracoes
  */
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useSearchParams, useLocation } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
 import { useTheme } from '@/hooks/useTheme';
@@ -119,16 +119,20 @@ export default function Configuracoes() {
   const [gadgetBoiUf, setGadgetBoiUf] = useState('BA');
   const [salvandoGadgetBoi, setSalvandoGadgetBoi] = useState(false);
 
-  useEffect(() => {
-    const abaQuery = searchParams.get('aba') || location.state?.aba;
-    if (abaQuery && ['conta', 'empresa', 'seguranca', 'preferencias'].includes(abaQuery)) {
-      setAbaAtiva(abaQuery);
-    } else if (!cadastroEmpresaCompleto && dadosUsuario?.empresaId) {
-      setAbaAtiva('empresa');
-    }
-  }, [searchParams, location.state, cadastroEmpresaCompleto, dadosUsuario?.empresaId]);
+  const abaQuery = searchParams.get('aba') || location.state?.aba;
+  const abaSolicitada = ['conta', 'empresa', 'seguranca', 'preferencias'].includes(abaQuery)
+    ? abaQuery
+    : !cadastroEmpresaCompleto && dadosUsuario?.empresaId ? 'empresa' : null;
+  const [origemAba, setOrigemAba] = useState(null);
+  if (origemAba?.key !== location.key || origemAba?.aba !== abaSolicitada) {
+    setOrigemAba({ key: location.key, aba: abaSolicitada });
+    if (abaSolicitada) setAbaAtiva(abaSolicitada);
+  }
 
-  useEffect(() => {
+  const [origemFormulario, setOrigemFormulario] = useState(null);
+  if (!origemFormulario || origemFormulario.user !== user ||
+      origemFormulario.dadosUsuario !== dadosUsuario || origemFormulario.dadosEmpresa !== dadosEmpresa) {
+    setOrigemFormulario({ user, dadosUsuario, dadosEmpresa });
     if (user?.email) {
       setEmailPerfil(user.email);
     }
@@ -179,7 +183,7 @@ export default function Configuracoes() {
       setGadgetBoiAtivo(Boolean(configBoi?.ativo));
       setGadgetBoiUf(String(configBoi?.uf || dadosEmpresa.estado || 'BA').toUpperCase());
     }
-  }, [user, dadosUsuario, dadosEmpresa]);
+  }
 
   /**
    * Valida os campos obrigatórios de uma etapa do cadastro progressivo da empresa.

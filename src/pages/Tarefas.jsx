@@ -9,6 +9,7 @@
  * @module pages/Tarefas
  */
 
+import { useListaPorEscopo } from '@/hooks/useListaPorEscopo';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useAuth } from '@/hooks/useAuth';
 import {
@@ -178,8 +179,9 @@ function verificarVencida(tarefa, agora = new Date()) {
  */
 export default function Tarefas() {
   const { user, dadosUsuario } = useAuth();
-  const [tarefas, setTarefas] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [tarefas, setTarefas, loading] = useListaPorEscopo(
+    dadosUsuario?.empresaId && user?.uid && JSON.stringify([dadosUsuario.empresaId, user.uid])
+  );
   const [agora, setAgora] = useState(() => new Date());
 
   // Visualização e filtros
@@ -230,18 +232,16 @@ export default function Tarefas() {
   useEffect(() => {
     if (!dadosUsuario?.empresaId || !user?.uid) return;
 
-    setLoading(true);
     const unsubscribe = escutarTarefas(
       dadosUsuario.empresaId,
       user.uid,
       (lista) => {
         setTarefas(lista);
-        setLoading(false);
       }
     );
 
     return () => unsubscribe();
-  }, [dadosUsuario?.empresaId, user?.uid]);
+  }, [dadosUsuario?.empresaId, user?.uid, setTarefas]);
 
   // Alertas calculados a partir de construirAlertasTarefas
   const alertasAtivos = useMemo(() => {

@@ -6,26 +6,21 @@
  * @module scripts/criar-admin-emulator
  */
 
-import { initializeApp } from 'firebase/app';
+import { initializeGuardedAdminApp, initializeGuardedClientFirebase } from './_localEmulatorGuard.mjs';
+import { randomUUID } from 'node:crypto';
+import { getFirestore as getAdminFirestore, FieldValue } from 'firebase-admin/firestore';
 import {
-  getAuth,
-  connectAuthEmulator,
+  acquireIdentityMaintenanceLock,
+  identityCoverageReference,
+  loadIdentityKeyConfig,
+  releaseIdentityMaintenanceLock,
+  reserveIdentityInTransaction,
+} from '../api/_identity.js';
+import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   updateProfile,
 } from 'firebase/auth';
-import {
-  getFirestore,
-  connectFirestoreEmulator,
-  doc,
-  setDoc,
-  serverTimestamp,
-} from 'firebase/firestore';
-
-const FIRESTORE_HOST = process.env.FIRESTORE_EMULATOR_HOST_IP || '127.0.0.1';
-const FIRESTORE_PORT = Number(process.env.FIRESTORE_EMULATOR_PORT || 8080);
-const AUTH_URL = process.env.FIREBASE_AUTH_EMULATOR_URL || 'http://127.0.0.1:9099';
-const PROJECT_ID = process.env.VITE_FIREBASE_PROJECT_ID || 'nexus-c66e3';
 
 const ADMIN_USUARIO = {
   nome: 'Fernando Almeida',
@@ -55,22 +50,29 @@ const DADOS_EMPRESA = {
     { id: 'ganho', nome: 'Ganho', tipo: 'ganho', cor: 'emerald' },
     { id: 'perdido', nome: 'Perdido', tipo: 'perdido', cor: 'rose' },
   ],
-  atualizadoEm: serverTimestamp(),
 };
 
-const app = initializeApp({
-  apiKey: 'demo-emulator-api-key',
-  authDomain: `${PROJECT_ID}.firebaseapp.com`,
-  projectId: PROJECT_ID,
-  storageBucket: `${PROJECT_ID}.appspot.com`,
-  appId: '1:000000000000:web:emulator',
+const { auth } = initializeGuardedClientFirebase({
+  operation: 'write',
+  requireAuth: true,
+  confirmationFlag: '--confirm-emulator-seed',
 });
+const adminApp = initializeGuardedAdminApp({
+  requireAuth: true,
+  confirmationFlag: '--confirm-emulator-seed',
+});
+const adminDb = getAdminFirestore(adminApp);
+const identityKeyConfig = loadIdentityKeyConfig(process.env);
 
-const auth = getAuth(app);
-const db = getFirestore(app);
-
-connectAuthEmulator(auth, AUTH_URL, { disableWarnings: true });
-connectFirestoreEmulator(db, FIRESTORE_HOST, FIRESTORE_PORT);
+async function exigirCoberturaLegadaVazia() {
+  const snapshot = await identityCoverageReference(adminDb).get();
+  const coverage = snapshot.data() || {};
+  if (!snapshot.exists || coverage.schemaVersion !== 1 || coverage.status !== 'complete' ||
+      coverage.hmacKeyVersion !== identityKeyConfig.keyVersion ||
+      coverage.legacyProfileCount !== 0 || coverage.indexedLegacyProfileCount !== 0) {
+    throw new Error('Seed bloqueado: exige marcador de cobertura completo e zero perfis legados.');
+  }
+}
 
 /**
  * Garante a existência da conta no Auth Emulator e retorna o `User` autenticado.
@@ -108,32 +110,45 @@ async function obterOuCriarContaAdmin() {
  * @returns {Promise<void>}
  */
 async function criarAdminNoEmulador() {
+  const maintenanceOwner = await acquireIdentityMaintenanceLock(adminDb, identityKeyConfig, {
+    ownerId: 'seed-emulator', runId: randomUUID(), operation: 'seed_emulator',
+  });
+  await exigirCoberturaLegadaVazia();
   const user = await obterOuCriarContaAdmin();
-
-  await setDoc(
-    doc(db, 'usuarios', user.uid),
-    {
+  const profile = {
       uid: user.uid,
       nome: ADMIN_USUARIO.nome,
       email: ADMIN_USUARIO.email,
+      emailNormalizado: ADMIN_USUARIO.email.trim().toLowerCase(),
+      tipoIdentidade: 'auth',
       role: ADMIN_USUARIO.role,
       cargo: ADMIN_USUARIO.cargo,
       telefone: ADMIN_USUARIO.telefone,
       empresaId: EMPRESA_ID,
       nomeEmpresa: DADOS_EMPRESA.nome,
       ativo: true,
-      dataCriacao: serverTimestamp(),
-    },
-    { merge: true }
-  );
+      superAdmin: false,
+      dataCriacao: FieldValue.serverTimestamp(),
+    };
+  const empresaRef = adminDb.collection('empresas').doc(EMPRESA_ID);
+  await adminDb.runTransaction(async (tx) => {
+    await tx.get(empresaRef);
+    await reserveIdentityInTransaction(tx, adminDb, {
+      email: profile.emailNormalizado,
+      keyConfig: identityKeyConfig,
+      candidate: { uid: user.uid, empresaId: EMPRESA_ID, isRoot: false },
+      profile,
+      maintenanceOwner,
+    });
+    tx.set(empresaRef, { ...DADOS_EMPRESA, atualizadoEm: FieldValue.serverTimestamp() }, { merge: true });
+  });
 
-  await setDoc(doc(db, 'empresas', EMPRESA_ID), DADOS_EMPRESA, { merge: true });
+  await releaseIdentityMaintenanceLock(adminDb, maintenanceOwner);
 
   console.log('Admin criado com sucesso no emulador!');
   console.log(`UID: ${user.uid}`);
   console.log(`Nome: ${ADMIN_USUARIO.nome}`);
   console.log(`E-mail: ${ADMIN_USUARIO.email}`);
-  console.log(`Senha: ${ADMIN_USUARIO.senha}`);
   console.log(`Empresa ID: ${EMPRESA_ID}`);
 }
 

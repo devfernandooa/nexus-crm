@@ -5,10 +5,13 @@
  */
 
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { signInWithEmailAndPassword } from 'firebase/auth';
 import { auth } from '../firebase-config';
+import { obterCadastroPendente } from '../services/authService';
+import { resolverDestinoPosLogin } from '@/utils/authSession';
 import AuthLayout from '../components/layouts/AuthLayout';
+import { VERSAO_ATUAL } from '@/hooks/useVersionCheck';
 import { Mail, Lock, Eye, EyeOff } from 'lucide-react';
 import ModalRecuperarSenha from '@/components/ui/ModalRecuperarSenha';
 
@@ -25,10 +28,12 @@ export default function Login() {
     const [infoAtalho, setInfoAtalho] = useState('');
     const [loading, setLoading] = useState(false);
     const navigate = useNavigate();
+    const [searchParams] = useSearchParams();
+    const tokenConvite = (searchParams.get('token') || searchParams.get('convite') || '').trim();
     const [isModalRecuperarOpen, setIsModalRecuperarOpen] = useState(false);
 
     /**
-     * Autentica o utilizador no Firebase Auth e navega para `/app`.
+     * Autentica o usuário e retoma um cadastro público pendente, quando houver.
      *
      * @async
      * @param {import('react').FormEvent} e - Evento de submissão do formulário.
@@ -40,8 +45,11 @@ export default function Login() {
         setInfoAtalho('');
         setLoading(true);
         try {
-            await signInWithEmailAndPassword(auth, email.trim(), senha);
-            navigate('/app');
+            const credencial = await signInWithEmailAndPassword(auth, email.trim(), senha);
+            const cadastroPendente = obterCadastroPendente(credencial.user.uid);
+            navigate(tokenConvite
+                ? `/cadastro?token=${encodeURIComponent(tokenConvite)}`
+                : resolverDestinoPosLogin(cadastroPendente));
         } catch (err) {
             const code = err?.code || '';
             if (code === 'auth/too-many-requests') {
@@ -80,7 +88,7 @@ export default function Login() {
             leftTitle="Bem-vindo ao Nexus Hub!"
             leftDescription="Ainda não possui uma conta? Junte-se a nós e comece a gerenciar seus relacionamentos."
             linkText="Cadastre-se"
-            linkTo="/cadastro"
+            linkTo={tokenConvite ? `/cadastro?token=${encodeURIComponent(tokenConvite)}` : '/cadastro'}
         >
             <div className="mb-6 sm:mb-8 text-left min-w-0">
                 <h3 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mb-1.5">
@@ -247,6 +255,10 @@ export default function Login() {
                     {loading ? 'Entrando...' : 'ENTRAR'}
                 </button>
             </form>
+
+            <p className="mt-3 text-center text-xs text-slate-500 dark:text-slate-400">
+                Versão {VERSAO_ATUAL}
+            </p>
 
             <ModalRecuperarSenha
                 isOpen={isModalRecuperarOpen}

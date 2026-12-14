@@ -1,6 +1,5 @@
-import { initializeApp } from 'firebase/app';
+import { initializeGuardedClientFirebase } from './_localEmulatorGuard.mjs';
 import {
-  getFirestore,
   collection,
   query,
   where,
@@ -9,20 +8,11 @@ import {
   doc,
 } from 'firebase/firestore';
 
-// Substitua pelos dados do seu projeto (ou importe de um config local)
-const firebaseConfig = {
-  apiKey: process.env.VITE_FIREBASE_API_KEY || 'SUA_API_KEY',
-  authDomain: process.env.VITE_FIREBASE_AUTH_DOMAIN || 'SEU_AUTH_DOMAIN',
-  projectId: process.env.VITE_FIREBASE_PROJECT_ID || 'SEU_PROJECT_ID',
-  storageBucket: process.env.VITE_FIREBASE_STORAGE_BUCKET || 'SEU_STORAGE_BUCKET',
-  messagingSenderId: process.env.VITE_FIREBASE_MESSAGING_SENDER_ID || 'SEU_SENDER_ID',
-  appId: process.env.VITE_FIREBASE_APP_ID || 'SEU_APP_ID',
-};
-
 const EMPRESA_ID = ' agrotec-produtos-servicos-agropecuarios';
 
-// Mude para `true` SOMENTE após conferir a listagem no dry-run
-const EXECUTAR_EXCLUSAO = false;
+// A exclusão continua em dry-run por padrão; a flag é exigida também pelo guard.
+const FLAG_EXCLUSAO = '--confirm-emulator-delete';
+const EXECUTAR_EXCLUSAO = process.argv.includes(FLAG_EXCLUSAO);
 
 // Critérios de segurança: só apaga se bater com algum filtro de teste E tiver a mesma empresaId
 const TERMOS_TESTE = [
@@ -71,8 +61,10 @@ async function main() {
     process.exit(1);
   }
 
-  const app = initializeApp(firebaseConfig);
-  const db = getFirestore(app);
+  const { db } = initializeGuardedClientFirebase({
+    operation: EXECUTAR_EXCLUSAO ? 'write' : 'read',
+    confirmationFlag: EXECUTAR_EXCLUSAO ? FLAG_EXCLUSAO : null,
+  });
 
   const q = query(
     collection(db, 'contatos'),

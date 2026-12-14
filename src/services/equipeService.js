@@ -9,14 +9,14 @@
  * @module services/equipeService
  */
 
-import { db } from '@/firebase-config';
+import { auth, db } from '@/firebase-config';
+import { getIdToken } from 'firebase/auth';
 import {
   collection,
   addDoc,
   query,
   where,
   getDocs,
-  deleteDoc,
   doc,
   onSnapshot,
   updateDoc,
@@ -34,28 +34,11 @@ import {
 
 const COLECAO_EMPRESAS = 'empresas';
 const COLECAO_USUARIOS = 'usuarios';
-const COLECAO_CONVITES = 'convites';
 const COLECAO_NEGOCIOS = 'negocios';
 const COLECAO_SOLICITACOES = 'solicitacoesDesbloqueio';
-const PRAZO_CONVITE_MS = 7 * 24 * 60 * 60 * 1000;
 const ROLES_VALIDOS = new Set(['admin', 'vendedor', 'leitor']);
+const ROLES_CONVITE_VALIDOS = new Set(['vendedor', 'leitor']);
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-/**
- * Gera um token aleatório criptograficamente forte para convites de acesso.
- *
- * @returns {string} Token hexadecimal aleatório.
- */
-function gerarTokenConviteSeguro() {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '');
-  }
-  const bytes = new Uint8Array(24);
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    crypto.getRandomValues(bytes);
-  }
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-}
 
 /**
  * Verifica se o usuário autenticado possui permissão administrativa para gerenciar
@@ -161,9 +144,51 @@ export async function salvarNomeEquipe(empresaId, nomeEquipe, usuario = null) {
  * @async
  * @param {string} email - E-mail do convidado.
  * @param {string} empresaId - ID da empresa.
- * @param {'admin'|'vendedor'|'leitor'} role - Perfil atribuído.
+ * @param {'vendedor'|'leitor'} role - Perfil atribuído ao convidado.
  * @param {Object|null} [usuario=null] - Usuário autenticado que gerou o convite.
- * @returns {Promise<{sucesso: boolean, id?: string, token?: string, expiraEm?: Date, erro?: string}>}
+ * @returns {Promise<{sucesso: boolean, id?: string, token?: string, tokenVersion?: number, expiraEm?: string, erro?: string}>}
+ */
+async function solicitarConviteNoServidor(payload, { signal } = {}) {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sessao autenticada necessaria para gerenciar convites.');
+  const idToken = await getIdToken(user);
+  const response = await fetch('/api/convites', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(payload),
+    cache: 'no-store',
+    signal,
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok || body.sucesso !== true) {
+    throw new Error(body.mensagem || body.erro || 'Nao foi possivel processar o convite.');
+  }
+  return body;
+}
+
+async function solicitarMembroNoServidor(payload) {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sessão autenticada necessária para gerenciar membros.');
+  const idToken = await getIdToken(user);
+  const response = await fetch('/api/equipe-membros', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+    body: JSON.stringify(payload),
+    cache: 'no-store',
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok || body.sucesso !== true) {
+    throw new Error(body.mensagem || body.erro || 'Não foi possível processar o membro.');
+  }
+  return body;
+}
+
+/**
+ * Cria um convite pelo endpoint autenticado. O token retornado so deve ser exibido
+ * ou compartilhado nesta resposta e nunca persistido no cliente.
  */
 export async function criarConvite(email, empresaId, role, usuario = null) {
   try {
@@ -174,68 +199,25 @@ export async function criarConvite(email, empresaId, role, usuario = null) {
     const tenantId = usuario
       ? exigirContextoTenant(empresaId, usuario)
       : resolverEmpresaId(empresaId);
-    if (!tenantId) {
-      return { sucesso: false, erro: 'Empresa não identificada.' };
-    }
+    if (!tenantId) return { sucesso: false, erro: 'Empresa nao identificada.' };
 
     const emailLimpo = String(email || '').trim().toLowerCase();
-    if (!emailLimpo || !EMAIL_REGEX.test(emailLimpo)) {
-      return { sucesso: false, erro: 'Informe um e-mail válido para o convite.' };
+    if (!EMAIL_REGEX.test(emailLimpo)) {
+      return { sucesso: false, erro: 'Informe um e-mail valido para o convite.' };
     }
-
     const roleLimpo = String(role || 'vendedor').trim().toLowerCase();
-    const roleSeguro = ROLES_VALIDOS.has(roleLimpo) ? roleLimpo : 'vendedor';
-
-    const convitesRef = collection(db, COLECAO_CONVITES);
-    const q = query(
-      convitesRef,
-      where('email', '==', emailLimpo),
-      where('empresaId', '==', tenantId),
-      where('status', '==', 'pendente')
-    );
-    const snapshot = await getDocs(q);
-
-    if (!snapshot.empty) {
-      return { sucesso: false, erro: 'Este e-mail já possui um convite pendente.' };
+    if (!ROLES_CONVITE_VALIDOS.has(roleLimpo)) {
+      return { sucesso: false, erro: 'Papel de convite invalido.' };
     }
 
-    const token = gerarTokenConviteSeguro();
-    const expiraEm = new Date(Date.now() + PRAZO_CONVITE_MS);
-
-    const dadosConvite = {
-      email: emailLimpo,
-      empresaId: tenantId,
-      role: roleSeguro,
-      token,
-      status: 'pendente',
-      usoUnico: true,
-      expiraEm,
-      criadoPorUid: usuario?.uid || usuario?.id || null,
-      dataCriacao: serverTimestamp(),
+    const resposta = await solicitarConviteNoServidor({ action: 'create', email: emailLimpo, role: roleLimpo });
+    return {
+      sucesso: true,
+      id: resposta.conviteId,
+      token: resposta.token,
+      tokenVersion: resposta.tokenVersion,
+      expiraEm: resposta.expiraEm,
     };
-
-    const docRef = await addDoc(convitesRef, dadosConvite);
-
-    await registrarAuditoria({
-      empresaId: tenantId,
-      modulo: 'equipe',
-      acao: 'criar',
-      entidadeId: docRef.id,
-      entidadeNome: emailLimpo,
-      resumo: `Gerou convite de acesso (${roleSeguro}) para ${emailLimpo}.`,
-      usuario,
-      antes: null,
-      depois: {
-        id: docRef.id,
-        email: emailLimpo,
-        empresaId: tenantId,
-        role: roleSeguro,
-        status: 'pendente',
-        expiraEm: expiraEm.toISOString(),
-      },
-    });
-
-    return { sucesso: true, id: docRef.id, token, expiraEm };
   } catch (error) {
     return { sucesso: false, erro: error.message };
   }
@@ -256,9 +238,7 @@ export async function adicionarMembroEquipe(empresaId, dadosMembro, usuario = nu
       return { sucesso: false, erro: 'Apenas administradores podem adicionar membros.' };
     }
 
-    const tenantId = usuario
-      ? exigirContextoTenant(empresaId, usuario)
-      : resolverEmpresaId(empresaId);
+    const tenantId = usuario ? exigirContextoTenant(empresaId, usuario) : resolverEmpresaId(empresaId);
     if (!tenantId) return { sucesso: false, erro: 'Empresa não identificada.' };
 
     const nomeLimpo = String(dadosMembro?.nome || '').trim();
@@ -273,45 +253,16 @@ export async function adicionarMembroEquipe(empresaId, dadosMembro, usuario = nu
       return { sucesso: false, erro: 'Informe um e-mail válido para o membro.' };
     }
 
-    const usuariosRef = collection(db, COLECAO_USUARIOS);
-    const q = query(
-      usuariosRef,
-      where('email', '==', emailLimpo),
-      where('empresaId', '==', tenantId)
-    );
-    const snapshot = await getDocs(q);
-
-    if (!snapshot.empty) {
-      return { sucesso: false, erro: 'Já existe um membro com este e-mail nesta equipe.' };
-    }
-
-    const payload = {
+    const result = await solicitarMembroNoServidor({
+      action: 'createPlaceholder',
       nome: nomeLimpo,
       email: emailLimpo,
       telefone: telefoneLimpo,
       cargo: cargoLimpo,
       role: roleLimpo,
-      superAdmin: false,
-      empresaId: tenantId,
-      ativo: true,
-      dataCriacao: serverTimestamp(),
-    };
-
-    const docRef = await addDoc(usuariosRef, payload);
-
-    await registrarAuditoria({
-      empresaId: tenantId,
-      modulo: 'equipe',
-      acao: 'criar',
-      entidadeId: docRef.id,
-      entidadeNome: nomeLimpo,
-      resumo: `Adicionou o membro "${nomeLimpo}" (${emailLimpo}) como ${roleLimpo}.`,
-      usuario,
-      antes: null,
-      depois: { id: docRef.id, ...payload },
     });
 
-    return { sucesso: true, id: docRef.id };
+    return { sucesso: true, id: result.membroId, tipoIdentidade: 'placeholder' };
   } catch (error) {
     return { sucesso: false, erro: error.message };
   }
@@ -331,7 +282,9 @@ export function escutarEquipe(empresaId, callback) {
   const q = query(usuariosRef, where('empresaId', '==', tenantId));
 
   return onSnapshot(q, (snapshot) => {
-    const lista = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const lista = snapshot.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .filter((membro) => membro.statusEquipe !== 'removido');
     callback(lista);
   });
 }
@@ -346,136 +299,90 @@ export function escutarEquipe(empresaId, callback) {
 export function escutarConvites(empresaId, callback) {
   const tenantId = resolverEmpresaId(empresaId);
   if (!tenantId || typeof callback !== 'function') return () => { };
-  const convitesRef = collection(db, COLECAO_CONVITES);
-  const q = query(
-    convitesRef,
-    where('empresaId', '==', tenantId),
-    where('status', '==', 'pendente')
-  );
+  const controller = new AbortController();
+  let carregou = false;
+  let requisicaoAtiva = false;
+  const atualizar = async () => {
+    if (requisicaoAtiva || controller.signal.aborted) return;
+    requisicaoAtiva = true;
+    try {
+      const resultado = await solicitarConviteNoServidor({ action: 'list' }, { signal: controller.signal });
+      if (!controller.signal.aborted) {
+        const lista = Array.isArray(resultado.convites)
+          ? resultado.convites.filter((convite) => convite.empresaId === tenantId)
+          : [];
+        callback(lista);
+        carregou = true;
+      }
+    } catch {
+      if (!carregou && !controller.signal.aborted) callback([]);
+    } finally {
+      requisicaoAtiva = false;
+    }
+  };
 
-  return onSnapshot(q, (snapshot) => {
-    const lista = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
-    callback(lista);
-  });
+  void atualizar();
+  const timer = setInterval(atualizar, 15_000);
+  return () => {
+    clearInterval(timer);
+    controller.abort();
+  };
 }
 
 /**
- * Cancela/remove um convite pendente e registra o evento na auditoria.
+ * Cancela logicamente um convite pendente pelo endpoint autenticado.
  *
  * @async
  * @param {string} id - ID do documento em `convites`.
  * @param {Object|null} [usuario=null]
- * @param {Object|null} [snapshotAnterior=null]
  * @returns {Promise<{sucesso: boolean, erro?: string}>}
  */
-export async function cancelarConvite(id, usuario = null, snapshotAnterior = null) {
+export async function cancelarConvite(id, usuario = null) {
   try {
     if (!podeGerenciarEquipe(usuario)) {
       return { sucesso: false, erro: 'Apenas administradores podem cancelar convites.' };
     }
+    if (!id) return { sucesso: false, erro: 'Convite nao identificado.' };
 
-    if (!id) return { sucesso: false, erro: 'Convite não identificado.' };
-
-    const conviteRef = doc(db, COLECAO_CONVITES, id);
-    let antes = snapshotAnterior;
-
-    if (!antes) {
-      const snap = await getDoc(conviteRef);
-      if (snap.exists()) {
-        antes = { id: snap.id, ...snap.data() };
-      }
-    }
-
-    const empresaId = resolverEmpresaId(antes?.empresaId, usuario);
-    if (usuario && empresaId) {
-      exigirContextoTenant(empresaId, usuario);
-      if (antes) verificarPertencimentoTenant(antes, empresaId);
-    }
-
-    await deleteDoc(conviteRef);
-
-    const emailConvite = String(antes?.email || id).trim();
-
-    if (empresaId) {
-      await registrarAuditoria({
-        empresaId,
-        modulo: 'equipe',
-        acao: 'excluir',
-        entidadeId: id,
-        entidadeNome: emailConvite,
-        resumo: `Cancelou o convite pendente de ${emailConvite}.`,
-        usuario,
-        antes,
-        depois: null,
-      });
-    }
-
-    return { sucesso: true };
+    const resposta = await solicitarConviteNoServidor({
+      action: 'cancel',
+      conviteId: id,
+    });
+    return { sucesso: resposta.sucesso === true };
   } catch (error) {
     return { sucesso: false, erro: error.message };
   }
 }
 
 /**
- * Reenvia um convite pendente atualizando o carimbo de reenvio e regista o evento na auditoria.
+ * Rotaciona o token de um convite pelo endpoint autenticado.
  *
  * @async
  * @param {string} id - ID do documento em `convites`.
- * @param {Object|null} [usuario=null] - Usuário autenticado que solicitou o reenvio.
- * @param {Object|null} [snapshotAnterior=null] - Snapshot opcional do convite.
- * @returns {Promise<{sucesso: boolean, erro?: string}>}
+ * @param {number} tokenVersion - Versão atual conhecida pelo cliente.
+ * @param {Object|null} [usuario=null] - Perfil local para controle da interface.
+ * @returns {Promise<{sucesso: boolean, token?: string, tokenVersion?: number, expiraEm?: string, erro?: string}>}
  */
-export async function reenviarConvite(id, usuario = null, snapshotAnterior = null) {
+export async function reenviarConvite(id, tokenVersion, usuario = null) {
   try {
     if (!podeGerenciarEquipe(usuario)) {
       return { sucesso: false, erro: 'Apenas administradores podem reenviar convites.' };
     }
-
-    if (!id) {
-      return { sucesso: false, erro: 'Convite não identificado.' };
+    if (!id) return { sucesso: false, erro: 'Convite nao identificado.' };
+    if (!Number.isInteger(tokenVersion) || tokenVersion < 0) {
+      return { sucesso: false, erro: 'Versao do convite invalida.' };
     }
-
-    const conviteRef = doc(db, COLECAO_CONVITES, id);
-    let antes = snapshotAnterior;
-
-    if (!antes) {
-      const snap = await getDoc(conviteRef);
-      if (snap.exists()) {
-        antes = { id: snap.id, ...snap.data() };
-      }
-    }
-
-    const empresaId = resolverEmpresaId(antes?.empresaId, usuario);
-    if (usuario && empresaId) {
-      exigirContextoTenant(empresaId, usuario);
-      if (antes) verificarPertencimentoTenant(antes, empresaId);
-    }
-
-    await updateDoc(conviteRef, {
-      reenviadoEm: serverTimestamp(),
+    const resposta = await solicitarConviteNoServidor({
+      action: 'rotate',
+      conviteId: id,
+      tokenVersion,
     });
-
-    const emailConvite = String(antes?.email || id).trim();
-
-    if (empresaId) {
-      await registrarAuditoria({
-        empresaId,
-        modulo: 'equipe',
-        acao: 'atualizar',
-        entidadeId: id,
-        entidadeNome: emailConvite,
-        resumo: `Reenviou o convite pendente para ${emailConvite}.`,
-        usuario,
-        antes,
-        depois: {
-          ...(antes || {}),
-          id,
-          status: antes?.status || 'pendente',
-        },
-      });
-    }
-
-    return { sucesso: true };
+    return {
+      sucesso: true,
+      token: resposta.token,
+      tokenVersion: resposta.tokenVersion,
+      expiraEm: resposta.expiraEm,
+    };
   } catch (error) {
     return { sucesso: false, erro: error.message };
   }
@@ -520,6 +427,11 @@ export async function atualizarDadosMembro(
       if (antes) verificarPertencimentoTenant(antes, empresaId);
     }
 
+    if (dadosAtualizados?.email !== undefined &&
+        String(dadosAtualizados.email).trim().toLowerCase() !== String(antes?.email || '').trim().toLowerCase()) {
+      return { sucesso: false, erro: 'O e-mail identifica a reserva global e não pode ser alterado nesta operação.' };
+    }
+
     const roleCandidato =
       dadosAtualizados?.role !== undefined
         ? String(dadosAtualizados.role).trim().toLowerCase()
@@ -528,9 +440,6 @@ export async function atualizarDadosMembro(
     const payload = {
       ...(dadosAtualizados?.nome !== undefined
         ? { nome: String(dadosAtualizados.nome).trim() }
-        : {}),
-      ...(dadosAtualizados?.email !== undefined
-        ? { email: String(dadosAtualizados.email).trim().toLowerCase() }
         : {}),
       ...(dadosAtualizados?.telefone !== undefined
         ? { telefone: String(dadosAtualizados.telefone).trim() }
@@ -545,30 +454,10 @@ export async function atualizarDadosMembro(
       atualizadoEm: serverTimestamp(),
     };
 
-    await updateDoc(userRef, payload);
-
-    const nomeMembro = String(payload.nome || antes?.nome || antes?.email || uid).trim();
-    const depois = { ...(antes || {}), ...payload, id: uid };
-
-    if (empresaId) {
-      const mudouRole =
-        antes && payload.role !== undefined && antes.role !== payload.role;
-      const resumo = mudouRole
-        ? `Alterou a função de "${nomeMembro}" de ${antes.role || 'membro'} para ${payload.role}.`
-        : `Atualizou os dados do membro "${nomeMembro}".`;
-
-      await registrarAuditoria({
-        empresaId,
-        modulo: 'equipe',
-        acao: 'atualizar',
-        entidadeId: uid,
-        entidadeNome: nomeMembro,
-        resumo,
-        usuario,
-        antes,
-        depois,
-      });
-    }
+    const alteracoes = Object.fromEntries(
+      Object.entries(payload).filter(([key]) => ['nome', 'telefone', 'cargo', 'role'].includes(key))
+    );
+    await solicitarMembroNoServidor({ action: 'updateMember', memberId: uid, ...alteracoes });
 
     return { sucesso: true };
   } catch (error) {
@@ -629,28 +518,7 @@ export async function alternarStatusMembro(
     }
 
     const proximoEstado = Boolean(ativo);
-    await updateDoc(userRef, {
-      ativo: proximoEstado,
-      atualizadoEm: serverTimestamp(),
-    });
-
-    const nomeMembro = String(antes?.nome || antes?.email || uid).trim();
-
-    if (empresaId) {
-      await registrarAuditoria({
-        empresaId,
-        modulo: 'equipe',
-        acao: 'atualizar',
-        entidadeId: uid,
-        entidadeNome: nomeMembro,
-        resumo: proximoEstado
-          ? `Ativou a conta do membro "${nomeMembro}".`
-          : `Inativou a conta do membro "${nomeMembro}".`,
-        usuario,
-        antes,
-        depois: { ...(antes || {}), id: uid, ativo: proximoEstado },
-      });
-    }
+    await solicitarMembroNoServidor({ action: 'setStatus', memberId: uid, ativo: proximoEstado });
 
     return { sucesso: true };
   } catch (error) {
@@ -871,22 +739,7 @@ export async function removerMembroEquipe(
       }
     }
 
-    await deleteDoc(userRef);
-
-    const nomeMembro = String(antes?.nome || antes?.email || uid).trim();
-    if (empresaAlvo) {
-      await registrarAuditoria({
-        empresaId: empresaAlvo,
-        modulo: 'equipe',
-        acao: 'excluir',
-        entidadeId: uid,
-        entidadeNome: nomeMembro,
-        resumo: `Removeu o membro "${nomeMembro}" da equipe.`,
-        usuario,
-        antes,
-        depois: null,
-      });
-    }
+    await solicitarMembroNoServidor({ action: 'retireMember', memberId: uid });
 
     return { sucesso: true };
   } catch (error) {
@@ -1003,61 +856,12 @@ export async function aprovarSolicitacaoDesbloqueio(
     if (!podeGerenciarEquipe(usuario)) {
       return { sucesso: false, erro: 'Apenas administradores podem aprovar desbloqueios.' };
     }
-
     if (!solicitacaoId || !usuarioId) {
       return { sucesso: false, erro: 'Solicitação ou usuário não identificado.' };
     }
-
-    const userRef = doc(db, COLECAO_USUARIOS, usuarioId);
-    const solRef = doc(db, COLECAO_SOLICITACOES, solicitacaoId);
-    const [userSnap, solSnap] = await Promise.all([getDoc(userRef), getDoc(solRef)]);
-
-    const dadosUsuarioAntes = userSnap.exists() ? userSnap.data() : null;
-    const dadosSolicitacao =
-      solicitacaoObj || (solSnap.exists() ? solSnap.data() : null);
-
-    const empresaId = resolverEmpresaId(
-      dadosSolicitacao?.empresaId || dadosUsuarioAntes?.empresaId,
-      usuario
-    );
-    if (usuario && empresaId) {
-      exigirContextoTenant(empresaId, usuario);
-      if (dadosSolicitacao) verificarPertencimentoTenant(dadosSolicitacao, empresaId);
-      if (dadosUsuarioAntes) verificarPertencimentoTenant(dadosUsuarioAntes, empresaId);
-    }
-
-    await updateDoc(userRef, {
-      ativo: true,
-      atualizadoEm: serverTimestamp(),
-    });
-
-    await updateDoc(solRef, {
-      status: 'aprovada',
-      resolvidoEm: serverTimestamp(),
-    });
-
-    const nomeAlvo = String(
-      dadosSolicitacao?.nome ||
-      dadosUsuarioAntes?.nome ||
-      dadosSolicitacao?.email ||
-      usuarioId
-    ).trim();
-
-    if (empresaId) {
-      await registrarAuditoria({
-        empresaId,
-        modulo: 'equipe',
-        acao: 'atualizar',
-        entidadeId: usuarioId,
-        entidadeNome: nomeAlvo,
-        resumo: `Aprovou o desbloqueio e reativou a conta de "${nomeAlvo}".`,
-        usuario,
-        antes: { ativo: false, solicitacaoStatus: 'pendente' },
-        depois: { ativo: true, solicitacaoStatus: 'aprovada' },
-      });
-    }
-
-    return { sucesso: true };
+    void solicitacaoObj;
+    const resposta = await solicitarMembroNoServidor({ action: 'approveUnlock', solicitacaoId });
+    return { sucesso: resposta.sucesso === true };
   } catch (error) {
     return { sucesso: false, erro: error.message };
   }

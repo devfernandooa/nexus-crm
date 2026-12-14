@@ -53,7 +53,7 @@ Ao cruzar a evolução recente até a release **`1.5.0`** com o código em produ
 1. **Persistência da Ordenação Vertical (`order` float) e UX Mobile no Kanban:**
    * Garantir persistência resiliente do campo numérico `order` (com rebalanceamento automático) nas movimentações intra-coluna e substituir os botões de seta no mobile por um bottom-sheet `"Mover para…"`.
 2. **Roteamento Multi-Tenant Dinâmico nos Webhooks:**
-   * Substituir `DEFAULT_EMPRESA_ID` por lookup dinâmico via coleção `integracoes_mensageria` (`phone_number_id` / `bot_id` → `empresaId`), permitindo onboarding de múltiplas empresas sem alterar variáveis de ambiente.
+   * Proposta futura, ainda não implementada: definir um registro server-side para `phone_number_id` / `bot_id` → `empresaId` antes de habilitar múltiplas empresas. O Telegram atual usa uma configuração de bot/tenant por implantação e não deve ser apresentado como multiempresa.
 3. **Alinhamento da Máquina de Estados de IA no Telegram (`api/telegram-webhook.js`):**
    * Aplicar o mesmo fluxo de reconhecimento de cliente existente, recompra e fallback determinístico em caso de timeout (`>6s`) ou `HTTP 429`.
 4. **Unificação do Sininho Global de Notificações:**
@@ -100,3 +100,18 @@ Ao cruzar a evolução recente até a release **`1.5.0`** com o código em produ
 * **Conformidade LGPD:** Rotina administrativa de exportação e anonimização de dados pessoais (`PII`) de titulares.
 * **Módulo de Propostas Comerciais e Aceite Digital:** Link público de proposta com aceite eletrônico que converte automaticamente o negócio em `Ganho` e gera o comprovante.
 * **Automações e Cadências de Follow-up:** Gatilhos configuráveis pelo `admin` para negócios parados ou alertas periódicos de recompra.
+
+---
+
+## Atualização de auditoria — Ciclo 6 / Etapa 5
+
+As referências anteriores deste documento a leitura aberta ou validação de convites “por token/autenticação” são registros do diagnóstico histórico e foram substituídas pela política atual: as Firestore Rules negam leitura e escrita direta do cliente na coleção `convites`; criação, rotação, listagem de metadados, cancelamento e aceite são mediados pelo backend autenticado. Todo aceite exige token e localiza o convite pelo SHA-256 armazenado em `tokenHash`; não há fallback para token legado em texto puro.
+
+O índice por tenant/e-mail normalizado usa `conviteLocks`; `conviteIndexMigracoes` mantém o estado e cursor do backfill. Os testes unitários e as execuções no Firestore Emulator validaram os cenários registrados abaixo, sem implicar migração no Firebase real ou conclusão da auditoria geral das Rules.
+
+- 50 testes unitários de `api/convites.js` e 31 de `api/aceitar-convite.js` aprovados.
+- 9 testes reais de Rules e 9 testes de integração aprovados no Firestore Emulator.
+- Backfill de 205 convites em três lotes e retomada por cursor validados; criações concorrentes e migrações simultâneas exercitadas no Emulator.
+- `npm run test:all`: 169 aprovados, 0 falhos e 0 ignorados; scripts separados para testes unitários, Rules, integração e execução completa.
+
+**Pendências:** o retry interno automático do SDK não foi comprovado deterministicamente; a migração no Firebase real, CI, lint e a auditoria global de isolamento multi-tenant/Firestore Rules continuam pendentes.

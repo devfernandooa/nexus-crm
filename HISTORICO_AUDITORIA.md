@@ -157,6 +157,8 @@ Esse processamento pode modificar dados no Firestore, finalizar sessões e envia
 
 ### 3.6 — Aceite de convites
 
+> **Registro histórico:** a política descrita abaixo foi substituída no Ciclo 6 / Etapa 4. Atualmente todo aceite exige token válido e a localização é feita exclusivamente por `tokenHash`, conforme registro da Etapa 5 ao final deste documento.
+
 **Arquivos revisados:**
 
 - `api/aceitar-convite.js`
@@ -172,7 +174,11 @@ A combinação desses comportamentos permite risco de aceite indevido de convite
 
 **Prioridade:** P1.
 
-**Correção:** pendente.
+**Correção:** implementada em `api/aceitar-convite.js`. O handler inicializa o Firebase Admin e o Firestore antes do primeiro acesso ao banco, verifica o ID Token com revogação (`verifyIdToken(idToken, true)`) e exige e-mail verificado quando não há token de convite. O token válido permite o fluxo de convite com e-mail ainda não verificado. A aceitação relê convite e usuário dentro da transação, verifica status, e-mail, empresa, validade e token; impede associação de conta administrativa, inativa, sem vínculo ou vinculada a outro tenant; preserva os dados de conta ativa do mesmo tenant e cria usuário novo sem sobrescrever documento existente. Falhas de serviço retornam erros genéricos sem detalhes internos.
+
+**Testes locais:** `tests/unit/aceitar-convite.test.js` importa o handler real e contém 21 casos aprovados. O fake do Firestore valida consultas, transações, estado final dos documentos e concorrência, na qual apenas uma requisição consome o convite. A cobertura inclui rejeições na consulta inicial (que retornam `404`) para e-mail/token divergente e convites não pendentes, além de mudança de estado entre consulta e transação.
+
+**Limites da validação:** os testes usam mocks e não substituem integração com Firestore/Auth reais ou validação em implantação. O fake não testa falha de commit parcial, nem um callback que enfileire escritas e depois lance erro. Não foi registrado teste específico para a flag `superAdmin` do ID Token ou falha operacional da consulta/transação Firestore.
 
 ---
 
@@ -376,3 +382,19 @@ Próxima atividade planejada:
 ---
 
 **Regra permanente:** todo novo diagnóstico, correção, teste ou decisão técnica relevante deve ser registrado neste arquivo com data e evidências.
+
+---
+
+## 8. CICLO 6 — ETAPA 5: ÍNDICE E FLUXO SEGURO DE CONVITES
+
+**Status:** Validada em testes unitários e no Firestore Emulator; migração em Firebase real não executada.
+
+**Política vigente:** todo aceite exige token não vazio, validado por SHA-256 contra `tokenHash`; não há busca de convite por e-mail nem fallback para o campo legado `token` em texto puro. As Rules bloqueiam leitura e escrita direta de `convites` pelo cliente; o acesso operacional de convites é feito por endpoints autenticados no backend, que listam apenas metadados.
+
+**Índice e backfill:** `conviteLocks` mantém a referência determinística por tenant e e-mail normalizado (`trim().toLowerCase()`). `conviteIndexMigracoes` acompanha estado, cursor, progresso e conflitos. A criação consulta migração e lock na transação e grava convite, lock e auditoria atomicamente. O backfill administrativo é paginado e retomável; conflitos de convites ativos mantêm a emissão bloqueada até validação.
+
+**Validação executada:** 50 testes unitários de `api/convites.js`; 31 de `api/aceitar-convite.js`; 9 testes de Rules reais e 9 testes de integração no Firestore Emulator. O backfill de 205 convites foi percorrido em três lotes, com retomada por cursor; criações concorrentes e migrações simultâneas também foram exercitadas no Emulator. `npm run test:all`: 169 aprovados, 0 falhos e 0 ignorados. Os scripts de testes foram separados para execução unitária, Rules, integração e suíte completa.
+
+**Limitações e pendências:** a validação comprova os cenários exercitados no Emulator, não uma migração de dados no Firebase real. O retry interno automático do SDK não foi reproduzido deterministicamente. A auditoria geral das Firestore Rules, itens de CI, lint e demais auditorias continuam em aberto conforme seus registros próprios. Não houve commit, push ou deploy associado a esta validação.
+
+**Status final da Etapa 5:** validada nos testes unitários e nos cenários executados no Firestore Emulator, sem declarar concluída a migração em produção ou a auditoria geral das Rules.

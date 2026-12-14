@@ -1,29 +1,26 @@
 /**
  * @fileoverview Serviço de autenticação, cadastro de contas/empresas e alteração de senha
- * do Nexus CRM via Firebase Auth, endpoint Admin SDK e Firestore.
+ * do Nexus CRM via Firebase Authentication e endpoints serverless.
  *
  * Responsabilidades:
- * - Criar conta no Firebase Auth e provisionar nova empresa + perfil inicial em `empresas` e `usuarios`.
+ * - Criar contas Auth, verificar e-mail e solicitar provisionamento público pelo backend.
  * - Concluir o aceite de convites via endpoint autenticado (`/api/aceitar-convite`) com Admin SDK.
  * - Reautenticar e atualizar a senha do usuário autenticado.
  *
  * @module services/authService
  */
 
-import { auth, db } from '@/firebase-config';
+import { auth } from '@/firebase-config';
 import {
   createUserWithEmailAndPassword,
   EmailAuthProvider,
+  reload,
   reauthenticateWithCredential,
+  sendEmailVerification,
+  updateProfile,
   updatePassword,
   signOut,
 } from 'firebase/auth';
-import {
-  collection,
-  doc,
-  setDoc,
-  serverTimestamp,
-} from 'firebase/firestore';
 import toast from 'react-hot-toast';
 
 /**
@@ -31,6 +28,75 @@ import toast from 'react-hot-toast';
  * @type {RegExp}
  */
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const CADASTRO_PENDENTE_PREFIXO = 'nexus:cadastro-publico:v1:';
+const INTERVALO_REENVIO_VERIFICACAO_MS = 60_000;
+const IDEMPOTENCY_KEY_REGEX = /^[A-Za-z0-9._:-]{16,128}$/;
+
+function chaveCadastroPendente(uid) {
+  return `${CADASTRO_PENDENTE_PREFIXO}${encodeURIComponent(uid)}`;
+}
+
+function gerarChaveIdempotencia() {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  }
+  throw new Error('Não foi possível gerar uma chave segura de idempotência.');
+}
+
+function validarCadastroPendente(valor, uid) {
+  if (!valor || valor.uid !== uid || typeof valor.nome !== 'string' ||
+      typeof valor.nomeEmpresa !== 'string' || typeof valor.segmento !== 'string' ||
+      !IDEMPOTENCY_KEY_REGEX.test(String(valor.idempotencyKey || ''))) {
+    return null;
+  }
+  return {
+    uid,
+    nome: valor.nome,
+    nomeEmpresa: valor.nomeEmpresa,
+    segmento: valor.segmento,
+    idempotencyKey: valor.idempotencyKey,
+    verificacaoEnviadaEm: Number(valor.verificacaoEnviadaEm) || 0,
+  };
+}
+
+/** Retorna somente os dados pendentes associados ao UID autenticado. */
+export function obterCadastroPendente(uid) {
+  if (!uid || typeof window === 'undefined') return null;
+  try {
+    const valor = window.localStorage.getItem(chaveCadastroPendente(uid));
+    return valor ? validarCadastroPendente(JSON.parse(valor), uid) : null;
+  } catch {
+    return null;
+  }
+}
+
+function salvarCadastroPendente(cadastro) {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return false;
+    window.localStorage.setItem(chaveCadastroPendente(cadastro.uid), JSON.stringify(cadastro));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function removerCadastroPendente(uid) {
+  try {
+    if (typeof window !== 'undefined') window.localStorage.removeItem(chaveCadastroPendente(uid));
+  } catch {
+    // O resultado do backend continua válido; a chave persistida permite retry idempotente.
+  }
+}
+
+export function obterEsperaReenvioVerificacao(uid) {
+  const cadastro = obterCadastroPendente(uid);
+  if (!cadastro?.verificacaoEnviadaEm) return 0;
+  return Math.max(0, INTERVALO_REENVIO_VERIFICACAO_MS - (Date.now() - cadastro.verificacaoEnviadaEm));
+}
 
 /**
  * Envia o ID token do utilizador autenticado para o endpoint `/api/aceitar-convite`
@@ -60,6 +126,7 @@ async function aceitarConviteNoServidor(user, nomeResponsavel, tokenConvite = ''
   if (!resposta.ok || !dados?.sucesso) {
     return {
       sucesso: false,
+      status: resposta.status,
       erro: dados?.erro || 'convite_invalido',
       mensagem: dados?.mensagem || 'Não foi possível validar o convite.',
     };
@@ -68,12 +135,178 @@ async function aceitarConviteNoServidor(user, nomeResponsavel, tokenConvite = ''
   return { sucesso: true };
 }
 
+/** Atualiza o estado Auth e retoma um aceite usando o token presente no link. */
+export async function retomarAceiteConvite(user, nomeResponsavel, tokenConvite) {
+  const token = String(tokenConvite || '').trim();
+  const nome = String(nomeResponsavel || user?.displayName || '').trim();
+  if (!user?.uid || !token) {
+    return { sucesso: false, erro: 'convite_ou_sessao_ausente', mensagem: 'Entre e abra novamente o link do convite.' };
+  }
+  try {
+    await reload(user);
+    if (!user.emailVerified) {
+      try {
+        await sendEmailVerification(user);
+      } catch {
+        return { sucesso: false, etapa: 'verificacao', emailVerificado: false, mensagem: 'Não foi possível enviar o link agora. Sua conta foi preservada; tente novamente mais tarde.' };
+      }
+      return { sucesso: true, etapa: 'verificacao', emailVerificado: false };
+    }
+    if (!nome || nome.length > 160) {
+      return { sucesso: false, erro: 'nome_obrigatorio', mensagem: 'Informe seu nome para concluir o aceite.' };
+    }
+    const resultado = await aceitarConviteNoServidor(user, nome, token);
+    return resultado.sucesso
+      ? { sucesso: true, convite: true }
+      : { ...resultado, mensagem: resultado.mensagem || 'Não foi possível concluir o aceite. Seus dados foram preservados para uma nova tentativa.' };
+  } catch {
+    return { sucesso: false, erro: 'falha_rede', mensagem: 'Não foi possível confirmar o aceite. Reabra este link e tente novamente; sua conta foi preservada.' };
+  }
+}
+
+async function prepararCadastroPublico(user, dados) {
+  const existente = obterCadastroPendente(user.uid);
+  if (existente) {
+    return { sucesso: true, etapa: 'verificacao', emailVerificado: user.emailVerified === true, cadastro: existente };
+  }
+
+  let cadastro;
+  try {
+    cadastro = {
+      uid: user.uid,
+      nome: dados.nome,
+      nomeEmpresa: dados.nomeEmpresa,
+      segmento: dados.segmento,
+      idempotencyKey: gerarChaveIdempotencia(),
+      verificacaoEnviadaEm: 0,
+    };
+  } catch {
+    return {
+      sucesso: false,
+      erro: 'chave_indisponivel',
+      mensagem: 'Não foi possível preparar a retomada segura do cadastro. Tente novamente neste navegador.',
+    };
+  }
+
+  if (!salvarCadastroPendente(cadastro)) {
+    return {
+      sucesso: false,
+      erro: 'persistencia_indisponivel',
+      mensagem: 'Não foi possível salvar os dados mínimos para retomar o cadastro. Ative o armazenamento deste navegador e tente novamente.',
+    };
+  }
+
+  if (!user.emailVerified) {
+    try {
+      await sendEmailVerification(user);
+      cadastro.verificacaoEnviadaEm = Date.now();
+      salvarCadastroPendente(cadastro);
+    } catch (error) {
+      return {
+        sucesso: false,
+        etapa: 'verificacao',
+        cadastro,
+        erro: error?.code || 'falha_envio_verificacao',
+        mensagem: 'A conta foi criada, mas o e-mail de verificação não foi enviado. Tente reenviar em instantes.',
+      };
+    }
+  }
+
+  return { sucesso: true, etapa: 'verificacao', emailVerificado: user.emailVerified === true, cadastro };
+}
+
+/** Reenvia o e-mail somente após o intervalo local de proteção. */
+export async function reenviarEmailVerificacao(user) {
+  if (!user?.uid) {
+    return { sucesso: false, erro: 'sessao_ausente', mensagem: 'Entre novamente para continuar o cadastro.' };
+  }
+  const cadastro = obterCadastroPendente(user.uid);
+  if (!cadastro) {
+    return { sucesso: false, erro: 'cadastro_pendente_ausente', mensagem: 'Não foi possível recuperar os dados deste cadastro.' };
+  }
+
+  try {
+    await reload(user);
+    if (user.emailVerified) return { sucesso: true, jaVerificado: true };
+    const esperaMs = obterEsperaReenvioVerificacao(user.uid);
+    if (esperaMs > 0) return { sucesso: false, erro: 'aguarde_reenvio', esperaMs };
+    await sendEmailVerification(user);
+    cadastro.verificacaoEnviadaEm = Date.now();
+    salvarCadastroPendente(cadastro);
+    return { sucesso: true, reenviado: true };
+  } catch (error) {
+    return {
+      sucesso: false,
+      erro: error?.code || 'falha_envio_verificacao',
+      mensagem: 'Não foi possível reenviar o e-mail agora. Tente novamente mais tarde.',
+    };
+  }
+}
+
+/** Confirma a verificação atualizada e chama o backend com o mesmo payload e chave. */
+export async function concluirProvisionamentoPublico(user) {
+  if (!user?.uid) {
+    return { sucesso: false, status: 401, erro: 'sessao_ausente', mensagem: 'Entre novamente para continuar o cadastro.' };
+  }
+  const cadastro = obterCadastroPendente(user.uid);
+  if (!cadastro) {
+    return { sucesso: false, erro: 'cadastro_pendente_ausente', mensagem: 'Não foi possível recuperar os dados deste cadastro.' };
+  }
+
+  try {
+    await reload(user);
+    if (!user.emailVerified) {
+      return {
+        sucesso: false,
+        status: 403,
+        erro: 'email_nao_verificado',
+        mensagem: 'Confirme o e-mail antes de continuar.',
+      };
+    }
+
+    const idToken = await user.getIdToken(true);
+    const resposta = await fetch('/api/provisionar-empresa', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+        'Idempotency-Key': cadastro.idempotencyKey,
+      },
+      body: JSON.stringify({
+        nome: cadastro.nome,
+        nomeEmpresa: cadastro.nomeEmpresa,
+        segmento: cadastro.segmento,
+      }),
+    });
+    const dados = await resposta.json().catch(() => ({}));
+    const empresaId = typeof dados?.empresaId === 'string' ? dados.empresaId.trim() : '';
+    const confirmado = dados?.sucesso === true && dados?.estado === 'concluido' && empresaId;
+    const criacaoConfirmada = resposta.status === 201 && confirmado && dados?.repetido === false;
+    const retryConfirmado = resposta.status === 200 && confirmado && dados?.repetido === true;
+
+    if (criacaoConfirmada || retryConfirmado) {
+      removerCadastroPendente(user.uid);
+      return { sucesso: true, empresaId, repetido: retryConfirmado };
+    }
+
+    return {
+      sucesso: false,
+      status: resposta.status,
+      erro: dados?.erro || 'provisionamento_nao_confirmado',
+      mensagem: dados?.mensagem || 'Não foi possível confirmar o provisionamento. Seus dados foram preservados para nova tentativa.',
+    };
+  } catch {
+    return {
+      sucesso: false,
+      erro: 'falha_rede',
+      mensagem: 'Não foi possível confirmar a resposta do servidor. Tente novamente; a mesma chave será reutilizada.',
+    };
+  }
+}
+
 /**
- * Cria uma conta de usuário no Firebase Auth e provisiona seu perfil no Firestore
- * ou conclui o aceite de convite no servidor com Admin SDK.
- *
- * Em caso de erro no provisionamento ou aceite de convite, reverte o usuário
- * recém-criado no Firebase Auth.
+ * Cria a conta Auth e inicia verificação para cadastro público; convites continuam
+ * sendo concluídos pelo endpoint Admin SDK existente.
  *
  * @async
  * @param {string} nomeEmpresa - Nome da empresa (obrigatório quando não há convite/token).
@@ -129,68 +362,47 @@ export async function criarContaComEmpresa(
       mensagem: 'Informe o nome da empresa para criar uma nova conta.',
     };
   }
+  if (!tokenLimpo && (nomeLimpo.length > 160 || empresaLimpa.length > 160 || segmentoFinal.length > 100)) {
+    return {
+      sucesso: false,
+      erro: 'dados_invalidos',
+      mensagem: 'O nome deve ter até 160 caracteres e o nome da empresa até 160 caracteres.',
+    };
+  }
 
   try {
-    const userCredential = await createUserWithEmailAndPassword(auth, emailLimpo, senha);
-    const user = userCredential.user;
-
-    try {
-      // Quando há token de convite explícito na URL, prioriza o aceite de convite no servidor.
-      if (tokenLimpo) {
-        const conviteRes = await aceitarConviteNoServidor(user, nomeLimpo, tokenLimpo);
-        if (!conviteRes.sucesso) {
-          throw new Error(conviteRes.mensagem || 'Convite inválido ou expirado.');
+    if (tokenLimpo) {
+      let conviteUser = auth.currentUser;
+      if (conviteUser && String(conviteUser.email || '').trim().toLowerCase() !== emailLimpo) {
+        return { sucesso: false, erro: 'conta_autenticada_diferente', mensagem: 'Saia da sessão atual antes de usar outra conta.' };
+      }
+      if (!conviteUser) conviteUser = (await createUserWithEmailAndPassword(auth, emailLimpo, senha)).user;
+      if (nomeLimpo && conviteUser.displayName !== nomeLimpo) {
+        try { await updateProfile(conviteUser, { displayName: nomeLimpo }); } catch {
+          // O nome pode ser informado novamente ao retomar; a identidade Auth continua preservada.
         }
-        return { sucesso: true };
       }
+      const resultado = await retomarAceiteConvite(conviteUser, nomeLimpo, tokenLimpo);
+      return resultado.etapa === 'verificacao'
+        ? { ...resultado, etapa: 'verificacao_convite' }
+        : resultado;
+    }
 
-      // Sem token explícito: se houver nome de empresa informado, provisiona nova empresa.
-      // Caso o nome da empresa esteja vazio, tenta verificar convite pendente por e-mail no servidor.
-      if (!empresaLimpa) {
-        const conviteRes = await aceitarConviteNoServidor(user, nomeLimpo, '');
-        if (!conviteRes.sucesso) {
-          throw new Error(conviteRes.mensagem || 'Informe o nome da empresa para criar uma nova conta.');
-        }
-        return { sucesso: true };
-      }
-
-      const empresaRef = doc(collection(db, 'empresas'));
-      const empresaId = empresaRef.id;
-
-      await setDoc(empresaRef, {
-        nome: empresaLimpa,
-        responsavel: nomeLimpo,
-        segmento: segmentoFinal,
-        ownerId: user.uid,
-        criadoPor: user.uid,
-        dataCriacao: serverTimestamp(),
-      });
-
-      const usuarioRef = doc(db, 'usuarios', user.uid);
-      await setDoc(usuarioRef, {
-        email: user.email || emailLimpo,
-        nome: nomeLimpo,
-        empresaId,
-        role: 'admin',
-        superAdmin: false,
-        ativo: true,
-        dataCriacao: serverTimestamp(),
-      });
-
-      return { sucesso: true };
-    } catch (innerError) {
-      console.error('Erro ao provisionar conta/convite, revertendo usuário Auth:', innerError.message);
-      try {
-        await user.delete();
-      } catch (deleteError) {
-        console.error('Erro ao reverter usuário do Auth:', deleteError.message);
-      }
+    let user = auth.currentUser;
+    if (user && String(user.email || '').trim().toLowerCase() !== emailLimpo) {
       return {
         sucesso: false,
-        erro: innerError.code || 'provision_error',
-        mensagem: innerError.message || 'Erro ao concluir cadastro. Tente novamente.',
+        erro: 'conta_autenticada_diferente',
+        mensagem: 'Saia da sessão atual antes de iniciar outro cadastro.',
       };
     }
+    if (!user) user = (await createUserWithEmailAndPassword(auth, emailLimpo, senha)).user;
+
+    return prepararCadastroPublico(user, {
+      nome: nomeLimpo,
+      nomeEmpresa: empresaLimpa,
+      segmento: segmentoFinal,
+    });
   } catch (error) {
     console.error('Erro ao criar conta:', error.code || error.message);
     const code = error?.code || '';
