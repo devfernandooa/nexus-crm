@@ -89,6 +89,12 @@ function setup(options = {}) {
     usuarios: new Map(options.userProfile ? [[UID, options.userProfile]] : []),
     provisionamentos: new Map(),
     empresas: new Map(),
+    conviteIndexMigracoes: new Map(),
+    convites: new Map(),
+    conviteLocks: new Map(),
+    ...Object.fromEntries(['contatos', 'negocios', 'produtos', 'tarefas', 'chamados',
+      'solicitacoes_compra', 'solicitacoesDesbloqueio', 'whatsapp_sessoes', 'sessoes_telegram',
+      'webhook_eventos'].map((nome) => [nome, new Map()])),
     audit_logs: new Map(),
     identityEmailKeys: new Map(),
     identityEmailKeyCoverage: new Map([['legacyProfiles', {
@@ -142,6 +148,8 @@ async function invoke(req = request()) {
 }
 
 function expectNoWrites(state) {
+  expect(state.conviteIndexMigracoes.size).toBe(0);
+  expect(state.identityEmailKeys.size).toBe(0);
   expect(state.empresas.size).toBe(0);
   expect(state.usuarios.size).toBe(0);
   expect(state.provisionamentos.size).toBe(0);
@@ -281,11 +289,35 @@ describe('api/provisionar-empresa', () => {
     expect(res.body.erro).toBe('campo_nao_permitido');
   });
 
+  it.each(['empresas', 'conviteIndexMigracoes', 'convites', 'conviteLocks', 'usuarios',
+    'identityEmailKeys', 'provisionamentos', 'audit_logs', 'contatos', 'tarefas'])(
+    'não certifica ID com histórico em %s', async (nome) => {
+      const { state } = setup();
+      const empresaId = 'generated-1';
+      const id = ['empresas', 'conviteIndexMigracoes'].includes(nome) ? empresaId : 'anterior';
+      state[nome].set(id, { empresaId, status: 'conflitos' });
+      const anterior = Object.values(state).map((map) => [...map]);
+      expect((await invoke()).statusCode).toBe(409);
+      expect(Object.values(state).map((map) => [...map])).toEqual(anterior);
+    });
+
+  it('não certifica legado sem índice ao repetir provisionamento', async () => {
+    const { state } = setup();
+    const first = await invoke();
+    state.conviteIndexMigracoes.delete(first.body.empresaId);
+    expect((await invoke()).body.repetido).toBe(true);
+    expect(state.conviteIndexMigracoes.size).toBe(0);
+  });
+
   it('cria empresa, admin, controle e auditoria de forma consistente', async () => {
     const { state } = setup();
     const res = await invoke();
     expect(res.statusCode).toBe(201);
     const empresaId = res.body.empresaId;
+    expect(state.conviteIndexMigracoes.get(empresaId)).toEqual({
+      empresaId, status: 'concluido', cursor: null, processados: 0, conflitos: 0,
+      exemplosConflitos: [], iniciadoPorUid: UID, atualizadoEm: 'SERVER_TIMESTAMP', concluidoEm: 'SERVER_TIMESTAMP',
+    });
     expect(state.empresas.get(empresaId)).toMatchObject({ nome: 'Empresa Nova', ownerId: UID, criadoPor: UID });
     expect(state.usuarios.get(UID)).toMatchObject({
       uid: UID, email: EMAIL, emailNormalizado: EMAIL, tipoIdentidade: 'auth', empresaId, role: 'admin', ativo: true, superAdmin: false,

@@ -105,7 +105,9 @@ async function removeOwnedDocs() {
     ]);
     [...byAuthor.docs, ...byEntity.docs].forEach((doc) => refs.push(doc.ref));
   }
-  for (const id of new Set(created.empresaIds)) refs.push(db.collection('empresas').doc(id));
+  for (const id of new Set(created.empresaIds)) {
+    refs.push(db.collection('empresas').doc(id), db.collection('conviteIndexMigracoes').doc(id));
+  }
   for (const id of new Set(created.auditIds)) refs.push(db.collection('audit_logs').doc(id));
   refs.push(...created.extraRefs);
   if (refs.length) {
@@ -192,6 +194,36 @@ beforeEach(async () => {
 });
 
 describe('api/provisionar-empresa com Firestore Emulator', () => {
+  it.each(['conviteIndexMigracoes', 'convites', 'conviteLocks', 'audit_logs'])(
+    'atomicidade: preserva %s preexistente sem gravar nenhum vínculo', async (nome) => {
+      const uid = PREFIX + nome;
+      created.uid = uid;
+      const empresaId = PREFIX + 'empresa-' + nome;
+      const anterior = db.collection(nome).doc(empresaId);
+      // Na auditoria, force colisão apenas no último create para testar o rollback do commit.
+      const dados = { empresaId: nome === 'audit_logs' ? 'outra' : empresaId, status: 'anterior' };
+      await anterior.create(dados);
+      created.extraRefs.push(anterior);
+      const proto = Object.getPrototypeOf(db.collection('empresas'));
+      const original = proto.doc;
+      const spy = vi.spyOn(proto, 'doc').mockImplementation(function (...args) {
+        if (!args.length && (this.id === 'empresas' || (nome === 'audit_logs' && this.id === nome))) {
+          return original.call(this, empresaId);
+        }
+        return original.apply(this, args);
+      });
+      let res;
+      try { res = await invoke(request(uid)); } finally { spy.mockRestore(); }
+      if (nome === 'audit_logs') expect(res.statusCode).toBeGreaterThanOrEqual(500);
+      else expect(res.body.erro).toBe('empresa_em_conflito');
+      expect((await anterior.get()).data()).toEqual(dados);
+      for (const col of ['empresas', 'conviteIndexMigracoes', 'usuarios', 'provisionamentos', 'identityEmailKeys', 'audit_logs']) {
+        if (col !== nome) expect((await db.collection(col).where('empresaId', '==', empresaId).get()).empty).toBe(true);
+      }
+      expect((await db.collection('empresas').doc(empresaId).get()).exists).toBe(false);
+      expect((await db.collection('usuarios').doc(uid).get()).exists).toBe(false);
+    });
+
   it('grava empresa, primeiro admin, controle e auditoria consistentemente', async () => {
     const uid = PREFIX + 'atomic';
     created.uid = uid;
@@ -217,6 +249,10 @@ describe('api/provisionar-empresa com Firestore Emulator', () => {
       email: uid + '@example.com',
     });
     expect(controle.data()).toMatchObject({ empresaId: res.body.empresaId, status: 'concluido' });
+    const indice = await db.collection('conviteIndexMigracoes').doc(res.body.empresaId).get();
+    expect(indice.data()).toMatchObject({ empresaId: res.body.empresaId, iniciadoPorUid: uid,
+      status: 'concluido', conflitos: 0, processados: 0, cursor: null, exemplosConflitos: [] });
+    expect(indice.createTime.isEqual(empresa.createTime)).toBe(true);
     expect(audit.size).toBe(1);
     expect(audit.docs[0].data()).toMatchObject({
       empresaId: res.body.empresaId,
@@ -246,8 +282,8 @@ describe('api/provisionar-empresa com Firestore Emulator', () => {
     expect(audit.size).toBe(1);
   });
 
-  it('permite uma única criação em chamadas concorrentes com a mesma chave', async () => {
-    const uid = PREFIX + 'same-key';
+  it.each([1, 2, 3])('permite uma única criação em chamadas concorrentes com a mesma chave (%i)', async (rodada) => {
+    const uid = PREFIX + 'same-key-' + rodada;
     created.uid = uid;
     const results = await Promise.all([invoke(request(uid)), invoke(request(uid))]);
     expect(results.map((result) => result.statusCode).sort()).toEqual([200, 201]);
@@ -260,6 +296,9 @@ describe('api/provisionar-empresa com Firestore Emulator', () => {
     created.auditIds.push(...audit.docs.map((doc) => doc.id));
     expect(profile.exists).toBe(true);
     expect(company.exists).toBe(true);
+    for (const col of ['identityEmailKeys', 'conviteIndexMigracoes']) {
+      expect((await db.collection(col).where('empresaId', '==', empresaId).get()).size).toBe(1);
+    }
     expect(audit.size).toBe(1);
   });
 

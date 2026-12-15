@@ -448,6 +448,106 @@ test('cadastro, verificação real, provisionamento, retry, sessão, tenants e r
   }
 });
 
+test('contas administrativas preexistentes: primeiro convite sem migração e aceite verificado', async ({ page }) => {
+  test.setTimeout(180_000);
+  await habilitarSomenteLoopback(page);
+  // Simula a política do projeto apenas no navegador deste cenário.
+  let inscricoes = 0;
+  await page.route(/^http:\/\/127\.0\.0\.1:9099\/.*accounts:signUp/, (route) => {
+    inscricoes++;
+    return route.fulfill({ status: 400, json: { error: { code: 400, message: 'ADMIN_ONLY_OPERATION' } } });
+  });
+  async function entrar(pagina, email) {
+    const conta = await adminAuth.createUser({ email, password: PASSWORD, emailVerified: false });
+    expect(conta.customClaims?.superAdmin).toBeFalsy();
+    await pagina.goto('/login');
+    await pagina.locator('input[type=email]').fill(email);
+    await pagina.locator('input[type=password]').fill(PASSWORD);
+    await pagina.getByRole('button', { name: 'ENTRAR', exact: true }).click();
+    await expect(pagina.getByText(/O cadastro desta conta ainda não foi concluído/)).toBeVisible();
+    return conta.uid;
+  }
+  async function verificar(email, uid) {
+    const aba = await page.context().newPage();
+    await habilitarSomenteLoopback(aba);
+    await aba.goto(await obterLinkVerificacao(email), { waitUntil: 'domcontentloaded' });
+    await expect.poll(async () => (await adminAuth.getUser(uid)).emailVerified).toBe(true);
+    await aba.close();
+  }
+  const emailAdmin = criarEmail('admin-previo');
+  const uidAdmin = await entrar(page, emailAdmin);
+  await page.goto('/cadastro');
+  await page.getByPlaceholder('Seu nome completo').fill('Admin Local');
+  await page.getByPlaceholder('Nome da sua empresa').fill('Empresa Local');
+  const email = page.getByPlaceholder('seu@email.com');
+  await email.fill('divergente@example.test');
+  const outraSenha = randomUUID();
+  for (const campo of await page.locator('input[type=password]').all()) await campo.fill(outraSenha);
+  await page.getByRole('button', { name: 'CRIAR CONTA' }).click();
+  await expect(page.getByText(/Saia da sessão atual antes de iniciar outro cadastro/)).toBeVisible();
+  await email.fill(emailAdmin);
+  await page.getByRole('button', { name: 'CRIAR CONTA' }).click();
+  await expect(page.getByRole('heading', { name: 'Confirme seu e-mail' })).toBeVisible();
+  await verificar(emailAdmin, uidAdmin);
+  const provisionamento = page.waitForResponse((r) => r.url().endsWith('/api/provisionar-empresa') && r.request().method() === 'POST');
+  await page.getByRole('button', { name: /JÁ CONFIRMEI O E-MAIL/ }).click();
+  const resposta = await provisionamento;
+  expect(resposta.status()).toBe(201);
+  const { empresaId } = await resposta.json();
+  const indice = await adminDb.collection('conviteIndexMigracoes').doc(empresaId).get();
+  expect(indice.data()).toMatchObject({ empresaId, status: 'concluido', processados: 0, conflitos: 0 });
+  const cliente = await criarAppClient('senha-preservada');
+  const login = await signInWithEmailAndPassword(cliente.auth, emailAdmin, PASSWORD);
+  expect(login.user.uid).toBe(uidAdmin);
+  expect(login.user.emailVerified).toBe(true);
+  const emailMembro = criarEmail('membro-previo');
+  const convite = await page.request.post('/api/convites', {
+    headers: { authorization: 'Bearer ' + await login.user.getIdToken(true) },
+    data: { action: 'create', email: emailMembro, role: 'vendedor' },
+  });
+  expect(convite.status()).toBe(201);
+  const { conviteId, token } = await convite.json();
+  await expect(page).toHaveURL(/\/app\/?$/);
+  await page.getByTitle('Sair', { exact: true }).click();
+  await page.getByRole('button', { name: 'Sim, sair' }).click();
+  await expect(page).not.toHaveURL(/\/app\/?$/);
+  const uidMembro = await entrar(page, emailMembro);
+  await page.goto('/cadastro?token=' + encodeURIComponent(token));
+  await expect(page.getByText('Nome para o perfil', { exact: true })).toBeVisible();
+  await page.getByPlaceholder('Seu nome completo').fill('Membro Local');
+  await page.getByRole('button', { name: 'REENVIAR E-MAIL DE VERIFICAÇÃO' }).click();
+  await expect(page.getByRole('status')).toContainText('Solicitação de verificação enviada');
+  await verificar(emailMembro, uidMembro);
+  await expect(page.getByPlaceholder('Seu nome completo')).toHaveValue('Membro Local');
+  const aceite = page.waitForRequest((r) => r.url().endsWith('/api/aceitar-convite') && r.method() === 'POST');
+  await page.getByRole('button', { name: 'CONTINUAR COM O CONVITE' }).click();
+  const pedido = await aceite;
+  const bearer = await pedido.headerValue('authorization');
+  const claims = await adminAuth.verifyIdToken(bearer?.replace(/^Bearer /, ''));
+  expect(claims.uid).toBe(uidMembro);
+  expect(claims.email_verified).toBe(true);
+  const resultado = await pedido.response();
+  expect(resultado).not.toBeNull();
+  expect(resultado.status()).toBe(200);
+  expect(await resultado.json()).toMatchObject({ sucesso: true, empresaId, conviteId, role: 'vendedor', repetido: false });
+  await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/app\/?$/);
+  for (const [colecao, total] of [['usuarios', 2], ['identityEmailKeys', 2], ['convites', 1], ['provisionamentos', 1], ['conviteIndexMigracoes', 1]]) {
+    const registros = await adminDb.collection(colecao).where('empresaId', '==', empresaId).get();
+    expect(registros.size, colecao).toBe(total);
+  }
+  expect((await adminDb.collection('convites').doc(conviteId).get()).data())
+    .toMatchObject({ empresaId, status: 'aceito', aceitoPorUid: uidMembro });
+  for (const [uid, endereco, role] of [[uidAdmin, emailAdmin, 'admin'], [uidMembro, emailMembro, 'vendedor']]) {
+    const perfil = await adminDb.collection('usuarios').doc(uid).get();
+    expect(perfil.data()).toMatchObject({ uid, empresaId, role, ativo: true, superAdmin: false });
+    const reservas = await adminDb.collection('identityEmailKeys').where('emailNormalizado', '==', endereco).get();
+    expect(reservas.size).toBe(1);
+    expect(reservas.docs[0].id === deriveIdentityKey(endereco, IDENTITY_KEY_CONFIG)).toBe(true);
+    expect(reservas.docs[0].data()).toMatchObject({ uid, profileId: uid, empresaId, state: 'auth' });
+  }
+  expect(inscricoes).toBe(0);
+});
+
 test.afterAll(async () => {
   try {
     for (const email of createdEmails) {
@@ -465,7 +565,16 @@ test.afterAll(async () => {
       batch.delete(adminDb.collection('usuarios').doc(uid));
       batch.delete(provisionRef);
       batch.delete(adminDb.collection('identityEmailKeys').doc(deriveIdentityKey(user.email, IDENTITY_KEY_CONFIG)));
-      if (typeof empresaId === 'string' && empresaId) batch.delete(adminDb.collection('empresas').doc(empresaId));
+      if (typeof empresaId === 'string' && empresaId) {
+        batch.delete(adminDb.collection('empresas').doc(empresaId));
+        batch.delete(adminDb.collection('conviteIndexMigracoes').doc(empresaId));
+        for (const nome of ['convites', 'conviteLocks', 'audit_logs']) {
+          const docs = await adminDb.collection(nome).where('empresaId', '==', empresaId).get();
+          docs.forEach((item) => {
+            if (nome !== 'audit_logs' || item.data().autorUid !== uid) batch.delete(item.ref);
+          });
+        }
+      }
       audits.docs.forEach((audit) => batch.delete(audit.ref));
       await batch.commit();
       await adminAuth.deleteUser(uid);

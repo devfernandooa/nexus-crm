@@ -1,6 +1,6 @@
 /**
  * Provisiona uma nova empresa e o seu primeiro administrador.
- * A conta Auth é criada pelo cliente; todas as gravações privilegiadas são
+ * A conta Auth pode ser preexistente. Todas as gravações privilegiadas são
  * determinadas e executadas pelo servidor.
  */
 import { getAuth } from 'firebase-admin/auth';
@@ -16,6 +16,12 @@ import {
 } from './_identity.js';
 
 const CAMPOS_PERMITIDOS = new Set(['nome', 'nomeEmpresa', 'segmento']);
+// O índice vazio só é válido se o ID não estiver associado a dados anteriores.
+const HISTORICO_EMPRESA = [
+  'convites', 'conviteLocks', 'provisionamentos', 'usuarios', 'identityEmailKeys',
+  'audit_logs', 'contatos', 'negocios', 'produtos', 'tarefas', 'chamados',
+  'solicitacoes_compra', 'solicitacoesDesbloqueio', 'whatsapp_sessoes', 'sessoes_telegram', 'webhook_eventos',
+];
 const CHAVE_IDEMPOTENCIA_RE = /^[A-Za-z0-9._:-]{16,128}$/;
 
 function erroApi(status, codigo, mensagem) {
@@ -227,6 +233,19 @@ export default async function handler(req, res) {
         throw erroApi(409, 'perfil_existente', 'Esta conta já possui um vínculo e não pode criar outro tenant.');
       }
 
+      // Depois do replay e antes da primeira escrita (inclusive a reserva de identidade).
+      const indiceRef = db.collection('conviteIndexMigracoes').doc(empresaRef.id);
+      const [empresa, indice, ...historico] = await Promise.all([
+        tx.get(empresaRef),
+        tx.get(indiceRef),
+        ...HISTORICO_EMPRESA.map((nome) =>
+          tx.get(db.collection(nome).where('empresaId', '==', empresaRef.id).limit(1))
+        ),
+      ]);
+      if (empresa.exists || indice.exists || historico.some((pagina) => !pagina.empty)) {
+        throw erroApi(409, 'empresa_em_conflito', 'O provisionamento requer revisão.');
+      }
+
       const agora = FieldValue.serverTimestamp();
       let keyConfig;
       try {
@@ -270,6 +289,18 @@ export default async function handler(req, res) {
         ownerId: uid,
         criadoPor: uid,
         dataCriacao: agora,
+      });
+      // Mesmo contrato da última página vazia de migrateIndex, sem migrar legado.
+      tx.create(indiceRef, {
+        empresaId: empresaRef.id,
+        status: 'concluido',
+        cursor: null,
+        processados: 0,
+        conflitos: 0,
+        exemplosConflitos: [],
+        iniciadoPorUid: uid,
+        atualizadoEm: agora,
+        concluidoEm: agora,
       });
       tx.create(provisionamentoRef, {
         uid,
