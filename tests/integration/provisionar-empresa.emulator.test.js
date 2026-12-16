@@ -43,6 +43,29 @@ function request(uid, key = KEY) {
 }
 
 async function invoke(req) {
+  const email = req.uid + '@example.com';
+  const onboardingRef = db.collection('identityOnboarding').doc(req.uid);
+  if (!(await onboardingRef.get()).exists) {
+    await onboardingRef.create({
+      schemaVersion: 1,
+      uid: req.uid,
+      grantId: `${PREFIX}grant-${req.uid}`,
+      purpose: 'company_owner',
+      status: 'granted',
+      source: 'admin',
+      grantedBy: 'onboarding_admin',
+      grantedAt: new Date(),
+      expiresAt: new Date(Date.now() + 3_600_000),
+      identityKeyId: deriveIdentityKey(email, loadIdentityKeyConfig({
+        NEXUS_IDENTITY_HMAC_SECRET: IDENTITY_SECRET,
+        NEXUS_IDENTITY_HMAC_KEY_VERSION: '2',
+      })),
+      hmacKeyVersion: 2,
+    }).catch((error) => {
+      if (error?.code !== 6 && error?.code !== 'already-exists') throw error;
+    });
+  }
+  created.extraRefs.push(onboardingRef);
   const res = {
     statusCode: 200,
     status(code) { this.statusCode = code; return this; },
@@ -95,9 +118,10 @@ async function removeOwnedDocs() {
   if (created.uid) {
     refs.push(db.collection('usuarios').doc(created.uid));
     refs.push(db.collection('provisionamentos').doc(created.uid));
+    refs.push(db.collection('identityOnboarding').doc(created.uid));
     refs.push(db.collection('identityEmailKeys').doc(deriveIdentityKey(`${created.uid}@example.com`, loadIdentityKeyConfig({
       NEXUS_IDENTITY_HMAC_SECRET: IDENTITY_SECRET,
-      NEXUS_IDENTITY_HMAC_KEY_VERSION: '1',
+      NEXUS_IDENTITY_HMAC_KEY_VERSION: '2',
     }))));
     const [byAuthor, byEntity] = await Promise.all([
       db.collection('audit_logs').where('autorUid', '==', created.uid).get(),
@@ -139,12 +163,12 @@ beforeAll(async () => {
   process.env.GOOGLE_CLOUD_PROJECT = PROJECT_ID;
   db = getFirestore(app);
   process.env.NEXUS_IDENTITY_HMAC_SECRET = IDENTITY_SECRET;
-  process.env.NEXUS_IDENTITY_HMAC_KEY_VERSION = '1';
+  process.env.NEXUS_IDENTITY_HMAC_KEY_VERSION = '2';
   coverageRef = db.collection('identityEmailKeyCoverage').doc('legacyProfiles');
   const existingCoverage = await coverageRef.get();
   if (existingCoverage.exists) {
     const coverage = existingCoverage.data() || {};
-    if (coverage.schemaVersion !== 1 || coverage.status !== 'complete' || coverage.hmacKeyVersion !== 1 ||
+    if (coverage.schemaVersion !== 1 || coverage.status !== 'complete' || coverage.hmacKeyVersion !== 2 ||
         coverage.legacyProfileCount !== coverage.indexedLegacyProfileCount || !coverage.completedAt?.toDate) {
       throw new Error('Emulator sem cobertura sintÃ©tica compatÃ­vel; o teste recusou sobrescrever o marcador.');
     }
@@ -153,7 +177,7 @@ beforeAll(async () => {
       schemaVersion: 1,
       status: 'complete',
       attestationVersion: 1,
-      hmacKeyVersion: 1,
+      hmacKeyVersion: 2,
       legacyProfileCount: 0,
       indexedLegacyProfileCount: 0,
       collisionCount: 0, unresolvedCount: 0, writersBlocked: true,
@@ -333,6 +357,29 @@ describe('api/provisionar-empresa com Firestore Emulator', () => {
     expect((await db.collection('empresas').where('ownerId', '==', uid).get()).empty).toBe(true);
   });
 
+  it('serializa revogaÃ§Ã£o concorrente com o consumo da finalidade', async () => {
+    const uid = PREFIX + 'revoke-race';
+    created.uid = uid;
+    const onboardingRef = db.collection('identityOnboarding').doc(uid);
+    await onboardingRef.get();
+    const revocation = db.runTransaction(async (tx) => {
+      const snapshot = await tx.get(onboardingRef);
+      if (!snapshot.exists || snapshot.data()?.status !== 'granted') return false;
+      tx.update(onboardingRef, { status: 'revoked', revokedAt: new Date() });
+      return true;
+    });
+    const provisioning = invoke(request(uid));
+    const [revoked, result] = await Promise.all([revocation, provisioning]);
+    if (result.statusCode === 201) {
+      expect(revoked).toBe(false);
+      expect((await onboardingRef.get()).data()?.status).toBe('consumed');
+    } else {
+      expect(revoked).toBe(true);
+      expect(result.statusCode).toBe(403);
+      expect((await db.collection('usuarios').doc(uid).get()).exists).toBe(false);
+    }
+  });
+
   it('serializes the same email across invite acceptance and public provisioning', async () => {
     const uid = PREFIX + 'cross-route';
     const email = `${uid}@example.com`;
@@ -345,7 +392,7 @@ describe('api/provisionar-empresa com Firestore Emulator', () => {
       invokeInvite(uid, email, inviteTenant, inviteToken),
     ]);
 
-    expect([[200, 409], [201, 409]]).toContainEqual(results.map((result) => result.statusCode).sort());
+    expect([[200, 403], [200, 409], [201, 403], [201, 409]]).toContainEqual(results.map((result) => result.statusCode).sort());
     const [profiles, identityKeys, ownedCompanies] = await Promise.all([
       db.collection('usuarios').where('email', '==', email).get(),
       db.collection('identityEmailKeys').where('emailNormalizado', '==', email).get(),

@@ -10,10 +10,19 @@ import { ensureAdminApp } from './_auth.js';
 import {
   IdentityError,
   IdentityReservationError,
+  deriveIdentityKey,
   loadIdentityKeyConfig,
   normalizeIdentityEmail,
   reserveIdentityInTransaction,
+  validateIdentityRecord,
 } from './_identity.js';
+import {
+  ONBOARDING_COLLECTION,
+  ONBOARDING_PURPOSE,
+  OnboardingError,
+  assertOnboardingRecord,
+  consumeOnboardingGrant,
+} from './_onboarding.js';
 
 const CAMPOS_PERMITIDOS = new Set(['nome', 'nomeEmpresa', 'segmento']);
 // O índice vazio só é válido se o ID não estiver associado a dados anteriores.
@@ -133,6 +142,14 @@ function classificarErroAdminAuth(error) {
   return { status: 500, codigo: 'erro_interno', mensagem: 'Não foi possível validar a conta agora.' };
 }
 
+function classificarErroOnboarding(error) {
+  if (!(error instanceof OnboardingError)) return null;
+  const bloqueios = new Set(['grant_missing', 'expired_grant', 'terminal_grant', 'unauthorized_issuer', 'ineligible_identity', 'unverified_email', 'target_mismatch']);
+  return bloqueios.has(error.code)
+    ? erroApi(403, 'finalidade_indisponivel', 'Esta identidade não está autorizada a provisionar uma empresa.')
+    : erroApi(409, 'revisao_necessaria', 'A finalidade empresarial requer revisão antes do provisionamento.');
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ sucesso: false, erro: 'method_not_allowed', mensagem: 'Método não permitido.' });
@@ -190,18 +207,28 @@ export default async function handler(req, res) {
   const autorNome = String(authUser.displayName || '').trim() || 'Administrador inicial';
   const payloadHash = sha256(JSON.stringify(body));
   const keyHash = sha256(idempotencyKey);
+  let keyConfig;
+  try {
+    keyConfig = loadIdentityKeyConfig(process.env);
+  } catch {
+    return res.status(503).json({ sucesso: false, erro: 'servico_indisponivel', mensagem: 'O provisionamento está temporariamente indisponível.' });
+  }
   const usuarioRef = db.collection('usuarios').doc(uid);
   const usuarioPorEmailQuery = db.collection('usuarios').where('email', '==', email).limit(1);
   const provisionamentoRef = db.collection('provisionamentos').doc(uid);
+  const onboardingRef = db.collection(ONBOARDING_COLLECTION).doc(uid);
+  const identityRef = db.collection('identityEmailKeys').doc(deriveIdentityKey(email, keyConfig));
   const empresaRef = db.collection('empresas').doc();
   const auditoriaRef = db.collection('audit_logs').doc();
 
   try {
     const resultado = await db.runTransaction(async (tx) => {
-      const [usuarioSnap, provisionamentoSnap, usuarioPorEmailSnap] = await Promise.all([
+      const [usuarioSnap, provisionamentoSnap, usuarioPorEmailSnap, onboardingSnap, identitySnap] = await Promise.all([
         tx.get(usuarioRef),
         tx.get(provisionamentoRef),
         tx.get(usuarioPorEmailQuery),
+        tx.get(onboardingRef),
+        tx.get(identityRef),
       ]);
 
       if (provisionamentoSnap.exists) {
@@ -213,6 +240,28 @@ export default async function handler(req, res) {
           throw erroApi(409, 'idempotency_conflict', 'A chave foi reutilizada com dados diferentes.');
         }
         if (anterior.status === 'concluido' && anterior.empresaId) {
+          const empresaAnterior = await tx.get(db.collection('empresas').doc(anterior.empresaId));
+          const perfil = usuarioSnap.exists ? usuarioSnap.data() || {} : null;
+          const identidade = identitySnap.exists ? identitySnap.data() || {} : null;
+          const identidadeValida = identidade && perfil && validateIdentityRecord(identidade, perfil, uid).valid &&
+            identidade.emailNormalizado === email && identidade.uid === uid &&
+            identidade.empresaId === anterior.empresaId;
+          if (!empresaAnterior.exists || !perfil || perfil.uid !== uid || perfil.empresaId !== anterior.empresaId ||
+              perfil.ativo !== true || perfil.superAdmin === true || perfil.role !== 'admin' || !identidadeValida) {
+            throw erroApi(409, 'revisao_necessaria', 'O provisionamento existente requer revisão antes do replay.');
+          }
+          if (onboardingSnap.exists) {
+            try {
+              const onboarding = onboardingSnap.data() || {};
+              assertOnboardingRecord(onboarding);
+              if (onboarding.status !== 'consumed' || onboarding.empresaId !== anterior.empresaId ||
+                  onboarding.purpose !== ONBOARDING_PURPOSE.OWNER) {
+                throw new OnboardingError('grant_mismatch');
+              }
+            } catch {
+              throw erroApi(409, 'revisao_necessaria', 'A finalidade empresarial requer revisão antes do replay.');
+            }
+          }
           return { empresaId: anterior.empresaId, repetido: true };
         }
         throw erroApi(409, 'provisionamento_incompleto', 'O provisionamento precisa de revisão antes de ser repetido.');
@@ -233,6 +282,28 @@ export default async function handler(req, res) {
         throw erroApi(409, 'perfil_existente', 'Esta conta já possui um vínculo e não pode criar outro tenant.');
       }
 
+      let onboarding;
+      try {
+        onboarding = onboardingSnap.exists ? onboardingSnap.data() || {} : null;
+        if (!onboarding) throw new OnboardingError('grant_missing');
+        const consumed = consumeOnboardingGrant(onboarding, {
+          uid,
+          grantId: onboarding.grantId,
+          now: new Date(),
+          email,
+          emailVerified: authUser.emailVerified === true,
+          keyConfig,
+          isRoot: decoded.superAdmin === true || authUser.customClaims?.superAdmin === true,
+          disabled: authUser.disabled === true,
+          hasProfile: usuarioSnap.exists,
+          hasProvisioning: provisionamentoSnap.exists,
+        }, { purpose: ONBOARDING_PURPOSE.OWNER, empresaId: empresaRef.id });
+        onboarding = consumed;
+      } catch (error) {
+        const failure = classificarErroOnboarding(error);
+        throw failure || erroApi(403, 'finalidade_indisponivel', 'Esta identidade não está autorizada a provisionar uma empresa.');
+      }
+
       // Depois do replay e antes da primeira escrita (inclusive a reserva de identidade).
       const indiceRef = db.collection('conviteIndexMigracoes').doc(empresaRef.id);
       const [empresa, indice, ...historico] = await Promise.all([
@@ -247,12 +318,6 @@ export default async function handler(req, res) {
       }
 
       const agora = FieldValue.serverTimestamp();
-      let keyConfig;
-      try {
-        keyConfig = loadIdentityKeyConfig(process.env);
-      } catch {
-        throw erroApi(503, 'servico_indisponivel', 'O provisionamento está temporariamente indisponível.');
-      }
       const profile = {
         uid,
         email,
@@ -301,6 +366,10 @@ export default async function handler(req, res) {
         iniciadoPorUid: uid,
         atualizadoEm: agora,
         concluidoEm: agora,
+      });
+      tx.update(onboardingRef, {
+        ...onboarding,
+        consumedAt: new Date(),
       });
       tx.create(provisionamentoRef, {
         uid,

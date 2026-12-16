@@ -157,6 +157,13 @@ service cloud.firestore {
     match /identityEmailKeyCoverage/{coverageId} {
       allow read, write: if false;
     }
+
+    // Finalidades de onboarding são emitidas e consumidas exclusivamente pelo
+    // backend confiável. Nenhum Client SDK, inclusive ROOT, pode enumerar,
+    // ler ou alterar concessões.
+    match /identityOnboarding/{uid} {
+      allow read, list, create, update, delete: if false;
+    }
     // =========================================================================
     // [FIM] REGISTRO PRIVADO DE IDENTIDADE GLOBAL
     // =========================================================================

@@ -16,6 +16,14 @@ import {
     normalizeIdentityEmail,
     reserveIdentityInTransaction,
 } from './_identity.js';
+import {
+    ONBOARDING_COLLECTION,
+    ONBOARDING_PURPOSE,
+    ONBOARDING_STATUS,
+    OnboardingError,
+    assertOnboardingRecord,
+    consumeOnboardingGrant,
+} from './_onboarding.js';
 
 function hashToken(token) {
     return createHash('sha256').update(token, 'utf8').digest('hex');
@@ -28,6 +36,17 @@ function criarErroConvite(codigo) {
     const erro = new Error(codigo);
     erro.codigoConvite = codigo;
     return erro;
+}
+
+function classificarErroOnboarding(error) {
+    if (!(error instanceof OnboardingError)) return null;
+    if (error.code === 'consumed_without_provisioning') return 'FINALIDADE_REVISAR';
+    const indisponiveis = new Set([
+        'grant_missing', 'expired_grant', 'terminal_grant', 'unauthorized_issuer',
+        'ineligible_identity', 'unverified_email', 'target_mismatch', 'grant_mismatch',
+        'identity_mismatch', 'key_version_mismatch', 'identity_unavailable',
+    ]);
+    return indisponiveis.has(error.code) ? 'FINALIDADE_INDISPONIVEL' : 'FINALIDADE_REVISAR';
 }
 
 function respostaErroFirestore(error) {
@@ -200,15 +219,17 @@ export default async function handler(req, res) {
             .limit(2);
         const usuarioRef = db.collection('usuarios').doc(uid);
         const usuariosPorEmailQuery = db.collection('usuarios').where('email', '==', emailAuth).limit(2);
+        const onboardingRef = db.collection(ONBOARDING_COLLECTION).doc(uid);
         const auditRef = db.collection('audit_logs').doc();
 
         let resultadoTx;
         try {
             resultadoTx = await db.runTransaction(async (tx) => {
-                const [convitesSnap, usuarioSnap, usuariosPorEmailSnap] = await Promise.all([
+                const [convitesSnap, usuarioSnap, usuariosPorEmailSnap, onboardingSnap] = await Promise.all([
                     tx.get(convitesQuery),
                     tx.get(usuarioRef),
                     tx.get(usuariosPorEmailQuery),
+                    tx.get(onboardingRef),
                 ]);
                 if (convitesSnap.empty) {
                     throw criarErroConvite('TOKEN_NAO_ENCONTRADO');
@@ -265,6 +286,19 @@ export default async function handler(req, res) {
                         usuarioExistente.superAdmin !== true &&
                         ['admin', ...ROLES_CONVITE_PERMITIDOS].includes(roleExistente);
                     if (!mesmoAceiteValido) throw criarErroConvite('TOKEN_INDISPONIVEL');
+                    if (onboardingSnap.exists) {
+                        try {
+                            const onboarding = onboardingSnap.data() || {};
+                            assertOnboardingRecord(onboarding);
+                            if (onboarding.uid !== uid || onboarding.purpose !== ONBOARDING_PURPOSE.INVITE ||
+                                onboarding.status !== ONBOARDING_STATUS.CONSUMED ||
+                                onboarding.empresaId !== empresaId || onboarding.conviteId !== conviteDoc.id) {
+                                throw new OnboardingError('grant_mismatch');
+                            }
+                        } catch {
+                            throw criarErroConvite('FINALIDADE_REVISAR');
+                        }
+                    }
                     return { empresaId, role: roleExistente, conviteId: conviteDoc.id, repetido: true };
                 }
                 if (statusConvite !== 'pendente') throw criarErroConvite('TOKEN_INDISPONIVEL');
@@ -301,11 +335,39 @@ export default async function handler(req, res) {
                     roleSeguro = roleConvite;
                 }
 
+                if (usuarioExistente && onboardingSnap.exists) {
+                    const onboarding = onboardingSnap.data() || {};
+                    if (onboarding.purpose === ONBOARDING_PURPOSE.OWNER || onboarding.status === ONBOARDING_STATUS.GRANTED) {
+                        throw criarErroConvite('FINALIDADE_INDISPONIVEL');
+                    }
+                }
+
                 let keyConfig;
                 try {
                     keyConfig = loadIdentityKeyConfig(process.env);
                 } catch {
                     throw criarErroConvite('IDENTITY_UNAVAILABLE');
+                }
+                let onboarding;
+                if (!usuarioExistente) {
+                    try {
+                        onboarding = onboardingSnap.exists ? onboardingSnap.data() || {} : null;
+                        if (!onboarding) throw new OnboardingError('grant_missing');
+                        onboarding = consumeOnboardingGrant(onboarding, {
+                            uid,
+                            grantId: onboarding.grantId,
+                            now: new Date(),
+                            email: emailAuth,
+                            emailVerified: authUser.emailVerified === true,
+                            keyConfig,
+                            isRoot: decodedToken.superAdmin === true || authUser.customClaims?.superAdmin === true,
+                            disabled: authUser.disabled === true,
+                            hasProfile: false,
+                            hasProvisioning: false,
+                        }, { purpose: ONBOARDING_PURPOSE.INVITE, empresaId, conviteId: conviteDoc.id });
+                    } catch (error) {
+                        throw criarErroConvite(classificarErroOnboarding(error) || 'FINALIDADE_REVISAR');
+                    }
                 }
                 const profile = usuarioExistente || {
                     uid,
@@ -341,6 +403,9 @@ export default async function handler(req, res) {
                     aceitoPorUid: uid,
                     aceitoEm: FieldValue.serverTimestamp(),
                 });
+                if (onboarding) {
+                    tx.update(onboardingRef, { ...onboarding, consumedAt: new Date() });
+                }
 
                 tx.set(auditRef, {
                     empresaId,
@@ -395,6 +460,12 @@ export default async function handler(req, res) {
             }
             if (codigo === 'IDENTITY_CONFLICT') {
                 return res.status(409).json({ sucesso: false, erro: 'identidade_em_conflito', mensagem: 'A identidade precisa de revisão antes de ser vinculada.' });
+            }
+            if (codigo === 'FINALIDADE_INDISPONIVEL') {
+                return res.status(403).json({ sucesso: false, erro: 'finalidade_indisponivel', mensagem: 'Esta identidade nao esta autorizada a aceitar este convite.' });
+            }
+            if (codigo === 'FINALIDADE_REVISAR') {
+                return res.status(409).json({ sucesso: false, erro: 'revisao_necessaria', mensagem: 'A finalidade do ingresso requer revisao antes do aceite.' });
             }
             const conflitos = new Set(['CONTA_OUTRO_TENANT', 'CONTA_SEM_VINCULO', 'CONTA_INATIVA', 'CONTA_ADMINISTRATIVA', 'CONTA_EMAIL_DIVERGENTE', 'CONTA_ROLE_INVALIDA']);
             conflitos.add('CONTA_EMAIL_EXISTENTE');

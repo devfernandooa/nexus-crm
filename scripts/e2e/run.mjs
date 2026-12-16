@@ -316,7 +316,7 @@ function buildChildConfiguration(projectCopy, syntheticCredential) {
     FIRESTORE_EMULATOR_HOST: `${FIRESTORE_HOST}:${FIRESTORE_PORT}`,
     FIREBASE_SERVICE_ACCOUNT_JSON: syntheticCredential,
     NEXUS_IDENTITY_HMAC_SECRET: IDENTITY_HMAC_SECRET,
-    NEXUS_IDENTITY_HMAC_KEY_VERSION: '1',
+    NEXUS_IDENTITY_HMAC_KEY_VERSION: '2',
     GOOGLE_APPLICATION_CREDENTIALS: path.join(sandboxHome, 'e2e-admin-credentials.json'),
     NEXUS_E2E_SYNTHETIC_CREDENTIALS_PATH: path.join(sandboxHome, 'e2e-admin-credentials.json'),
     NEXUS_E2E_SANDBOX_ROOT: sandboxRoot,

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import process from 'node:process';
+import { deriveIdentityKey } from '../../api/_identity.js';
 
 const mocks = vi.hoisted(() => ({
   getApps: vi.fn(),
@@ -67,15 +68,21 @@ function createDb(state) {
         return { exists: data !== undefined, id: target.id, ref: target, data: () => data && { ...data } };
       }),
       create: vi.fn((target, data) => pending.push({ target, data })),
+      update: vi.fn((target, data) => pending.push({ target, data, update: true })),
     };
     try {
       const result = await callback(tx);
       for (const write of pending) {
-        if (state[write.target.collection].has(write.target.id)) {
+        if (!write.update && state[write.target.collection].has(write.target.id)) {
           throw Object.assign(new Error('already exists'), { code: 'already-exists' });
         }
       }
-      for (const write of pending) state[write.target.collection].set(write.target.id, write.data);
+      for (const write of pending) {
+        if (write.update) state[write.target.collection].set(write.target.id, {
+          ...(state[write.target.collection].get(write.target.id) || {}), ...write.data,
+        });
+        else state[write.target.collection].set(write.target.id, write.data);
+      }
       return result;
     } finally {
       release();
@@ -97,11 +104,12 @@ function setup(options = {}) {
       'webhook_eventos'].map((nome) => [nome, new Map()])),
     audit_logs: new Map(),
     identityEmailKeys: new Map(),
+    identityOnboarding: new Map(),
     identityEmailKeyCoverage: new Map([['legacyProfiles', {
       schemaVersion: 1,
       status: 'complete',
       attestationVersion: 1,
-      hmacKeyVersion: 1,
+      hmacKeyVersion: 2,
       legacyProfileCount: 0,
       indexedLegacyProfileCount: 0,
       collisionCount: 0, unresolvedCount: 0, writersBlocked: true,
@@ -123,6 +131,28 @@ function setup(options = {}) {
     emailVerified: true,
     customClaims: {},
   });
+  if (options.onboarding !== false) {
+    const onboardingEmail = options.onboardingEmail || EMAIL;
+    const keyConfig = { secret: process.env.NEXUS_IDENTITY_HMAC_SECRET, keyVersion: 2 };
+    state.identityOnboarding.set(UID, {
+      schemaVersion: 1,
+      uid: UID,
+      grantId: 'synthetic-grant-000001',
+      purpose: options.onboardingPurpose || 'company_owner',
+      status: options.onboardingStatus || 'granted',
+      source: 'admin',
+      grantedBy: 'onboarding_admin',
+      grantedAt: new Date('2026-01-01T00:00:00.000Z'),
+      expiresAt: new Date('2036-01-01T00:00:00.000Z'),
+      identityKeyId: deriveIdentityKey(onboardingEmail, keyConfig),
+      hmacKeyVersion: 2,
+      ...(options.onboardingPurpose === 'invite_only' ? { empresaId: 'tenant-invite', conviteId: 'invite-1' } : {}),
+      ...(options.onboardingStatus === 'consumed' ? {
+        empresaId: 'tenant-consumed', consumedAt: new Date('2026-01-02T00:00:00.000Z'),
+      } : {}),
+      ...(options.onboardingStatus === 'revoked' ? { revokedAt: new Date('2026-01-02T00:00:00.000Z') } : {}),
+    });
+  }
   return { state, db };
 }
 
@@ -169,7 +199,7 @@ beforeEach(() => {
     private_key: 'synthetic-private-key',
   });
   process.env.NEXUS_IDENTITY_HMAC_SECRET = 'dGVzdC1vbmx5LW5leHVzLWlkZW50aXR5LWtleS0zMi1ieXRlcyE';
-  process.env.NEXUS_IDENTITY_HMAC_KEY_VERSION = '1';
+  process.env.NEXUS_IDENTITY_HMAC_KEY_VERSION = '2';
   delete process.env.GCLOUD_PROJECT;
   delete process.env.GOOGLE_CLOUD_PROJECT;
 });
@@ -367,6 +397,40 @@ describe('api/provisionar-empresa', () => {
     const semHmac = await invoke();
     expect(semHmac.statusCode).toBe(503);
     expectNoWrites(hmac.state);
+  });
+
+  it('exige finalidade company_owner para a primeira criação', async () => {
+    const { state } = setup({ onboarding: false });
+    const res = await invoke();
+    expect(res.statusCode).toBe(403);
+    expect(res.body.erro).toBe('finalidade_indisponivel');
+    expectNoWrites(state);
+  });
+
+  it('recusa finalidade invite_only, expirada ou revogada', async () => {
+    for (const onboardingStatus of ['granted', 'expired', 'revoked']) {
+      const { state } = setup({ onboardingPurpose: 'invite_only', onboardingStatus });
+      const res = await invoke();
+      expect(res.statusCode).toBe(403);
+      expectNoWrites(state);
+    }
+  });
+
+  it('exige reconciliação para finalidade consumida sem provisionamento', async () => {
+    const { state } = setup({ onboardingStatus: 'consumed' });
+    const res = await invoke();
+    expect(res.statusCode).toBe(409);
+    expect(res.body.erro).toBe('revisao_necessaria');
+    expectNoWrites(state);
+  });
+
+  it('consome a finalidade na mesma transação da criação', async () => {
+    const { state } = setup();
+    const res = await invoke();
+    expect(res.statusCode).toBe(201);
+    expect(state.identityOnboarding.get(UID)).toMatchObject({
+      uid: UID, purpose: 'company_owner', status: 'consumed', empresaId: res.body.empresaId,
+    });
   });
 
   it('serializa chamadas concorrentes com chaves diferentes para o mesmo UID', async () => {

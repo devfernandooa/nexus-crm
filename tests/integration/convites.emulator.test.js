@@ -4,6 +4,7 @@ import process from 'node:process';
 import { deleteApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { assertLocalEmulatorEnvironment, initializeGuardedAdminApp } from '../../scripts/_localEmulatorGuard.mjs';
+import { deriveIdentityKey, loadIdentityKeyConfig } from '../../api/_identity.js';
 
 const authMock = vi.hoisted(() => ({ verifyIdToken: vi.fn(), getUser: vi.fn() }));
 
@@ -27,7 +28,7 @@ const ACCEPT_TOKEN = 'synthetic-invite-token-for-emulator';
 const ACCEPT_UID = 'emulator-invite-member';
 const EMAIL = 'convidado@example.com';
 const FUTURE = new Date('2099-01-01T00:00:00.000Z');
-const COLLECTIONS = ['usuarios', 'empresas', 'convites', 'conviteLocks', 'conviteIndexMigracoes', 'audit_logs', 'identityEmailKeys'];
+const COLLECTIONS = ['usuarios', 'empresas', 'convites', 'conviteLocks', 'conviteIndexMigracoes', 'audit_logs', 'identityEmailKeys', 'identityOnboarding'];
 const IDENTITY_SECRET = 'dGVzdC1vbmx5LW5leHVzLWlkZW50aXR5LWtleS0zMi1ieXRlcyE';
 
 let app;
@@ -61,6 +62,25 @@ async function invoke(body) {
 }
 
 async function invokeAceite(uid = ACCEPT_UID, email = 'novo-membro@example.com') {
+  const tokenHash = createHash('sha256').update(ACCEPT_TOKEN, 'utf8').digest('hex');
+  const inviteSnapshot = await db.collection('convites').where('tokenHash', '==', tokenHash).limit(1).get();
+  if (!inviteSnapshot.empty) {
+    const invite = inviteSnapshot.docs[0];
+    const onboardingRef = db.collection('identityOnboarding').doc(uid);
+    if (!(await onboardingRef.get()).exists) {
+      await onboardingRef.create({
+        schemaVersion: 1, uid, grantId: `synthetic-invite-${uid}-${Date.now()}`,
+        purpose: 'invite_only', status: 'granted', source: 'admin', grantedBy: 'onboarding_admin',
+        grantedAt: new Date(), expiresAt: new Date(Date.now() + 3_600_000),
+        identityKeyId: deriveIdentityKey(email, loadIdentityKeyConfig({
+          NEXUS_IDENTITY_HMAC_SECRET: IDENTITY_SECRET, NEXUS_IDENTITY_HMAC_KEY_VERSION: '2',
+        })),
+        hmacKeyVersion: 2, empresaId: invite.data().empresaId, conviteId: invite.id,
+      }).catch((error) => {
+        if (error?.code !== 6 && error?.code !== 'already-exists') throw error;
+      });
+    }
+  }
   authMock.verifyIdToken.mockResolvedValue({ uid, email, email_verified: true });
   authMock.getUser.mockResolvedValue({ uid, email, emailVerified: true, customClaims: {} });
   const res = {
@@ -155,12 +175,12 @@ beforeAll(async () => {
   process.env.GOOGLE_CLOUD_PROJECT = PROJECT_ID;
   db = getFirestore(app);
   process.env.NEXUS_IDENTITY_HMAC_SECRET = IDENTITY_SECRET;
-  process.env.NEXUS_IDENTITY_HMAC_KEY_VERSION = '1';
+  process.env.NEXUS_IDENTITY_HMAC_KEY_VERSION = '2';
   await db.collection('identityEmailKeyCoverage').doc('legacyProfiles').set({
     schemaVersion: 1,
     status: 'complete',
     attestationVersion: 1,
-    hmacKeyVersion: 1,
+    hmacKeyVersion: 2,
     legacyProfileCount: 0,
     indexedLegacyProfileCount: 0,
     collisionCount: 0, unresolvedCount: 0, writersBlocked: true,
@@ -172,6 +192,7 @@ beforeAll(async () => {
 afterAll(async () => {
   try {
     if (app) await deleteApp(app);
+    if (db) await db.collection('identityEmailKeyCoverage').doc('legacyProfiles').delete();
   } finally {
     if (ORIGINAL_FIREBASE_PROJECT_ID === undefined) delete process.env.FIREBASE_PROJECT_ID;
     else process.env.FIREBASE_PROJECT_ID = ORIGINAL_FIREBASE_PROJECT_ID;

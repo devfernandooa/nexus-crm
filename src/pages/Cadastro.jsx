@@ -12,6 +12,7 @@ import {
     concluirProvisionamentoPublico,
     obterCadastroPendente,
     obterEsperaReenvioVerificacao,
+    retomarCadastroEmpresarial,
     reenviarEmailVerificacao,
     retomarAceiteConvite,
 } from '../services/authService';
@@ -37,13 +38,23 @@ import {
  * @returns {JSX.Element}
  */
 export default function Cadastro() {
-    const { user: usuarioSessao } = useAuth();
+    const {
+        user: usuarioSessao,
+        loading: authCarregando,
+        onboardingStatus,
+        onboardingLoading,
+        onboardingError,
+        refreshOnboardingStatus,
+    } = useAuth();
     const [searchParams] = useSearchParams();
     const tokenConviteUrl = (
         searchParams.get('token') ||
         searchParams.get('convite') ||
         ''
     ).trim();
+    const cadastroRetomadaInicial = !tokenConviteUrl && usuarioSessao?.uid
+        ? obterCadastroPendente(usuarioSessao.uid)
+        : null;
 
     const [nome, setNome] = useState('');
     const [nomeEmpresa, setNomeEmpresa] = useState('');
@@ -57,16 +68,22 @@ export default function Cadastro() {
     const [etapaConviteAtiva, setEtapaConviteAtiva] = useState(false);
     const [mensagemVerificacao, setMensagemVerificacao] = useState('');
     const [usuarioPendente, setUsuarioPendente] = useState(null);
+    const [nomeRetomada, setNomeRetomada] = useState(() => cadastroRetomadaInicial?.nome || usuarioSessao?.displayName || '');
+    const [empresaRetomada, setEmpresaRetomada] = useState(() => cadastroRetomadaInicial?.nomeEmpresa || '');
+    const [segmentoRetomada, setSegmentoRetomada] = useState(() => cadastroRetomadaInicial?.segmento || 'Outros');
+    const [erroRetomada, setErroRetomada] = useState('');
     const [esperaReenvioMs, setEsperaReenvioMs] = useState(
         () => auth.currentUser?.uid ? obterEsperaReenvioVerificacao(auth.currentUser.uid) : 0
     );
     const navigate = useNavigate();
-    const cadastroPendenteSalvo = !tokenConviteUrl && usuarioSessao?.uid
-        ? obterCadastroPendente(usuarioSessao.uid)
-        : null;
+    const cadastroPendenteSalvo = cadastroRetomadaInicial;
     const etapaVerificacao = etapaVerificacaoAtiva || Boolean(cadastroPendenteSalvo) ||
         (Boolean(tokenConviteUrl) && Boolean(usuarioSessao?.uid)) || etapaConviteAtiva;
     const usuarioVerificacao = usuarioPendente || usuarioSessao || auth.currentUser;
+    const solicitouRetomada = searchParams.get('retomar') === '1';
+    // Uma conta recém-criada permanece na etapa de verificação, mesmo com a
+    // sessão Auth restaurada. A retomada só assume o controle sem pendência.
+    const fluxoRetomada = !tokenConviteUrl && Boolean(usuarioSessao?.uid) && !etapaVerificacao;
 
     useEffect(() => {
         if (!etapaVerificacao) return undefined;
@@ -89,6 +106,11 @@ export default function Cadastro() {
     async function handleSubmit(e) {
         e.preventDefault();
         setErro('');
+
+        if (authCarregando) {
+            setErro('Aguarde a restauração da sessão antes de continuar.');
+            return;
+        }
 
         if (senha.length < 6) {
             return setErro('A senha deve ter no mínimo 6 caracteres.');
@@ -139,6 +161,109 @@ export default function Cadastro() {
         } finally {
             setLoading(false);
         }
+    }
+
+    async function handleRetomarCadastro(e) {
+        e.preventDefault();
+        setErroRetomada('');
+        if (!usuarioSessao?.uid) {
+            setErroRetomada('Sua sessão não está disponível. Entre novamente para continuar.');
+            return;
+        }
+        if (onboardingStatus !== 'owner_ready') {
+            setErroRetomada('Esta identidade ainda não está elegível para concluir o cadastro.');
+            return;
+        }
+        setLoading(true);
+        try {
+            const resultado = await retomarCadastroEmpresarial(usuarioSessao, {
+                nome: nomeRetomada,
+                nomeEmpresa: empresaRetomada,
+                segmento: segmentoRetomada,
+            });
+            if (resultado.sucesso) {
+                refreshOnboardingStatus();
+                navigate('/app');
+                return;
+            }
+            if (resultado.status === 401) {
+                setErroRetomada('Sua sessão expirou ou mudou. Entre novamente para retomar com segurança.');
+            } else if (resultado.status === 403 || resultado.estado === 'email_verification_required') {
+                setErroRetomada('Confirme o e-mail e atualize o estado antes de concluir o cadastro.');
+                refreshOnboardingStatus();
+            } else if (resultado.estado) {
+                setErroRetomada(resultado.mensagem || 'Esta identidade não pode concluir o cadastro neste momento.');
+            } else {
+                setErroRetomada(resultado.mensagem || 'Não foi possível concluir o cadastro. Os dados foram preservados.');
+            }
+        } finally {
+            setLoading(false);
+        }
+    }
+
+    function renderRetomada() {
+        if (authCarregando || onboardingLoading) {
+            return <p role="status" className="text-sm text-slate-600 dark:text-slate-300">Validando sua sessão e a elegibilidade do cadastro...</p>;
+        }
+        if (onboardingError) {
+            return (
+                <div className="space-y-4 text-left">
+                    <p className="text-sm text-slate-600 dark:text-slate-300">Não foi possível validar o estado do cadastro. Nenhuma autorização foi concedida.</p>
+                    <button type="button" onClick={refreshOnboardingStatus} className="min-h-[44px] w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white">Tentar novamente</button>
+                </div>
+            );
+        }
+        if (onboardingStatus === 'email_verification_required') {
+            return (
+                <div className="space-y-4 text-left">
+                    <p className="text-sm text-slate-600 dark:text-slate-300">Confirme o e-mail de <strong>{usuarioSessao.email}</strong> e atualize esta tela para continuar.</p>
+                    <button type="button" onClick={refreshOnboardingStatus} disabled={loading} className="min-h-[44px] w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-60">JÁ CONFIRMEI O E-MAIL</button>
+                </div>
+            );
+        }
+        if (onboardingStatus !== 'owner_ready') {
+            const mensagens = {
+                invite_required: 'Esta identidade deve entrar por um convite empresarial.',
+                pending_authorization: 'O cadastro aguarda autorização administrativa.',
+                already_provisioned: 'O vínculo empresarial já foi concluído e será reconciliado antes do acesso.',
+                blocked: 'Esta identidade está bloqueada para cadastro empresarial.',
+                review_required: 'O estado da identidade requer revisão antes de continuar.',
+            };
+            return <p role="alert" className="text-sm text-slate-600 dark:text-slate-300">{mensagens[onboardingStatus] || 'O cadastro empresarial não está disponível para esta identidade.'}</p>;
+        }
+        return (
+            <form onSubmit={handleRetomarCadastro} className="space-y-3.5 text-left">
+                <div>
+                    <label className={labelClass}>Nome Completo</label>
+                    <div className="relative">
+                        <User className={iconClass} size={16} />
+                        <input type="text" autoComplete="name" value={nomeRetomada} onChange={(e) => setNomeRetomada(e.target.value)} maxLength={160} className={inputNormal} required />
+                    </div>
+                </div>
+                <div>
+                    <label className={labelClass}>Nome da Empresa</label>
+                    <div className="relative">
+                        <Building className={iconClass} size={16} />
+                        <input type="text" autoComplete="organization" value={empresaRetomada} onChange={(e) => setEmpresaRetomada(e.target.value)} maxLength={160} className={inputNormal} required />
+                    </div>
+                </div>
+                <div>
+                    <label className={labelClass}>E-mail da sessão</label>
+                    <div className="relative">
+                        <Mail className={iconClass} size={16} />
+                        <input type="email" value={usuarioSessao.email || ''} readOnly aria-readonly="true" className={`${inputNormal} cursor-not-allowed opacity-70`} />
+                    </div>
+                </div>
+                <div>
+                    <label className={labelClass}>Segmento</label>
+                    <select value={segmentoRetomada} onChange={(e) => setSegmentoRetomada(e.target.value)} className={`${inputNormal} pl-3`}>
+                        <option value="Outros">Outros</option>
+                    </select>
+                </div>
+                {erroRetomada && <p role="alert" className="text-xs font-medium text-red-500">{erroRetomada}</p>}
+                <button type="submit" disabled={loading} className="min-h-[44px] w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-60">{loading ? 'Concluindo...' : 'CONCLUIR CADASTRO'}</button>
+            </form>
+        );
     }
 
     async function handleContinuarAposVerificacao() {
@@ -244,7 +369,19 @@ export default function Cadastro() {
             linkText="Fazer Login"
             linkTo={tokenConviteUrl ? `/login?token=${encodeURIComponent(tokenConviteUrl)}` : '/login'}
         >
-            {etapaVerificacao ? (
+            {authCarregando ? (
+                <p role="status" className="text-sm text-slate-600 dark:text-slate-300">Carregando sessão...</p>
+            ) : solicitouRetomada && !usuarioSessao && !tokenConviteUrl ? (
+                <p role="alert" className="text-sm text-slate-600 dark:text-slate-300">Entre com a identidade autorizada para retomar o cadastro empresarial.</p>
+            ) : fluxoRetomada ? (
+                <>
+                    <div className="mb-6 text-left min-w-0">
+                        <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mb-1">Retomar cadastro empresarial</h3>
+                        <p className="text-slate-500 dark:text-slate-400 text-xs">A identidade autenticada será reutilizada. Nenhuma senha ou nova conta será solicitada.</p>
+                    </div>
+                    {renderRetomada()}
+                </>
+            ) : etapaVerificacao ? (
                 <div className="space-y-4 text-left">
                     <div>
                         <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mb-1">

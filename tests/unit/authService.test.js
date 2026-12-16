@@ -27,9 +27,11 @@ vi.mock('react-hot-toast', () => ({ default: { error: vi.fn(), success: vi.fn() 
 
 import {
   concluirProvisionamentoPublico,
+  consultarOnboardingStatus,
   criarContaComEmpresa,
   obterCadastroPendente,
   reenviarEmailVerificacao,
+  retomarCadastroEmpresarial,
   retomarAceiteConvite,
 } from '@/services/authService';
 
@@ -269,5 +271,104 @@ describe('authService cadastro público', () => {
     expect(segunda).toMatchObject({ sucesso: true, convite: true });
     expect(user.delete).not.toHaveBeenCalled();
     expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('consulta a elegibilidade com cache no-store e renova o token após 401', async () => {
+    const autenticado = criarUsuario({ uid: 'uid-status', emailVerified: true });
+    autenticado.getIdToken
+      .mockResolvedValueOnce('token-expirado')
+      .mockResolvedValueOnce('token-renovado');
+    globalThis.fetch
+      .mockResolvedValueOnce({ status: 401, json: async () => ({ error: 'invalid_token' }) })
+      .mockResolvedValueOnce({ status: 200, ok: true, json: async () => ({ status: 'owner_ready' }) });
+
+    const resultado = await consultarOnboardingStatus(autenticado);
+
+    expect(resultado).toEqual({ sucesso: true, status: 200, estado: 'owner_ready' });
+    expect(autenticado.getIdToken).toHaveBeenNthCalledWith(1, false);
+    expect(autenticado.getIdToken).toHaveBeenNthCalledWith(2, true);
+    expect(globalThis.fetch).toHaveBeenLastCalledWith('/api/onboarding-status', expect.objectContaining({ method: 'GET', cache: 'no-store' }));
+  });
+
+  it('descarta resposta de elegibilidade quando a identidade muda durante a requisição', async () => {
+    const autenticado = criarUsuario({ uid: 'uid-anterior', emailVerified: true });
+    let resolver;
+    globalThis.fetch.mockImplementation(() => new Promise((resolve) => { resolver = resolve; }));
+    const consulta = consultarOnboardingStatus(autenticado);
+    await Promise.resolve();
+    mocks.auth.currentUser = criarUsuario({ uid: 'uid-atual' });
+    resolver({ status: 200, ok: true, json: async () => ({ status: 'owner_ready' }) });
+
+    await expect(consulta).resolves.toMatchObject({ sucesso: false, status: 401, erro: 'sessao_divergente' });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('retoma identidade Auth sem chamar criação de conta, sem localStorage', async () => {
+    const autenticado = criarUsuario({ uid: 'uid-retomada-sem-storage', emailVerified: true });
+    mocks.auth.currentUser = autenticado;
+    window.localStorage.getItem = () => { throw new Error('storage unavailable'); };
+    window.localStorage.setItem = () => { throw new Error('storage unavailable'); };
+    globalThis.fetch
+      .mockResolvedValueOnce({ status: 200, ok: true, json: async () => ({ status: 'owner_ready' }) })
+      .mockResolvedValueOnce({ status: 201, ok: true, json: async () => ({ sucesso: true, estado: 'concluido', empresaId: 'tenant-retomado', repetido: false }) });
+
+    const resultado = await retomarCadastroEmpresarial(autenticado, {
+      nome: 'Pessoa Retomada', nomeEmpresa: 'Empresa Retomada', segmento: 'Outros',
+    });
+
+    expect(resultado).toEqual({ sucesso: true, empresaId: 'tenant-retomado', repetido: false });
+    expect(mocks.createUserWithEmailAndPassword).not.toHaveBeenCalled();
+    expect(globalThis.fetch).toHaveBeenNthCalledWith(2, '/api/provisionar-empresa', expect.objectContaining({
+      method: 'POST',
+      headers: expect.objectContaining({ 'Idempotency-Key': expect.stringMatching(/^[A-Za-z0-9._:-]{16,128}$/) }),
+      body: JSON.stringify({ nome: 'Pessoa Retomada', nomeEmpresa: 'Empresa Retomada', segmento: 'Outros' }),
+    }));
+  });
+
+  it('reconcilia vínculo já concluído antes de reenviar e não faz novo POST', async () => {
+    const autenticado = criarUsuario({ uid: 'uid-ja-provisionado', emailVerified: true });
+    globalThis.fetch.mockResolvedValue({ status: 200, ok: true, json: async () => ({ status: 'already_provisioned' }) });
+
+    const resultado = await retomarCadastroEmpresarial(autenticado, {
+      nome: 'Pessoa', nomeEmpresa: 'Empresa', segmento: 'Outros',
+    });
+
+    expect(resultado).toEqual({ sucesso: true, jaProvisionado: true });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserva payload e chave quando a resposta do provisionamento é perdida', async () => {
+    const autenticado = criarUsuario({ uid: 'uid-retry-sem-storage', emailVerified: true });
+    globalThis.fetch
+      .mockResolvedValueOnce({ status: 200, ok: true, json: async () => ({ status: 'owner_ready' }) })
+      .mockRejectedValueOnce(new Error('connection reset'))
+      .mockResolvedValueOnce({ status: 200, ok: true, json: async () => ({ status: 'owner_ready' }) })
+      .mockResolvedValueOnce({ status: 200, ok: true, json: async () => ({ sucesso: true, estado: 'concluido', empresaId: 'tenant-retry', repetido: true }) });
+
+    const primeira = await retomarCadastroEmpresarial(autenticado, {
+      nome: 'Nome Original', nomeEmpresa: 'Empresa Original', segmento: 'Outros',
+    });
+    const segunda = await retomarCadastroEmpresarial(autenticado, {
+      nome: 'Nome Alterado', nomeEmpresa: 'Empresa Alterada', segmento: 'Outros',
+    });
+
+    expect(primeira).toMatchObject({ sucesso: false, erro: 'falha_rede' });
+    expect(segunda).toEqual({ sucesso: true, empresaId: 'tenant-retry', repetido: true });
+    const primeiraPost = globalThis.fetch.mock.calls[1][1];
+    const segundaPost = globalThis.fetch.mock.calls[3][1];
+    expect(segundaPost.headers['Idempotency-Key']).toBe(primeiraPost.headers['Idempotency-Key']);
+    expect(segundaPost.body).toBe(primeiraPost.body);
+  });
+
+  it('não envia provisionamento enquanto a verificação de e-mail estiver pendente', async () => {
+    const autenticado = criarUsuario({ uid: 'uid-email-pendente', emailVerified: false });
+
+    const resultado = await retomarCadastroEmpresarial(autenticado, {
+      nome: 'Pessoa', nomeEmpresa: 'Empresa', segmento: 'Outros',
+    });
+
+    expect(resultado).toMatchObject({ status: 403, erro: 'email_nao_verificado' });
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(mocks.createUserWithEmailAndPassword).not.toHaveBeenCalled();
   });
 });

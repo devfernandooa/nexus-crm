@@ -31,6 +31,16 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const CADASTRO_PENDENTE_PREFIXO = 'nexus:cadastro-publico:v1:';
 const INTERVALO_REENVIO_VERIFICACAO_MS = 60_000;
 const IDEMPOTENCY_KEY_REGEX = /^[A-Za-z0-9._:-]{16,128}$/;
+const ONBOARDING_STATES = new Set([
+  'owner_ready',
+  'email_verification_required',
+  'invite_required',
+  'pending_authorization',
+  'already_provisioned',
+  'blocked',
+  'review_required',
+]);
+const retomadasEmMemoria = new Map();
 
 function chaveCadastroPendente(uid) {
   return `${CADASTRO_PENDENTE_PREFIXO}${encodeURIComponent(uid)}`;
@@ -89,6 +99,164 @@ function removerCadastroPendente(uid) {
     if (typeof window !== 'undefined') window.localStorage.removeItem(chaveCadastroPendente(uid));
   } catch {
     // O resultado do backend continua válido; a chave persistida permite retry idempotente.
+  }
+}
+
+function obterRetomadaAutenticada(user, dados = {}) {
+  const uid = String(user?.uid || '').trim();
+  if (!uid) return null;
+  const persistida = obterCadastroPendente(uid);
+  if (persistida) {
+    retomadasEmMemoria.set(uid, persistida);
+    return persistida;
+  }
+  const emMemoria = retomadasEmMemoria.get(uid);
+  if (emMemoria) return emMemoria;
+
+  const nome = String(dados.nome || '').trim();
+  const nomeEmpresa = String(dados.nomeEmpresa || '').trim();
+  const segmento = String(dados.segmento || 'Outros').trim() || 'Outros';
+  if (!nome || !nomeEmpresa || nome.length > 160 || nomeEmpresa.length > 160 || segmento.length > 100) {
+    return null;
+  }
+  let idempotencyKey;
+  try {
+    idempotencyKey = gerarChaveIdempotencia();
+  } catch {
+    return null;
+  }
+  const cadastro = { uid, nome, nomeEmpresa, segmento, idempotencyKey, verificacaoEnviadaEm: 0 };
+  retomadasEmMemoria.set(uid, cadastro);
+  salvarCadastroPendente(cadastro);
+  return cadastro;
+}
+
+function erroEstadoOnboarding(status) {
+  const mensagens = {
+    email_verification_required: 'Confirme o e-mail antes de concluir o cadastro.',
+    invite_required: 'Esta identidade deve entrar por um convite empresarial.',
+    pending_authorization: 'O cadastro aguarda uma autorização administrativa.',
+    blocked: 'Esta identidade não pode iniciar o cadastro empresarial.',
+    review_required: 'O estado da identidade requer revisão antes de continuar.',
+  };
+  return {
+    sucesso: false,
+    estado: status,
+    status: status === 'email_verification_required' ? 403 : 409,
+    erro: `onboarding_${status}`,
+    mensagem: mensagens[status] || 'O cadastro empresarial não está disponível para esta identidade.',
+  };
+}
+
+/** Consulta a elegibilidade da sessão atual sem usar cache compartilhado. */
+export async function consultarOnboardingStatus(user, { signal } = {}) {
+  if (!user?.uid || typeof user.getIdToken !== 'function') {
+    return { sucesso: false, status: 401, erro: 'sessao_ausente', mensagem: 'Entre novamente para continuar.' };
+  }
+  const uid = user.uid;
+  const consultar = async (forcarRenovacao) => {
+    const idToken = await user.getIdToken(forcarRenovacao);
+    const resposta = await fetch('/api/onboarding-status', {
+      method: 'GET',
+      cache: 'no-store',
+      signal,
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    const dados = await resposta.json().catch(() => ({}));
+    return { resposta, dados };
+  };
+
+  try {
+    if (auth.currentUser?.uid && auth.currentUser.uid !== uid) {
+      return { sucesso: false, status: 401, erro: 'sessao_divergente', mensagem: 'A sessão mudou. Entre novamente.' };
+    }
+    let resultado = await consultar(false);
+    if (resultado.resposta.status === 401) resultado = await consultar(true);
+    if (!resultado.resposta.ok) {
+      return {
+        sucesso: false,
+        status: resultado.resposta.status,
+        erro: resultado.dados?.error || 'elegibilidade_indisponivel',
+        mensagem: 'Não foi possível validar o estado do cadastro agora.',
+      };
+    }
+    if (auth.currentUser?.uid && auth.currentUser.uid !== uid) {
+      return { sucesso: false, status: 401, erro: 'sessao_divergente', mensagem: 'A sessão mudou. Entre novamente.' };
+    }
+    const estado = ONBOARDING_STATES.has(resultado.dados?.status)
+      ? resultado.dados.status
+      : 'review_required';
+    return { sucesso: true, status: 200, estado };
+  } catch (error) {
+    if (error?.name === 'AbortError') throw error;
+    return { sucesso: false, erro: 'falha_rede', mensagem: 'Não foi possível consultar o cadastro agora.' };
+  }
+}
+
+/**
+ * Retoma o cadastro empresarial de uma identidade Auth existente.
+ * Este caminho nunca chama createUserWithEmailAndPassword.
+ */
+export async function retomarCadastroEmpresarial(user, dados = {}) {
+  if (!user?.uid) return { sucesso: false, status: 401, erro: 'sessao_ausente', mensagem: 'Entre novamente para continuar.' };
+  const uid = user.uid;
+  const cadastro = obterRetomadaAutenticada(user, dados);
+  if (!cadastro) return { sucesso: false, status: 400, erro: 'dados_invalidos', mensagem: 'Informe nome e empresa válidos.' };
+
+  try {
+    await reload(user);
+    if (auth.currentUser?.uid && auth.currentUser.uid !== uid) {
+      return { sucesso: false, status: 401, erro: 'sessao_divergente', mensagem: 'A sessão mudou. Entre novamente.' };
+    }
+    if (user.emailVerified !== true) {
+      return { sucesso: false, status: 403, erro: 'email_nao_verificado', estado: 'email_verification_required', mensagem: 'Confirme o e-mail antes de concluir o cadastro.' };
+    }
+
+    const elegibilidade = await consultarOnboardingStatus(user);
+    if (!elegibilidade.sucesso) return elegibilidade;
+    if (elegibilidade.estado === 'already_provisioned') {
+      retomadasEmMemoria.delete(uid);
+      removerCadastroPendente(uid);
+      return { sucesso: true, jaProvisionado: true };
+    }
+    if (elegibilidade.estado !== 'owner_ready') return erroEstadoOnboarding(elegibilidade.estado);
+
+    const idToken = await user.getIdToken(true);
+    if (auth.currentUser?.uid && auth.currentUser.uid !== uid) {
+      return { sucesso: false, status: 401, erro: 'sessao_divergente', mensagem: 'A sessão mudou. Entre novamente.' };
+    }
+    const resposta = await fetch('/api/provisionar-empresa', {
+      method: 'POST',
+      cache: 'no-store',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+        'Idempotency-Key': cadastro.idempotencyKey,
+      },
+      body: JSON.stringify({ nome: cadastro.nome, nomeEmpresa: cadastro.nomeEmpresa, segmento: cadastro.segmento }),
+    });
+    if (auth.currentUser?.uid && auth.currentUser.uid !== uid) {
+      return { sucesso: false, status: 401, erro: 'sessao_divergente', mensagem: 'A sessão mudou. Entre novamente.' };
+    }
+    const dadosResposta = await resposta.json().catch(() => ({}));
+    const empresaId = typeof dadosResposta?.empresaId === 'string' ? dadosResposta.empresaId.trim() : '';
+    const confirmado = dadosResposta?.sucesso === true && dadosResposta?.estado === 'concluido' && empresaId;
+    const concluido = (resposta.status === 201 && confirmado && dadosResposta?.repetido === false) ||
+      (resposta.status === 200 && confirmado && dadosResposta?.repetido === true);
+    if (concluido) {
+      retomadasEmMemoria.delete(uid);
+      removerCadastroPendente(uid);
+      return { sucesso: true, empresaId, repetido: resposta.status === 200 };
+    }
+    return {
+      sucesso: false,
+      status: resposta.status,
+      erro: dadosResposta?.erro || 'provisionamento_nao_confirmado',
+      mensagem: dadosResposta?.mensagem || 'O servidor não confirmou o provisionamento. Seus dados foram preservados.',
+    };
+  } catch (error) {
+    if (error?.name === 'AbortError') throw error;
+    return { sucesso: false, erro: 'falha_rede', mensagem: 'Não foi possível confirmar o provisionamento. A mesma chave será reutilizada.' };
   }
 }
 

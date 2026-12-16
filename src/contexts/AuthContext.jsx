@@ -12,7 +12,7 @@ import { doc, onSnapshot } from 'firebase/firestore';
 import toast from 'react-hot-toast';
 import { auth, db } from '@/firebase-config';
 import { useInactivityLogout } from '@/hooks/useInactivityLogout';
-import { obterCadastroPendente } from '@/services/authService';
+import { consultarOnboardingStatus, obterCadastroPendente } from '@/services/authService';
 import { resolverEstadoSessao } from '@/utils/authSession';
 
 /**
@@ -58,12 +58,17 @@ export function AuthProvider({ children }) {
   });
   const [superAdminClaim, setSuperAdminClaim] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
+  const [authReady, setAuthReady] = useState(false);
   const [profileLoaded, setProfileLoaded] = useState(false);
   const [profileError, setProfileError] = useState(false);
   const [claimsLoading, setClaimsLoading] = useState(false);
   const [pendingSignup, setPendingSignup] = useState(false);
   const [profileAttempt, setProfileAttempt] = useState(0);
   const [empresaAttempt, setEmpresaAttempt] = useState(0);
+  const [onboardingStatus, setOnboardingStatus] = useState(null);
+  const [onboardingLoading, setOnboardingLoading] = useState(false);
+  const [onboardingError, setOnboardingError] = useState(false);
+  const [onboardingAttempt, setOnboardingAttempt] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -89,6 +94,9 @@ export function AuthProvider({ children }) {
         setProfileLoaded(true);
         setProfileError(false);
         setClaimsLoading(false);
+        setOnboardingStatus(null);
+        setOnboardingLoading(false);
+        setOnboardingError(false);
         return;
       }
 
@@ -100,6 +108,8 @@ export function AuthProvider({ children }) {
         setPendingSignup(Boolean(obterCadastroPendente(usuario.uid)));
         setProfileLoaded(false);
         setProfileError(false);
+        setOnboardingStatus(null);
+        setOnboardingError(false);
       }
       setClaimsLoading(true);
 
@@ -121,6 +131,63 @@ export function AuthProvider({ children }) {
       unsubscribeAuth();
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    const ready = typeof auth.authStateReady === 'function'
+      ? auth.authStateReady()
+      : Promise.resolve();
+    ready.catch(() => undefined).finally(() => {
+      if (active) setAuthReady(true);
+    });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const uid = user?.uid || '';
+    const controller = new AbortController();
+    if (!uid || !authReady) {
+      return () => {
+        active = false;
+        controller.abort();
+      };
+    }
+
+    queueMicrotask(() => {
+      if (!active) return;
+      setOnboardingLoading(true);
+      setOnboardingError(false);
+    });
+    consultarOnboardingStatus(user, { signal: controller.signal })
+      .then((resultado) => {
+        if (!active || auth.currentUser?.uid && auth.currentUser.uid !== uid) return;
+        if (resultado.sucesso) {
+          setOnboardingStatus(resultado.estado);
+          setOnboardingError(false);
+        } else {
+          setOnboardingStatus(null);
+          setOnboardingError(true);
+        }
+      })
+      .catch((error) => {
+        if (!active || error?.name === 'AbortError') return;
+        setOnboardingStatus(null);
+        setOnboardingError(true);
+      })
+      .finally(() => {
+        if (active) setOnboardingLoading(false);
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [user, authReady, onboardingAttempt]);
 
   useEffect(() => {
     let ativo = true;
@@ -228,6 +295,10 @@ export function AuthProvider({ children }) {
     setEstadoEmpresa((estado) => ({ ...estado, loaded: false, error: false }));
   }, []);
 
+  const refreshOnboardingStatus = useCallback(() => {
+    setOnboardingAttempt((attempt) => attempt + 1);
+  }, []);
+
   /**
    * Encerra a sessão no Firebase Auth e exibe feedback apropriado ao usuário.
    *
@@ -274,7 +345,7 @@ export function AuthProvider({ children }) {
     empresaExists: estadoEmpresa.exists,
     empresaError: estadoEmpresa.error,
   });
-  const loading = authLoading || authStatus === 'loading';
+  const loading = authLoading || !authReady || authStatus === 'loading';
   const isSuperAdmin = authStatus === 'authenticated' && superAdminClaim;
 
   return (
@@ -286,10 +357,15 @@ export function AuthProvider({ children }) {
         cadastroEmpresaCompleto,
         isSuperAdmin,
         loading,
+        authReady,
         authStatus,
         profileError,
         pendingSignup,
         retryProfile,
+        onboardingStatus,
+        onboardingLoading,
+        onboardingError,
+        refreshOnboardingStatus,
         handleLogout,
       }}
     >

@@ -824,6 +824,42 @@ describe('Isolamento multi-tenant e regras de segurança em firestore.rules', ()
     await assertFails(getDoc(doc(dbAdminA, 'convites/convite-hash-emp-a')));
   });
 
+  it('nega toda operação Client SDK em identityOnboarding para anônimo, tenants e ROOT', async () => {
+    const grant = {
+      schemaVersion: 1,
+      uid: 'user-emp-a',
+      grantId: 'grant-synthetic-0001',
+      purpose: 'company_owner',
+      status: 'granted',
+      source: 'admin',
+      grantedBy: 'onboarding_admin',
+      grantedAt: Timestamp.fromDate(new Date('2026-12-15T00:00:00.000Z')),
+      expiresAt: Timestamp.fromDate(new Date('2026-12-16T00:00:00.000Z')),
+      identityKeyId: `v2_${'a'.repeat(64)}`,
+      hmacKeyVersion: 2,
+    };
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'identityOnboarding/user-emp-a'), grant);
+    });
+
+    const contexts = [
+      testEnv.unauthenticatedContext().firestore(),
+      testEnv.authenticatedContext('perfil-ausente').firestore(),
+      testEnv.authenticatedContext('user-emp-a').firestore(),
+      testEnv.authenticatedContext('admin-emp-a').firestore(),
+      testEnv.authenticatedContext('user-emp-b').firestore(),
+      testEnv.authenticatedContext('root-ativo', { superAdmin: true }).firestore(),
+    ];
+    for (const db of contexts) {
+      const ref = doc(db, 'identityOnboarding/user-emp-a');
+      await assertFails(getDoc(ref));
+      await assertFails(getDocs(collection(db, 'identityOnboarding')));
+      await assertFails(setDoc(doc(db, 'identityOnboarding/forged'), grant));
+      await assertFails(updateDoc(ref, { status: 'revoked' }));
+      await assertFails(deleteDoc(ref));
+    }
+  });
+
   it('bloqueia ao admin a leitura direta de convites legados com token puro', async () => {
     const dbAdminA = testEnv.authenticatedContext('admin-emp-a').firestore();
 

@@ -168,8 +168,142 @@ Como o funil permite configuração dinâmica de etapas (`empresas/{empresaId}.e
 O documento `identityEmailKeyCoverage/legacyProfiles` tambem guarda o lock compartilhado entre backfill de identidades e escritores administrativos. Aquisicao e liberacao ocorrem em transacao Firestore e exigem cobertura previamente comprovada, proprietario, `runId` e operacao validos. Escritores comuns verificam cobertura e lock nas proprias transacoes; nao adquirem lock global, preservando concorrencia entre operacoes normais.
 
 Locks abandonados permanecem bloqueantes mesmo apos `leaseExpiresAt`. A recuperacao requer confirmacao explicita de que a execucao anterior cessou; a cobertura permanece `blocked` ate nova reconciliacao. Efeitos externos do Auth e custom claims nao sao desfeitos automaticamente. A validacao foi feita com dados sinteticos nos Firebase Emulators locais; nao comprova estado ou configuracao Firebase remota.
+
+## Finalidade empresarial antes do primeiro vínculo
+
+**Decisão H.6.1.5.4.3, 15/12/2026.** Aprovada a alternativa B. O servidor controla
+`identityOnboarding/{uid}` no Firestore para que a autorização de ingresso possa
+ser consumida na mesma transação do vínculo. Não há nova custom claim. Nesta
+subetapa inclui o contrato puro em `api/_onboarding.js`, a consulta autenticada
+em `api/onboarding-status.js` e o consumo transacional em
+`api/provisionar-empresa.js`. Nenhuma coleção foi criada ou regra publicada.
+O arquivo com prefixo `_` é auxiliar e não expõe uma rota.
+
+### Contrato v1
+
+O documento só admite os campos da combinação abaixo. Campos inaplicáveis
+devem estar ausentes. IDs usam de 1 a 128 caracteres ASCII alfanuméricos ou
+`_.:-`, exceto `.`, `..` e nomes reservados `__*__`. O emissor deve gerar
+`grantId` opaco, aleatório e único, com no mínimo 16 caracteres.
+
+| Campo | Regra |
+|---|---|
+| `schemaVersion`, `uid`, `grantId` | Versão 1, UID do caminho e identificador da concessão corrente |
+| `purpose` | `company_owner` ou `invite_only` |
+| `source`, `grantedBy` | `admin` com `onboarding_admin`, identificação lógica da operação administrativa confiável. O par `commercial` e `commercial_service` é reservado a proprietários, sem autorização ativa nesta versão |
+| `grantedAt`, `expiresAt` | Obrigatórios, Date ou Timestamp do servidor, precisão de milissegundos. Início inclusivo, vencimento exclusivo. A política de duração cabe ao emissor |
+| `hmacKeyVersion`, `identityKeyId` | Versão inteira positiva igual à configuração confiável vigente e referência derivada por `deriveIdentityKey`. Homologação usa v2. Sem e-mail em claro, segredo ou token |
+| `empresaId`, `conviteId` | Ambos obrigatórios para convidado desde a concessão. Proprietário só recebe `empresaId` no consumo e nunca recebe `conviteId` |
+| `status` | `granted` pode passar uma única vez para `consumed` com `consumedAt`, `revoked` com `revokedAt`, ou `expired` a partir de `expiresAt`. Estados terminais não reativam |
+
+### Fronteiras de confiança
+
+- `assertOnboardingRecord` valida estrutura, inclusive histórica. Não autoriza.
+  `assertNewOnboardingGrant` exige ausência comprovada (`null`) e emissor
+  administrativo. O nome do emissor no documento não autentica o operador.
+  A futura ferramenta deve verificar o principal autorizado, auditar o operador
+  e fornecer em `context.invitation` os IDs de empresa e convite verificados
+  para a concessão de convidados. Administradores de tenant
+  não podem classificar identidades externas. Um convite recebido não redefine
+  a finalidade global de seu destinatário.
+- O chamador deve montar o contexto exclusivamente com Auth validado, relógio e
+  configuração do servidor e leituras transacionais protegidas. Conferir UID do
+  caminho, concessão esperada, identidade ativa, ausência de ROOT (claim e perfil),
+  perfil e provisionamento. Recusar dados ausentes ou divergentes. Nunca usar
+  parâmetros, armazenamento local ou campos enviados pelo cliente como autoridade.
+  O SDK cliente não deve ter acesso direto à coleção, inclusive para ROOT.
+- `consumeOnboardingGrant` exige e-mail verificado e compara a derivação HMAC
+  do e-mail do Auth, preservando aliases. O endpoint fixa a operação e fornece
+  a empresa gerada ou o convite verificado, inclusive estado, destinatário,
+  tenant, papel e validade. A concessão vencida é inválida mesmo em `granted`.
+  `closeOnboardingGrant` permite encerramento administrativo mesmo com conta
+  desabilitada. As funções devolvem o novo estado sem gravá-lo.
+- Antes de consumir, resolver replay legítimo pelo contrato existente, sem
+  novas escritas, inclusive para vínculos legados. Ler a finalidade na mesma
+  transação das verificações de perfil, cobertura e locks. Preservar as leituras
+  anteriores às escritas, a reserva definitiva, o índice de convites e a auditoria.
+  Uma referência HMAC na finalidade não constitui reserva. Reconciliar concessões
+  pendentes antes de rotacionar a chave. Não aceitar versões antigas automaticamente.
+- Auth e Firestore não compartilham transação. Uma conta sem concessão permanece
+  bloqueada para provisionamento até reconciliação autorizada. Não inferir finalidade
+  de conta legada, ausência de perfil, rota ou e-mail verificado. Não apagar contas
+  em falha parcial.
+
+### Próximas subetapas planejadas
+
+1. H.6.1.5.4.5 — aceite, revogação, compatibilidade com vínculos existentes e concorrência (implementado localmente).
+2. H.6.1.5.4.6 — retomada autenticada sem inscrição ou dependência de dados locais (implementado localmente).
+3. H.6.1.5.4.7 — ferramenta administrativa separada do bootstrap ROOT, com dry-run e auditoria (implementado localmente).
+4. H.6.1.5.4.8 — Emulators, Rules, regressão e navegação Playwright pelos botões reais.
+5. H.6.1.5.4.9 e .10 — publicação controlada e validação supervisionada, com autorizações próprias.
+
+O lançamento comercial depende de um emissor confiável de intenções de uso único,
+com validade, origem validada e vínculo ao UID e ao e-mail confirmado. A criação
+isolada no Auth não concede autorização. Impedir reclassificação pública de
+convidados. Planejar a reconciliação de cadastros pendentes antes de ativar a
+exigência em ambientes existentes. Não publicar uma integração parcial que
+bloqueie usuários legítimos sem caminho autorizado de concessão.
+
 ## Bootstrap administrativo da homologação
 
 O bootstrap inicial de `nexus-crm-homolog` é uma ferramenta local, fora das APIs públicas, descrita em [docs/BOOTSTRAP_IDENTIDADE_HOMOLOG.md](docs/BOOTSTRAP_IDENTIDADE_HOMOLOG.md). O destino é fixo, `--dry-run` é padrão e toda escrita exige confirmação explícita do projeto e operação. O Admin SDK só inicializa depois da validação da credencial exclusiva do projeto.
 
 A cobertura inicial exige inventário vazio e verificável de Auth e Firestore. Um lock na cobertura impede os escritores de identidade do Nexus; o primeiro Root recebe UID de operação e sua reserva HMAC e perfil são criados em transação. `superAdmin` só é aplicado após perfil/reserva e inventário coerentes. O lock Firestore não bloqueia Admin SDK externo; credenciais/IAM precisam ser exclusivos e provedores públicos devem ser congelados durante inventário e finalização. Nenhuma execução remota foi realizada.
+### H.6.1.5.4.4 implementation note
+
+The authenticated `api/onboarding-status.js` endpoint is consultive only and
+returns no internal grant, HMAC, or third-party data. New company provisioning
+requires a valid `company_owner` grant and consumes it in the same Firestore
+transaction as the profile, company, HMAC reservation, provisioning record,
+invite index, and audit record. Legacy consistent replays remain supported;
+inconsistent or consumed-without-provisioning grants require review.
+
+The directed Emulator scenarios cover rollback, idempotency, same-UID and
+cross-route concurrency. Invite acceptance integration remains in H.6.1.5.4.5.
+
+### H.6.1.5.4.5 implementation note
+
+Novos aceites de convite exigem uma concessão `invite_only` válida, vinculada ao
+UID, e-mail HMAC, empresa e convite. A concessão é consumida na mesma transação
+que reserva a identidade, cria o perfil, atualiza o convite e grava a auditoria.
+`company_owner`, concessões ausentes ou terminais são recusados; concessões
+consumidas sem aceite correspondente exigem revisão. Replays do mesmo UID e
+vínculos legados consistentes preservam o comportamento idempotente sem exigir
+nova concessão ativa. Não há emissor administrativo/comercial nesta subetapa.
+
+### H.6.1.5.4.6 implementation note
+
+The authenticated resume path uses `GET /api/onboarding-status` with the
+current Firebase ID token and `Cache-Control: no-store`. Responses are scoped
+to the current UID, cancelled when the identity changes, and never interpreted
+as authorization by the client. `owner_ready` renders the authenticated
+business form; invite, blocked, pending, provisioned, and review states remain
+non-authorizing states.
+
+`retomarCadastroEmpresarial` is structurally separate from public signup and
+cannot call `createUserWithEmailAndPassword`. It keeps a recoverable
+UID-scoped idempotency key and payload, tolerates unavailable local storage in
+memory for the current session, reconciles `already_provisioned` before POST,
+and reuses the same payload after an uncertain response. No remote draft,
+claim, Rules, or Auth configuration is introduced.
+
+H.6.1.5.4.8 local validation used only the synthetic Admin credential with
+`demo-nexus-e2e` and loopback Auth/Firestore Emulators. The explicit
+`identityOnboarding` deny Rules passed for all tested Client SDK identities;
+the administrative integration and Alice resume scenario passed, including
+zero `accounts:signUp` calls. The full Vitest/Rules/integration suite, ten
+concurrency cycles, ESLint and build also passed. After deterministic fixture
+cleanup and isolation, two consecutive integral Playwright rounds passed
+4/4. No remote identity, grant, or provisionment was created.
+
+### H.6.1.5.4.7 implementation note
+
+The administrative tool is isolated in `scripts/homolog-onboarding.mjs`; it is
+not a Vercel function. It defaults to dry-run, fixes the future remote target
+to `nexus-crm-homolog`, requires an explicitly identified loopback Emulator for
+synthetic tests, rejects implicit credentials and production markers, and
+never creates Auth accounts, profiles, companies, or definitive HMAC reserves.
+Owner and invite grants validate Auth, coverage, locks, HMAC v2, and invite
+bindings. Grant/revoke plus audit are transactional, idempotent where safe,
+and terminal grants cannot be reactivated. The proposed operational validity
+is 24 hours (maximum 72 hours and never beyond an invite's expiry).

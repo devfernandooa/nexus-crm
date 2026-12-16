@@ -9,11 +9,13 @@ import { getFirestore as getAdminFirestore } from 'firebase-admin/firestore';
 import { initializeApp as initializeClientApp, deleteApp as deleteClientApp } from 'firebase/app';
 import { validateSyntheticAdminCredential } from '../../scripts/e2e/harness-utils.mjs';
 import { initializeGuardedAdminApp } from '../../scripts/_localEmulatorGuard.mjs';
+import { createOnboardingGrant } from '../../scripts/homolog-onboarding.mjs';
 import {
   connectAuthEmulator,
   createUserWithEmailAndPassword,
   getAuth,
   getIdTokenResult,
+  sendEmailVerification,
   signInWithEmailAndPassword,
 } from 'firebase/auth';
 import {
@@ -142,6 +144,16 @@ async function cadastrarVerificarEProvisionar(context, rotulo) {
   const oobLink = await obterLinkVerificacao(email);
   await page.goto(oobLink, { waitUntil: 'domcontentloaded' });
   await expect.poll(async () => (await adminAuth.getUserByEmail(email)).emailVerified).toBe(true);
+  const accountAfterVerification = await adminAuth.getUserByEmail(email);
+  await adminDb.collection('identityOnboarding').doc(accountAfterVerification.uid).set(createOnboardingGrant({
+    uid: accountAfterVerification.uid,
+    email,
+    purpose: 'company_owner',
+    keyConfig: IDENTITY_KEY_CONFIG,
+    grantedAt: new Date(),
+    expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    grantId: `grant-public-${RUN_ID}-${rotulo}-0001`,
+  }));
 
   await page.goto('/cadastro?retomar=1');
   await expect(page.getByRole('button', { name: /JÁ CONFIRMEI O E-MAIL/i })).toBeVisible();
@@ -342,6 +354,15 @@ test('diagnóstico isolado: provisionamento via API e leitura de tenant via Clie
     displayName: 'Usuário E2E diagnóstico isolado',
     emailVerified: true,
   });
+  await adminDb.collection('identityOnboarding').doc(account.uid).set(createOnboardingGrant({
+    uid: account.uid,
+    email,
+    purpose: 'company_owner',
+    keyConfig: IDENTITY_KEY_CONFIG,
+    grantedAt: new Date(),
+    expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    grantId: `grant-isolated-${RUN_ID}-0001`,
+  }));
   const client = await criarAppClient('rules-isolated');
   const signedIn = await signInWithEmailAndPassword(client.auth, email, PASSWORD);
   const idToken = await signedIn.user.getIdToken(true);
@@ -366,6 +387,30 @@ test('diagnóstico isolado: provisionamento via API e leitura de tenant via Clie
 
   const empresa = await diagnosticarLeituraTenant(client, { account, empresaId: payload.empresaId }, 'isolated');
   expect(empresa.exists()).toBe(true);
+
+  const deniedEmail = criarEmail('read-isolated-no-grant');
+  const deniedAccount = await adminAuth.createUser({
+    email: deniedEmail,
+    password: PASSWORD,
+    displayName: 'Usuário E2E sem concessão',
+    emailVerified: true,
+  });
+  const deniedClient = await criarAppClient('rules-isolated-no-grant');
+  const deniedSession = await signInWithEmailAndPassword(deniedClient.auth, deniedEmail, PASSWORD);
+  const deniedResponse = await fetch(`${BASE_URL}/api/provisionar-empresa`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${await deniedSession.user.getIdToken(true)}`,
+      'Idempotency-Key': randomUUID(),
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ nome: 'Usuário E2E sem concessão', nomeEmpresa: 'Não deve criar', segmento: 'Outros' }),
+  });
+  expect(deniedResponse.status).toBe(403);
+  expect((await deniedResponse.json()).erro).toBe('finalidade_indisponivel');
+  expect((await adminDb.collection('usuarios').doc(deniedAccount.uid).get()).exists).toBe(false);
+  expect((await adminDb.collection('provisionamentos').doc(deniedAccount.uid).get()).exists).toBe(false);
+  expect((await adminDb.collection('empresas').where('ownerId', '==', deniedAccount.uid).get()).empty).toBe(true);
 });
 
 test('cadastro, verificação real, provisionamento, retry, sessão, tenants e regras usam exclusivamente os emuladores', async ({ browser }) => {
@@ -414,7 +459,8 @@ test('cadastro, verificação real, provisionamento, retry, sessão, tenants e r
     await missingPage.getByPlaceholder('seu@email.com').fill(incompleteProfileEmail);
     await missingPage.locator('input[type="password"]').fill(missingProfilePassword);
     await missingPage.getByRole('button', { name: 'ENTRAR' }).click();
-    await expect(missingPage.getByText(/O cadastro desta conta ainda não foi concluído/i)).toBeVisible();
+    await expect(missingPage.getByText(/O cadastro empresarial aguarda autoriza[çc][ãa]o/i)).toBeVisible();
+    await expect(missingPage.getByRole('button', { name: 'CONCLUIR CADASTRO', exact: true })).toHaveCount(0);
 
     await adminDb.collection('usuarios').doc(missingUser.user.uid).set({
       uid: missingUser.user.uid,
@@ -437,7 +483,7 @@ test('cadastro, verificação real, provisionamento, retry, sessão, tenants e r
     await invalidPage.getByPlaceholder('seu@email.com').fill(invalidProfileEmail);
     await invalidPage.locator('input[type="password"]').fill(PASSWORD);
     await invalidPage.getByRole('button', { name: 'ENTRAR' }).click();
-    await expect(invalidPage.getByText(/O perfil desta conta está incompleto ou inconsistente/i)).toBeVisible();
+    await expect(invalidPage.getByText(/O perfil desta conta est[aá] incompleto ou inconsistente/i)).toBeVisible();
 
     await adminAuth.updateUser(unverifiedUid, { disabled: true });
     await expect(tenantA.page).toHaveURL(/\/app\/?$/);
@@ -464,7 +510,8 @@ test('contas administrativas preexistentes: primeiro convite sem migração e ac
     await pagina.locator('input[type=email]').fill(email);
     await pagina.locator('input[type=password]').fill(PASSWORD);
     await pagina.getByRole('button', { name: 'ENTRAR', exact: true }).click();
-    await expect(pagina.getByText(/O cadastro desta conta ainda não foi concluído/)).toBeVisible();
+    await expect(pagina.getByText(/O cadastro empresarial aguarda autoriza[çc][ãa]o/i)).toBeVisible();
+    await expect(pagina.getByRole('button', { name: 'CONCLUIR CADASTRO', exact: true })).toHaveCount(0);
     return conta.uid;
   }
   async function verificar(email, uid) {
@@ -476,21 +523,28 @@ test('contas administrativas preexistentes: primeiro convite sem migração e ac
   }
   const emailAdmin = criarEmail('admin-previo');
   const uidAdmin = await entrar(page, emailAdmin);
-  await page.goto('/cadastro');
-  await page.getByPlaceholder('Seu nome completo').fill('Admin Local');
-  await page.getByPlaceholder('Nome da sua empresa').fill('Empresa Local');
-  const email = page.getByPlaceholder('seu@email.com');
-  await email.fill('divergente@example.test');
-  const outraSenha = randomUUID();
-  for (const campo of await page.locator('input[type=password]').all()) await campo.fill(outraSenha);
-  await page.getByRole('button', { name: 'CRIAR CONTA' }).click();
-  await expect(page.getByText(/Saia da sessão atual antes de iniciar outro cadastro/)).toBeVisible();
-  await email.fill(emailAdmin);
-  await page.getByRole('button', { name: 'CRIAR CONTA' }).click();
-  await expect(page.getByRole('heading', { name: 'Confirme seu e-mail' })).toBeVisible();
+  await adminDb.collection('identityOnboarding').doc(uidAdmin).set(createOnboardingGrant({
+    uid: uidAdmin,
+    email: emailAdmin,
+    purpose: 'company_owner',
+    keyConfig: IDENTITY_KEY_CONFIG,
+    grantedAt: new Date(),
+    expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    grantId: `grant-admin-previo-${RUN_ID}-0001`,
+  }));
+  const verificationClient = await criarAppClient('admin-previo-verificacao');
+  const verificationSession = await signInWithEmailAndPassword(verificationClient.auth, emailAdmin, PASSWORD);
+  await sendEmailVerification(verificationSession.user);
+  await page.reload();
+  await expect(page.getByText(/Confirme o e-mail de/)).toBeVisible();
   await verificar(emailAdmin, uidAdmin);
   const provisionamento = page.waitForResponse((r) => r.url().endsWith('/api/provisionar-empresa') && r.request().method() === 'POST');
-  await page.getByRole('button', { name: /JÁ CONFIRMEI O E-MAIL/ }).click();
+  await page.goto('/cadastro?retomar=1');
+  await expect(page.getByRole('button', { name: 'CONCLUIR CADASTRO', exact: true })).toBeVisible();
+  await expect(page.locator('input[aria-readonly="true"]')).toHaveValue(emailAdmin);
+  await page.locator('input[autocomplete="name"]').fill('Admin Local');
+  await page.locator('input[autocomplete="organization"]').fill('Empresa Local');
+  await page.getByRole('button', { name: 'CONCLUIR CADASTRO', exact: true }).click();
   const resposta = await provisionamento;
   expect(resposta.status()).toBe(201);
   const { empresaId } = await resposta.json();
@@ -512,6 +566,17 @@ test('contas administrativas preexistentes: primeiro convite sem migração e ac
   await page.getByRole('button', { name: 'Sim, sair' }).click();
   await expect(page).not.toHaveURL(/\/app\/?$/);
   const uidMembro = await entrar(page, emailMembro);
+  await adminDb.collection('identityOnboarding').doc(uidMembro).set(createOnboardingGrant({
+    uid: uidMembro,
+    email: emailMembro,
+    purpose: 'invite_only',
+    empresaId,
+    conviteId,
+    keyConfig: IDENTITY_KEY_CONFIG,
+    grantedAt: new Date(),
+    expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    grantId: `grant-invite-previo-${RUN_ID}-0001`,
+  }));
   await page.goto('/cadastro?token=' + encodeURIComponent(token));
   await expect(page.getByText('Nome para o perfil', { exact: true })).toBeVisible();
   await page.getByPlaceholder('Seu nome completo').fill('Membro Local');
@@ -548,6 +613,89 @@ test('contas administrativas preexistentes: primeiro convite sem migração e ac
   expect(inscricoes).toBe(0);
 });
 
+test('retomada autenticada de Alice usa concessão server-side e nunca chama accounts:signUp', async ({ browser }) => {
+  test.setTimeout(180_000);
+  const email = criarEmail('alice-retomada');
+  const password = PASSWORD;
+  const empresaNome = `Alfa Homologação ${EXECUTION_TAG}`;
+  const conta = await adminAuth.createUser({
+    email,
+    password,
+    displayName: 'Alice Alfa',
+    emailVerified: true,
+  });
+  const grant = createOnboardingGrant({
+    uid: conta.uid,
+    email,
+    purpose: 'company_owner',
+    keyConfig: IDENTITY_KEY_CONFIG,
+    grantedAt: new Date(),
+    expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    grantId: `grant-alice-${EXECUTION_TAG}-0001`,
+  });
+  await adminDb.collection('identityOnboarding').doc(conta.uid).set(grant);
+
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  let signUpCalls = 0;
+  page.on('request', (request) => {
+    if (request.url().includes('accounts:signUp')) signUpCalls += 1;
+  });
+  try {
+    await habilitarSomenteLoopback(page);
+    await page.goto('/login');
+    await page.getByPlaceholder('seu@email.com').fill(email);
+    await page.locator('input[type=password]').fill(password);
+    await page.getByRole('button', { name: 'ENTRAR', exact: true }).click();
+
+    await expect(page.getByRole('button', { name: 'CONCLUIR CADASTRO', exact: true })).toBeVisible();
+    await expect(page.locator('input[aria-readonly="true"]')).toHaveValue(email);
+    await expect(page.locator('input[type=password]')).toHaveCount(0);
+
+    await page.locator('input[autocomplete="name"]').fill('Alice Alfa');
+    await page.locator('input[autocomplete="organization"]').fill(empresaNome);
+    const provisionResponse = page.waitForResponse((response) =>
+      response.url().endsWith('/api/provisionar-empresa') && response.request().method() === 'POST'
+    );
+    await page.getByRole('button', { name: 'CONCLUIR CADASTRO', exact: true }).click();
+    const response = await provisionResponse;
+    expect(response.status()).toBe(201);
+    await expect(page).toHaveURL(/\/app\/?$/);
+
+    expect(signUpCalls).toBe(0);
+    const [profile, provisioning, grants, reservations, companies] = await Promise.all([
+      adminDb.collection('usuarios').doc(conta.uid).get(),
+      adminDb.collection('provisionamentos').doc(conta.uid).get(),
+      adminDb.collection('identityOnboarding').doc(conta.uid).get(),
+      adminDb.collection('identityEmailKeys').where('uid', '==', conta.uid).get(),
+      adminDb.collection('empresas').where('ownerId', '==', conta.uid).get(),
+    ]);
+    expect(profile.exists).toBe(true);
+    expect(provisioning.exists).toBe(true);
+    expect(grants.data()).toMatchObject({ uid: conta.uid, status: 'consumed', purpose: 'company_owner' });
+    expect(reservations.size).toBe(1);
+    expect(companies.size).toBe(1);
+
+    await page.reload();
+    await expect(page).toHaveURL(/\/app\/?$/);
+    expect(signUpCalls).toBe(0);
+  } finally {
+    await context.close();
+    const provisioning = await adminDb.collection('provisionamentos').doc(conta.uid).get();
+    const empresaId = provisioning.exists ? provisioning.data()?.empresaId : null;
+    const cleanup = adminDb.batch();
+    cleanup.delete(adminDb.collection('usuarios').doc(conta.uid));
+    cleanup.delete(adminDb.collection('provisionamentos').doc(conta.uid));
+    cleanup.delete(adminDb.collection('identityOnboarding').doc(conta.uid));
+    cleanup.delete(adminDb.collection('identityEmailKeys').doc(deriveIdentityKey(email, IDENTITY_KEY_CONFIG)));
+    if (empresaId) cleanup.delete(adminDb.collection('empresas').doc(empresaId));
+    const audits = await adminDb.collection('audit_logs').where('autorUid', '==', conta.uid).get();
+    audits.docs.forEach((item) => cleanup.delete(item.ref));
+    await cleanup.commit();
+    await adminAuth.deleteUser(conta.uid);
+  }
+});
+
 test.afterAll(async () => {
   try {
     for (const email of createdEmails) {
@@ -564,6 +712,7 @@ test.afterAll(async () => {
       const batch = adminDb.batch();
       batch.delete(adminDb.collection('usuarios').doc(uid));
       batch.delete(provisionRef);
+      batch.delete(adminDb.collection('identityOnboarding').doc(uid));
       batch.delete(adminDb.collection('identityEmailKeys').doc(deriveIdentityKey(user.email, IDENTITY_KEY_CONFIG)));
       if (typeof empresaId === 'string' && empresaId) {
         batch.delete(adminDb.collection('empresas').doc(empresaId));

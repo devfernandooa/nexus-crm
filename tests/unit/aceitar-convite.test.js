@@ -54,7 +54,7 @@ function criarFirestoreFake() {
     schemaVersion: 1,
     status: 'complete',
     attestationVersion: 1,
-    hmacKeyVersion: 1,
+    hmacKeyVersion: 2,
     legacyProfileCount: 0,
     indexedLegacyProfileCount: 0,
     collisionCount: 0, unresolvedCount: 0, writersBlocked: true,
@@ -175,7 +175,8 @@ function criarFirestoreFake() {
       return execucao;
     },
     semear(colecao, id, data) {
-      documentos.set(`${colecao}/${id}`, { ...data });
+      if (data === undefined) documentos.delete(`${colecao}/${id}`);
+      else documentos.set(`${colecao}/${id}`, { ...data });
     },
     ler(colecao, id) {
       const data = documentos.get(`${colecao}/${id}`);
@@ -253,7 +254,26 @@ function configurarRequisicao(db, claims = {}) {
 
 function semearConvite(db, overrides = {}, id = 'convite-1') {
   db.semear('empresas', TENANT, { nome: 'Empresa A' });
-  db.semear('convites', id, criarConvite(overrides));
+  const convite = criarConvite(overrides);
+  db.semear('convites', id, convite);
+  db.semear('identityOnboarding', UID, {
+    schemaVersion: 1,
+    uid: UID,
+    grantId: 'synthetic-invite-grant-001',
+    purpose: 'invite_only',
+    status: 'granted',
+    source: 'admin',
+    grantedBy: 'onboarding_admin',
+    grantedAt: new Date('2026-01-01T00:00:00.000Z'),
+    expiresAt: new Date('2036-01-01T00:00:00.000Z'),
+    identityKeyId: deriveIdentityKey(EMAIL, {
+      secret: process.env.NEXUS_IDENTITY_HMAC_SECRET,
+      keyVersion: 2,
+    }),
+    hmacKeyVersion: 2,
+    empresaId: convite.empresaId,
+    conviteId: id,
+  });
 }
 
 async function executarAceite(db, options = {}) {
@@ -271,7 +291,7 @@ beforeEach(() => {
     private_key: 'synthetic-private-key',
   });
   process.env.NEXUS_IDENTITY_HMAC_SECRET = 'dGVzdC1vbmx5LW5leHVzLWlkZW50aXR5LWtleS0zMi1ieXRlcyE';
-  process.env.NEXUS_IDENTITY_HMAC_KEY_VERSION = '1';
+  process.env.NEXUS_IDENTITY_HMAC_KEY_VERSION = '2';
   delete process.env.GCLOUD_PROJECT;
   delete process.env.GOOGLE_CLOUD_PROJECT;
   mocks.getApps.mockReturnValue([mocks.app]);
@@ -452,12 +472,16 @@ describe('handler real de aceite de convite', () => {
     expect(db.ler('convites', 'convite-1')).toMatchObject({ status: 'aceito', aceitoPorUid: UID });
     expect(db.listar('audit_logs')).toHaveLength(1);
     expect(db.gravacoes().filter((write) => write.tipo === 'create')).toHaveLength(2);
+    expect(db.ler('identityOnboarding', UID)).toMatchObject({
+      purpose: 'invite_only', status: 'consumed', empresaId: TENANT, conviteId: 'convite-1',
+    });
   });
 
   it('8. preserva integralmente o perfil de usuário ativo já vinculado ao mesmo tenant', async () => {
     const db = criarFirestoreFake();
     configurarRequisicao(db);
     semearConvite(db, { role: 'leitor' });
+    db.semear('identityOnboarding', UID, undefined);
     const usuarioOriginal = {
       uid: UID,
       email: EMAIL,
@@ -472,7 +496,7 @@ describe('handler real de aceite de convite', () => {
     };
     db.semear('usuarios', UID, usuarioOriginal);
     const identitySecret = process.env.NEXUS_IDENTITY_HMAC_SECRET;
-    const identityKey = deriveIdentityKey(EMAIL, { secret: identitySecret, keyVersion: 1 });
+    const identityKey = deriveIdentityKey(EMAIL, { secret: identitySecret, keyVersion: 2 });
     db.semear('identityEmailKeys', identityKey, {
       schemaVersion: 1,
       state: 'auth',
@@ -604,6 +628,63 @@ describe('handler real de aceite de convite', () => {
     expect(dbTokenObrigatorio.gravacoes()).toHaveLength(0);
   });
 
+  it('exige concessao invite_only valida para novo ingresso', async () => {
+    const semConcessao = criarFirestoreFake();
+    configurarRequisicao(semConcessao);
+    semearConvite(semConcessao);
+    semConcessao.semear('identityOnboarding', UID, undefined);
+    const bloqueado = await executarAceite(semConcessao);
+    expect(bloqueado.resposta.status).toBe(403);
+    expect(bloqueado.resposta.body.erro).toBe('finalidade_indisponivel');
+    expect(semConcessao.gravacoes()).toHaveLength(0);
+
+    const owner = criarFirestoreFake();
+    configurarRequisicao(owner);
+    semearConvite(owner);
+    const ownerGrant = owner.ler('identityOnboarding', UID);
+    delete ownerGrant.empresaId;
+    delete ownerGrant.conviteId;
+    owner.semear('identityOnboarding', UID, { ...ownerGrant, purpose: 'company_owner' });
+    const ownerAttempt = await executarAceite(owner);
+    expect(ownerAttempt.resposta.status).toBe(403);
+    expect(ownerAttempt.resposta.body.erro).toBe('finalidade_indisponivel');
+    expect(owner.gravacoes()).toHaveLength(0);
+  });
+
+  it('exige revisao para concessao consumida sem aceite correspondente', async () => {
+    const db = criarFirestoreFake();
+    configurarRequisicao(db);
+    semearConvite(db);
+    db.semear('identityOnboarding', UID, {
+      ...db.ler('identityOnboarding', UID),
+      status: 'consumed', empresaId: TENANT, consumedAt: new Date('2026-01-02T00:00:00.000Z'),
+    });
+    const resposta = await executarAceite(db);
+    expect(resposta.resposta.status).toBe(409);
+    expect(resposta.resposta.body.erro).toBe('revisao_necessaria');
+    expect(db.gravacoes()).toHaveLength(0);
+  });
+
+  it('recusa concessao expirada, revogada ou divergente do ingresso', async () => {
+    const casos = [
+      { status: 'granted', grantedAt: new Date('2019-01-01T00:00:00.000Z'), expiresAt: new Date('2020-01-01T00:00:00.000Z') },
+      { status: 'revoked', revokedAt: new Date('2026-01-02T00:00:00.000Z') },
+      { identityKeyId: `v2_${'0'.repeat(64)}` },
+      { empresaId: 'empresa-divergente' },
+      { uid: 'uid-divergente' },
+    ];
+    for (const alteracao of casos) {
+      const db = criarFirestoreFake();
+      configurarRequisicao(db);
+      semearConvite(db);
+      db.semear('identityOnboarding', UID, { ...db.ler('identityOnboarding', UID), ...alteracao });
+      const resposta = await executarAceite(db);
+      expect(resposta.resposta.status, JSON.stringify(alteracao)).toBe(403);
+      expect(resposta.resposta.body.erro, JSON.stringify(alteracao)).toBe('finalidade_indisponivel');
+      expect(db.gravacoes(), JSON.stringify(alteracao)).toHaveLength(0);
+    }
+  });
+
   it('blocks an existing legacy profile with the same email from a second tenant', async () => {
     const db = criarFirestoreFake();
     configurarRequisicao(db);
@@ -699,6 +780,7 @@ describe('handler real de aceite de convite', () => {
     const db = criarFirestoreFake();
     configurarRequisicao(db);
     semearConvite(db, { status: 'aceito', aceitoPorUid: UID });
+    db.semear('identityOnboarding', UID, undefined);
     db.semear('usuarios', UID, {
       email: EMAIL, nome: 'Pessoa', empresaId: TENANT, role: 'vendedor', ativo: true, superAdmin: false,
     });

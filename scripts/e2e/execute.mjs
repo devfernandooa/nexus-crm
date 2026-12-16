@@ -52,7 +52,7 @@ async function validateRuntime() {
   const identitySecret = process.env.NEXUS_IDENTITY_HMAC_SECRET;
   let identitySecretBytes;
   try { identitySecretBytes = Buffer.from(identitySecret || '', 'base64url'); } catch {}
-  if (process.env.NEXUS_IDENTITY_HMAC_KEY_VERSION !== '1' ||
+  if (process.env.NEXUS_IDENTITY_HMAC_KEY_VERSION !== '2' ||
       !identitySecret || identitySecretBytes?.length < 32 ||
       identitySecretBytes.toString('base64url') !== identitySecret) {
     fail('ExecuÃ§Ã£o E2E abortada: chave sintÃ©tica de identidade ausente ou invÃ¡lida.');
@@ -367,7 +367,7 @@ async function main() {
   const suiteEnv = { ...testEnv };
   delete suiteEnv.NEXUS_IDENTITY_BACKFILL_TEST;
   const vitestCode = await runForeground('vitest', process.execPath, [
-    vitestEntry, 'run', '--no-file-parallelism',
+    vitestEntry, 'run', '--config', 'vitest.e2e.config.mjs', '--no-file-parallelism',
     '--exclude', 'tests/integration/identity-inventory-backfill.emulator.test.js',
     '--exclude', 'tests/integration/identity-maintenance-lock.emulator.test.js',
     '--exclude', 'tests/integration/homolog-identity-bootstrap.emulator.test.js',

@@ -5,7 +5,7 @@ import process from 'node:process';
 import { deleteApp } from 'firebase-admin/app';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { assertLocalEmulatorEnvironment, initializeGuardedAdminApp, LOCAL_FIREBASE_PROJECT_ID } from '../../scripts/_localEmulatorGuard.mjs';
-import { identityEmailKeyReference } from '../../api/_identity.js';
+import { deriveIdentityKey, identityEmailKeyReference } from '../../api/_identity.js';
 
 const authMock = vi.hoisted(() => ({ getUserByEmail: vi.fn(), verifyIdToken: vi.fn(), getUser: vi.fn() }));
 vi.mock('firebase-admin/auth', () => ({ getAuth: () => authMock }));
@@ -64,6 +64,20 @@ function makeResponse() {
 }
 
 async function invokeProvisioning(uid, email) {
+  await db.collection('identityOnboarding').doc(uid).set({
+    schemaVersion: 1,
+    uid,
+    grantId: `team-owner-grant-${RUN_ID}-${uid}`,
+    purpose: 'company_owner',
+    status: 'granted',
+    source: 'admin',
+    grantedBy: 'onboarding_admin',
+    grantedAt: new Date(),
+    expiresAt: new Date(Date.now() + 3_600_000),
+    identityKeyId: deriveIdentityKey(email, KEY_CONFIG),
+    hmacKeyVersion: KEY_CONFIG.keyVersion,
+  });
+  owned.add(`identityOnboarding/${uid}`);
   authMock.verifyIdToken.mockResolvedValue({ uid });
   authMock.getUser.mockResolvedValue({
     uid, email, emailVerified: true, disabled: false, displayName: 'Admin inicial', customClaims: {},
@@ -86,6 +100,22 @@ async function invokeInvite(uid, email, tenant, inviteId, token) {
   });
   owned.add(`empresas/${tenant}`);
   owned.add(`convites/${inviteId}`);
+  await db.collection('identityOnboarding').doc(uid).set({
+    schemaVersion: 1,
+    uid,
+    grantId: `team-invite-grant-${RUN_ID}-${uid}`,
+    purpose: 'invite_only',
+    status: 'granted',
+    source: 'admin',
+    grantedBy: 'onboarding_admin',
+    grantedAt: new Date(),
+    expiresAt: new Date(Date.now() + 3_600_000),
+    identityKeyId: deriveIdentityKey(email, KEY_CONFIG),
+    hmacKeyVersion: KEY_CONFIG.keyVersion,
+    empresaId: tenant,
+    conviteId: inviteId,
+  });
+  owned.add(`identityOnboarding/${uid}`);
   authMock.verifyIdToken.mockResolvedValue({ uid });
   authMock.getUser.mockResolvedValue({ uid, email, emailVerified: true, disabled: false, customClaims: {} });
   const response = makeResponse();

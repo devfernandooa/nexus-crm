@@ -25,6 +25,10 @@ export default function RotaProtegida({ children }) {
         loading,
         authStatus,
         pendingSignup,
+        onboardingStatus,
+        onboardingLoading,
+        onboardingError,
+        refreshOnboardingStatus,
         retryProfile,
         handleLogout,
     } = useAuth();
@@ -58,9 +62,62 @@ export default function RotaProtegida({ children }) {
 
     if (authStatus === 'pending_verification' || authStatus === 'pending_provisioning') {
         if (pendingSignup) return <Navigate to="/cadastro?retomar=1" replace />;
+        if (onboardingLoading || (onboardingStatus === null && !onboardingError)) {
+            return (
+                <div className="flex min-h-screen items-center justify-center text-sm text-slate-500">
+                    Validando o estado do cadastro...
+                </div>
+            );
+        }
+        if (onboardingStatus === 'owner_ready' || onboardingStatus === 'email_verification_required') {
+            return <Navigate to="/cadastro?retomar=1" replace />;
+        }
+        if (onboardingError) {
+            return (
+                <div className="flex min-h-screen flex-col items-center justify-center gap-4 px-6 text-center text-slate-600">
+                    <p>Não foi possível validar o estado do cadastro. Tente novamente sem iniciar outro cadastro.</p>
+                    <button type="button" onClick={refreshOnboardingStatus} className="rounded bg-emerald-600 px-4 py-2 text-white">
+                        Tentar novamente
+                    </button>
+                </div>
+            );
+        }
+        if (onboardingStatus === 'invite_required') {
+            return (
+                <div className="flex min-h-screen flex-col items-center justify-center gap-4 px-6 text-center text-slate-600">
+                    <p>Esta identidade deve acessar a empresa por um convite válido.</p>
+                    <button type="button" onClick={() => handleLogout()} className="rounded border border-slate-300 px-4 py-2">
+                        Sair
+                    </button>
+                </div>
+            );
+        }
+        if (onboardingStatus === 'pending_authorization') {
+            return (
+                <div className="flex min-h-screen flex-col items-center justify-center gap-4 px-6 text-center text-slate-600">
+                    <p>O cadastro empresarial aguarda autorização.</p>
+                    <button type="button" onClick={() => handleLogout()} className="rounded border border-slate-300 px-4 py-2">
+                        Sair
+                    </button>
+                </div>
+            );
+        }
+        if (onboardingStatus === 'blocked' || onboardingStatus === 'review_required' || onboardingStatus === 'already_provisioned') {
+            return (
+                <div className="flex min-h-screen flex-col items-center justify-center gap-4 px-6 text-center text-slate-600">
+                    <p>O estado deste cadastro requer revisão antes de acessar a aplicação.</p>
+                    <button type="button" onClick={retryProfile} className="rounded bg-emerald-600 px-4 py-2 text-white">
+                        Tentar novamente
+                    </button>
+                    <button type="button" onClick={() => handleLogout()} className="rounded border border-slate-300 px-4 py-2">
+                        Sair
+                    </button>
+                </div>
+            );
+        }
         return (
             <div className="flex min-h-screen flex-col items-center justify-center gap-4 px-6 text-center text-slate-600">
-                <p>O cadastro desta conta ainda não foi concluído. Os dados necessários para retomá-lo não estão disponíveis neste navegador. Entre em contato com o suporte antes de iniciar outro cadastro.</p>
+                <p>O cadastro desta conta ainda não foi concluído. Entre em contato com o suporte antes de iniciar outro cadastro.</p>
                 <button type="button" onClick={() => handleLogout()} className="rounded border border-slate-300 px-4 py-2">
                     Sair
                 </button>

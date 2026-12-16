@@ -62,12 +62,12 @@ beforeAll(async () => {
   db = getFirestore(adminApp);
   adminAuth = getAdminAuth(adminApp);
   process.env.NEXUS_IDENTITY_HMAC_SECRET = IDENTITY_SECRET;
-  process.env.NEXUS_IDENTITY_HMAC_KEY_VERSION = '1';
+  process.env.NEXUS_IDENTITY_HMAC_KEY_VERSION = '2';
   await db.collection('identityEmailKeyCoverage').doc('legacyProfiles').set({
     schemaVersion: 1,
     status: 'complete',
     attestationVersion: 1,
-    hmacKeyVersion: 1,
+    hmacKeyVersion: 2,
     legacyProfileCount: 0,
     indexedLegacyProfileCount: 0,
     collisionCount: 0, unresolvedCount: 0, writersBlocked: true,
@@ -88,6 +88,7 @@ beforeAll(async () => {
 afterAll(async () => {
   if (clientAuth) await signOut(clientAuth).catch(() => undefined);
   if (clientApp) await deleteClientApp(clientApp);
+  if (db) await db.collection('identityEmailKeyCoverage').doc('legacyProfiles').delete();
   if (adminApp) await deleteAdminApp(adminApp);
   delete process.env.NEXUS_IDENTITY_HMAC_SECRET;
   delete process.env.NEXUS_IDENTITY_HMAC_KEY_VERSION;
@@ -122,6 +123,23 @@ describe.skipIf(!AUTH_EMULATOR_AVAILABLE)('aceite de convite com Firebase Auth e
         expiraEm: new Date(Date.now() + 60_000),
       });
       await seedBatch.commit();
+      await db.collection('identityOnboarding').doc(uid).set({
+        schemaVersion: 1,
+        uid,
+        grantId: `auth-invite-grant-${suffix}`,
+        purpose: 'invite_only',
+        status: 'granted',
+        source: 'admin',
+        grantedBy: 'onboarding_admin',
+        grantedAt: new Date(),
+        expiresAt: new Date(Date.now() + 3_600_000),
+        identityKeyId: deriveIdentityKey(email, {
+          secret: IDENTITY_SECRET, keyVersion: 2,
+        }),
+        hmacKeyVersion: 2,
+        empresaId: uidEmpresa,
+        conviteId: inviteId,
+      });
 
       const bloqueado = await invoke(unverifiedIdToken, { nome: 'Membro Teste', tokenConvite: inviteToken });
       expect(bloqueado.statusCode).toBe(403);
@@ -150,11 +168,12 @@ describe.skipIf(!AUTH_EMULATOR_AVAILABLE)('aceite de convite com Firebase Auth e
       const cleanup = db.batch();
       cleanup.delete(db.collection('empresas').doc(uidEmpresa));
       cleanup.delete(db.collection('convites').doc(inviteId));
+      if (uid) cleanup.delete(db.collection('identityOnboarding').doc(uid));
       if (uid) {
         cleanup.delete(db.collection('usuarios').doc(uid));
         cleanup.delete(db.collection('identityEmailKeys').doc(deriveIdentityKey(email, loadIdentityKeyConfig({
           NEXUS_IDENTITY_HMAC_SECRET: IDENTITY_SECRET,
-          NEXUS_IDENTITY_HMAC_KEY_VERSION: '1',
+          NEXUS_IDENTITY_HMAC_KEY_VERSION: '2',
         }))));
         const audits = await db.collection('audit_logs').where('entidadeId', '==', uid).get();
         audits.docs.forEach((doc) => cleanup.delete(doc.ref));

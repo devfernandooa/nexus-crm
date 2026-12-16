@@ -27,6 +27,10 @@ const authorizedState = {
   loading: false,
   authStatus: 'authenticated',
   pendingSignup: false,
+    onboardingStatus: null,
+    onboardingLoading: false,
+    onboardingError: false,
+    refreshOnboardingStatus: vi.fn(),
   retryProfile: vi.fn(),
   handleLogout: vi.fn(),
 };
@@ -98,8 +102,31 @@ describe('RotaProtegida', () => {
   });
 
   it('mantém bloqueado o cadastro pendente sem dados locais recuperáveis', () => {
-    const markup = renderRoute({ ...authorizedState, authStatus: 'pending_provisioning', pendingSignup: false });
-    expect(markup).toContain('dados necessários para retomá-lo não estão disponíveis');
+    const markup = renderRoute({ ...authorizedState, authStatus: 'pending_provisioning', pendingSignup: false, onboardingError: true });
+    expect(markup).toContain('Não foi possível validar o estado do cadastro');
+    expect(markup).not.toContain('CONTEUDO_PRIVADO');
+  });
+
+  it('oferece retomada autenticada quando o backend retorna owner_ready', () => {
+    const markup = renderRoute({ ...authorizedState, authStatus: 'pending_provisioning', onboardingStatus: 'owner_ready' });
+    expect(markup).toContain('data-navigation="/cadastro?retomar=1"');
+  });
+
+  it('não transforma falha de elegibilidade em autorização', () => {
+    const markup = renderRoute({ ...authorizedState, authStatus: 'pending_provisioning', onboardingError: true });
+    expect(markup).toContain('Não foi possível validar o estado do cadastro');
+    expect(markup).not.toContain('data-navigation="/cadastro?retomar=1"');
+  });
+
+  it('bloqueia identidade invite_only na rota empresarial', () => {
+    const markup = renderRoute({ ...authorizedState, authStatus: 'pending_provisioning', onboardingStatus: 'invite_required' });
+    expect(markup).toContain('deve acessar a empresa por um convite válido');
+    expect(markup).not.toContain('CONTEUDO_PRIVADO');
+  });
+
+  it.each(['pending_authorization', 'already_provisioned', 'blocked', 'review_required'])('mantém estado %s sem montar a aplicação', (status) => {
+    const markup = renderRoute({ ...authorizedState, authStatus: 'pending_provisioning', onboardingStatus: status });
+    expect(markup).not.toContain('CONTEUDO_PRIVADO');
     expect(markup).not.toContain('CONTEUDO_PRIVADO');
   });
 
