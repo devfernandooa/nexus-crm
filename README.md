@@ -10,7 +10,7 @@ O **Nexus Hub** é um SaaS multi-tenant de CRM B2B/B2C projetado para gestão co
 * **Backend-as-a-Service:** Firebase Authentication (JWT + Custom Claims `superAdmin`) e Cloud Firestore (NoSQL multi-tenant isolado por `empresaId`)
 * **Backend Serverless / Webhooks:** Vercel Serverless Functions (`/api/*.js`) em Node.js utilizando `firebase-admin` e integração com LLMs (Groq / Gemini)
 * **Integrações Externas:** Meta WhatsApp Cloud API, Telegram Bot API e ViaCEP
-* **Hospedagem & CI/CD:** Vercel (`main` = Produção, `dev` = Homologação/Integração, `feat/*` = Preview)
+* **Hospedagem & CI/CD** — Vercel com `main` para produção e `developer` para Preview de homologação.
 
 ---
 
@@ -20,6 +20,8 @@ O **Nexus Hub** é um SaaS multi-tenant de CRM B2B/B2C projetado para gestão co
 * **`ARCHITECTURE.md`:** Arquitetura técnica, isolamento multi-tenant, modelo de dados Firestore, fluxos críticos e regras de segurança.
 * **`DIAGNOSTICO_E_ROADMAP.md`:** Auditoria técnica, dívidas mapeadas, prioridades por urgência (P0–P3) e roadmap de evolução.
 * **`CHANGELOG.md`:** Histórico cronológico de versões e entregas.
+* [Homologação administrativa do onboarding](docs/HOMOLOG_ONBOARDING.md#homologacao-administrativa-final)
+* [Instalação do Codex e das skills no Windows](README-INSTALACAO.md)
 
 ---
 
@@ -73,12 +75,17 @@ nexus-crm/
 
 ## Configuração e Execução Local
 
-1. **Clone o repositório e instale as dependências:**
-   ```bash
-   git clone <url-do-repositorio>
+1. **Restaure o ambiente Windows e instale as dependências.**
+
+   Instale Git for Windows e Node.js 24 (mesma major da CI). Neste ambiente foram identificados Node `24.20.0` e npm `11.19.0`. Clone a branch `developer` e mantenha `package-lock.json` como referência de dependências. No PowerShell, use os executáveis `.cmd` do npm.
+
+   ```powershell
+   git clone --branch developer https://github.com/devfernandooa/nexus-crm.git
    cd nexus-crm
-   npm install
+   npm.cmd ci
    ```
+
+   Instale JDK 21 com `java.exe` no `PATH` e as CLIs Firebase e Vercel. As versões identificadas nesta estação foram Firebase CLI `15.38.1` e Vercel CLI `65.3.1`. Para reproduzir a harness no Windows, instale as CLIs no npm global do usuário (`%APPDATA%\npm\node_modules`) e o Chromium do Playwright (`npx.cmd playwright install chromium`). A harness espera o Firestore Emulator `cloud-firestore-emulator-v1.22.0.jar` em `%USERPROFILE%\.cache\firebase\emulators`. Prepare o cache com `firebase.cmd setup:emulators:firestore`. Veja o [guia E2E](tests/e2e/README.md).
 
 2. **Configure o cliente local (`.env.local` na raiz) para usar apenas os Emulators:**
    ```env
@@ -94,17 +101,23 @@ nexus-crm/
    VITE_FIRESTORE_EMULATOR_PORT="8080"
    ```
 
-   Inicie Auth e Firestore Emulator em loopback antes de `npm run dev` (projeto `demo-nexus-e2e`). O cliente aborta antes de inicializar Firebase se projeto, flag ou endpoints divergirem. Nunca coloque credenciais Admin, tokens, chaves privadas ou outros segredos em variáveis `VITE_*`: esse prefixo integra valores ao bundle público. Exercite APIs locais pela harness `npm run test:e2e`, que prepara credenciais sintéticas e ambiente isolado.
+   Recrie `firebase.json` local a partir de `firebase.homolog.json` e acrescente `emulators.auth` e `emulators.firestore` com `host` igual a `127.0.0.1` e portas `9099` e `8080`, respectivamente. Preserve as referências a `firestore.rules` e `firestore.indexes.json`. Inicie com `firebase.cmd emulators:start --project demo-nexus-e2e --only auth,firestore` antes de `npm.cmd run dev`.
 
-   Homologação e produção exigem variáveis configuradas separadamente no escopo correspondente do Vercel. Configure `VITE_FIREBASE_*` para o app Firebase do ambiente e as variáveis server-side `FIREBASE_PROJECT_ID`, `FIREBASE_SERVICE_ACCOUNT_JSON` (ou `FIREBASE_CLIENT_EMAIL` + `FIREBASE_PRIVATE_KEY`), `NEXUS_IDENTITY_HMAC_SECRET`, `NEXUS_IDENTITY_HMAC_KEY_VERSION` e os segredos/IDs de integração necessários (`TELEGRAM_*`, `WHATSAPP_*` e provedores de IA). O backend exige correspondência entre projeto e credencial; Preview deve apontar somente para homologação e Production somente para produção. Essa configuração remota ainda precisa ser verificada no painel Vercel antes de disponibilizar uma versão.
-3. **Execute em modo de desenvolvimento:**
-   ```bash
-   npm run dev
+   Para exercitar também as APIs, a harness `npm.cmd run test:e2e` inicia os Emulators e o Vercel Dev em uma cópia isolada com credenciais sintéticas. Deixe livres as portas `9099`, `8080`, `4178`, `4400` e `4500` antes da harness. A configuração local e os caches são recriados na nova máquina. Preserve `.env*`, `.vercel/`, credenciais e logs fora do Git. Variáveis `VITE_*` entram no bundle público e devem conter apenas configuração pública do cliente.
+
+   Para acesso autorizado à homologação, confirme as permissões nas contas da equipe no GitHub, no Firebase `nexus-crm-homolog` e no projeto Vercel. Confirme no Vercel o vínculo do repositório, Node 24 como referência de reprodução, escopo Preview para `developer`, proteção de acesso, domínio e commit do deployment. Use no Preview somente os seis `VITE_FIREBASE_*` do app de homologação e, no servidor, `FIREBASE_PROJECT_ID` correspondente e `FIREBASE_SERVICE_ACCOUNT_JSON` ou o par `FIREBASE_CLIENT_EMAIL` e `FIREBASE_PRIVATE_KEY`. Para as ferramentas administrativas autorizadas, `NEXUS_HOMOLOG_ADMIN_CREDENTIAL_FILE` aponta para um arquivo absoluto fora do repositório.
+
+   Preserve exatamente o segredo já emitido em `NEXUS_IDENTITY_HMAC_SECRET` (base64url canônico) com `NEXUS_IDENTITY_HMAC_KEY_VERSION=2`. Recupere o valor pelo cofre autorizado e entregue-o somente ao ambiente de homologação. Uma chave diferente altera os identificadores derivados e rompe a correspondência com as reservas existentes. Se a chave vigente estiver indisponível, mantenha suspensas as operações administrativas em homologação e continue o desenvolvimento com credenciais sintéticas.
+
+   Se o escopo exigir integrações, recupere pelo cofre os valores de homologação dos nomes utilizados pelo código. WhatsApp usa `WHATSAPP_TOKEN`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `PHONE_NUMBER_ID` e `WHATSAPP_EMPRESA_ID`. Telegram usa `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_IDLE_SECRET` e `TELEGRAM_EMPRESA_ID`. Os provedores usam `GROQ_API_KEY` e `GEMINI_API_KEY` conforme a integração. Mantenha os escopos de homologação e produção separados.
+3. **Execute em modo de desenvolvimento.**
+   ```powershell
+   npm.cmd run dev
    ```
 
-4. **Gere o build de produção (atualiza automaticamente `public/version.json`):**
-   ```bash
-   npm run build
+4. **Gere o build local com a configuração sintética.** O build atualiza `public/version.json`.
+   ```powershell
+   npm.cmd run build
    ```
 
 ---
@@ -112,8 +125,5 @@ nexus-crm/
 ## Fluxo de Versionamento e Deploy
 
 * **SemVer (`X.Y.Z`):** A versão é controlada no `package.json` e propagada para `public/version.json` e `__APP_VERSION__` no build.
-* **Branches:**
-  * `feat/*` ou `fix/*`: desenvolvimento isolado com preview na Vercel.
-  * `dev`: branch de homologação e integração.
-  * `main`: branch de produção com tags anotadas (`git tag -a v1.5.0 -m "Release v1.5.0"`).
-* **Regras do Firestore:** Sempre que `firestore.rules` for alterado, publique via Firebase Console ou CLI (`firebase deploy --only firestore:rules`).
+* **Branches** — `developer` é a branch de Preview aceita pelo build e `main` é a branch de produção. `vercel.json` habilita deploy Git para ambas e define `* = false` para as demais. O push para `developer` exige autorização prévia que inclua o possível Preview automático. Preserve `main` e produção. [Configuração Git da Vercel](https://vercel.com/docs/project-configuration/git-configuration)
+* **Regras e índices do Firestore** — publicação exige autorização específica e confirmação do projeto de destino.
