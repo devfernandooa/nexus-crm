@@ -6,6 +6,65 @@
 
 ---
 
+<a id="homologacao-empresarial"></a>
+
+## Homologação empresarial e sequência aprovada — 14/12/2026
+
+**Referência histórica.** O plano abaixo descreve o cenário de 14/12. Consulte o [resultado administrativo e as pendências atuais](#pendencias-pos-homologacao-administrativa) antes de qualquer operação. Em `8e68cf5`, o provisionamento passou a criar o índice de convites das novas empresas na mesma transação. O fluxo autenticado atual usa a sessão existente, a verificação de e-mail e a concessão correspondente de onboarding.
+
+**H.5 encerrada.** Beta `0.9.0-beta.1`, branch `developer`, commit `673cf8c`, CI aprovada (390/390), Preview protegido e ROOT validado manualmente nos sete critérios pelo responsável. O ROOT permanece global. A homologação empresarial independe do painel definitivo.
+
+**H.6.1 diagnosticada.** A H.6.1.1 registra a proposta técnica. Nenhum cadastro, migração, ajuste remoto ou alteração funcional foi executado. O cenário de referência da [H.4.3.3 e H.4.4](docs/BOOTSTRAP_IDENTIDADE_HOMOLOG.md) deve ser reconfirmado antes de qualquer escrita.
+
+| Etapa | Entrega e critério |
+| --- | --- |
+| H.6.1.1 | Diagnóstico de contenção B01 e índice de convites B02, concluído em planejamento |
+| H.6.1.2 proposta | Implementar B02 para empresas novas e testar localmente o fluxo com contas Auth existentes, sob autorização |
+| H.6.1.3 proposta | Após revisão e publicação autorizada em Preview, validar a configuração em leitura e preparar as identidades em operação separadamente autorizada |
+| H.6.2 | Testes funcionais de Alfa e Beta, inclusive convite, aceite e login |
+| H.6.3 | Isolamento entre tenants, papéis, tarefas individuais e negativas de acesso |
+| H.6.4 | Consolidar evidências, corrigir regressões e revalidar |
+| I | Painel administrativo ROOT |
+| J | Melhorias funcionais e layout interno |
+| K | Reformulação da página inicial |
+| L | Integração WhatsApp |
+| M | Homologação final e lançamento comercial |
+
+**Pendência antes da abertura comercial.** Remediar em ciclo próprio as dependências identificadas na H.6.1. A auditoria anterior registrou 10 pacotes (2 críticos, 5 altos, 3 moderados), 16 avisos nas cadeias de cross-spawn, websocket-driver, grpc-js, DOMPurify e minimatch. Revisar compatibilidade, lockfile, CI e exposição residual. Auditoria não repetida nesta etapa.
+
+### B01 — restringir as quatro contas sem abrir o cadastro
+
+Recomendação para Spark: conservar `disabledUserSignup=true`, `disabledUserDeletion=true`, `enableImprovedEmailPrivacy=true` e e-mail/senha ativo. Um operador autorizado cria exclusivamente as contas Auth aprovadas pelo Console ou Admin SDK, em dois pares, sem claims, sem pré-verificar e-mails e sem criar perfis no Firestore. Conferir a lista privada exata e normalizada antes de cada criação. A restrição técnica bloqueia todos os clientes. A seleção dos quatro endereços depende do operador ou de uma rotina administrativa fechada, não de uma lista nativa por e-mail. Não registrar endereços, credenciais ou links de ação no repositório.
+
+O [Firebase permite criação administrativa com o cadastro do cliente bloqueado](https://firebase.google.com/docs/auth/users). A [configuração de permissões](https://docs.cloud.google.com/identity-platform/docs/reference/rest/v2/Config) é global. A [verificação de e-mail](https://firebase.google.com/docs/auth/limits) tem cota no Spark. O [Identity Platform admite Spark](https://firebase.google.com/docs/auth), mas o mecanismo documentado de [bloqueio antes da criação](https://firebase.google.com/docs/auth/extend-with-blocking-functions) exige Identity Platform e [implantar Cloud Functions exige Blaze](https://firebase.google.com/docs/functions/get-started). Não contratar nem ativar serviços.
+
+Em `src/services/authService.js`, ambos os fluxos reutilizam `auth.currentUser` do mesmo e-mail. Sem sessão, tentam criar conta e falham com o bloqueio ativo. A conta pré-criada testa login, verificação, provisionamento e aceite reais, mas não exercita o autocadastro público. A senha ainda é exigida pelo formulário de cadastro e não é redefinida pelo reaproveitamento da sessão. Usar apenas o navegador privado do titular. Validar essa sequência no Emulator antes de usar o Preview.
+
+Alternativa com risco, não recomendada para uma restrição estrita: duas janelas globais, a primeira para dois administradores e a segunda somente após os convites, para dois colaboradores. Exige aceite explícito do risco e autorização distinta. Definir operador, observador e hora-limite antes de cada janela. Alterar apenas o bloqueio de criação. Fechar ao atingir duas contas esperadas, o prazo ou qualquer anomalia, o que ocorrer primeiro. Confirmar por releitura os três controles, comparar os UIDs com a linha de base e só então prosseguir. Vercel SSO, domínio autorizado, filtro de interface ou de provisionamento não bloqueiam a API pública do Auth. Fechar não remove contas nem revoga sessões. Contas existentes podem verificar e-mail e concluir os endpoints sem nova criação. Não reabrir para corrigir uma falha de retomada.
+
+### B02 — índice lógico de convites por empresa
+
+`api/convites.js` exige `conviteIndexMigracoes/{empresaId}` concluído e sem conflitos antes de criar convites. Na linha de base deste diagnóstico, o provisionamento ainda não gravava esse controle. É independente dos índices compostos Firestore e da cobertura HMAC v2.
+
+**A — operação existente para legado ou contingência.** Somente com autorização de migração, por administrador empresarial ativo, em cliente autenticado da mesma origem usando o service e o token da sessão em memória. A interface atual não expõe a ação. Preparar um acionador revisado antes do uso, sem copiar tokens nem aceitar tenant como entrada. Enviar `POST /api/convites` com `{"action":"migrateIndex"}`. O servidor valida a sessão, exclui ROOT, relê o perfil e a empresa na transação. Para empresa comprovadamente vazia exigir `concluido=true`, status `concluido`, zero processados, zero conflitos e cursor nulo. HTTP 200 isolado não comprova conclusão.
+
+Cada chamada processa até 100 documentos por ID, agrupando pendentes vigentes por empresa e e-mail normalizado. A página, os locks elegíveis e o cursor avançam na mesma transação. Em legado, repetir somente com progresso em `migrando`, inclusive a leitura final vazia em múltiplos de 100. Parar em conflitos, falha ou cursor estagnado. Há detecção de duplicidades no lote e por lock ativo em outros lotes. Um estado de conflitos reinicia a varredura na próxima chamada. Um estado concluído é reutilizado sem revalidação. A operação não audita todos os locks órfãos, ignora expiração inválida e não oferece uma fotografia única entre páginas. Suspender escritores administrativos concorrentes e reconciliar antes de retomar. Não confundir locks de unicidade de convite com o lock administrativo de identidade.
+
+**B — recomendada para novos clientes.** Em `api/provisionar-empresa.js`, somente no caminho de criação com ID gerado pelo servidor, após resolver replay e antes de qualquer escrita, inclusive `reserveIdentityInTransaction`, ler controle, convites e locks do novo tenant por `empresaId` com limite de um por coleção. Exigir ausência de histórico e controle, ID inédito, empresa criada com `tx.create` e escritores restritos aos fluxos que exigem empresa existente. Divergência aborta tudo. Se essas garantias não puderem ser demonstradas, não certificar o índice. Criar o controle com `tx.create` na mesma transação da empresa, identidade, perfil, provisionamento e auditoria. Usar o contrato de página vazia de `migrateIndex` com empresa, status concluído, cursor nulo, processados e conflitos zerados, exemplos vazios, UID iniciador e timestamps de servidor. Nunca sobrescrever controles ou reparar legado em replay. Nenhuma edição manual no Firestore.
+
+**Testes antes da publicação.** Ampliar os testes unitários e de Emulator de provisionamento e convites. Cobrir empresa vazia, ausência de controle no legado, vestígios de convite ou lock, controle preexistente, rollback integral, repetição e concorrência com mesma chave, conflito de chave, primeiro convite imediato, duplicidade e separação Alfa/Beta. Preservar cobertura de paginação, retomada, conflitos e concorrência de `migrateIndex`. Testar negação a ROOT, inativo, não administrador e tenant forjado. Exercitar login pré-criado sem perfil, retomada, e-mail verificado e não verificado, convite de outra identidade, expiração, logout e troca de sessão. Rodar lint, build e suíte integrada isolada em `demo-nexus-e2e`. O Emulator não comprova as permissões reais do projeto remoto.
+
+### Sequência operacional proposta em 14/12
+
+1. Confirmar Preview protegido de `developer`, projeto `nexus-crm-homolog`, versão, controles Auth, cotas, caixas controladas distintas, verificação de e-mail, HMAC v2, cobertura completa e ausência de manutenção. Conferir inventário inicial de um ROOT verificado, um perfil, uma reserva e zero empresas. Não prosseguir com divergência.
+2. Criar somente as identidades Auth dos administradores Alfa e Beta. Entregar acesso por canal privado. Em perfis de navegador separados, autenticar cada titular em `/login`. A ausência inicial de perfil é esperada. Abrir `/cadastro` diretamente na mesma sessão, usar o mesmo e-mail, nome fictício e empresa correspondente. Confirmar e-mail pela caixa controlada, voltar à aba e concluir. Preservar origem, armazenamento local e chave de idempotência. Conferir por empresa proprietário, perfil admin ativo, provisionamento concluído e reserva v2.
+3. Verificar o controle B antes do primeiro convite de cada empresa. Se ausente, parar e decidir sobre A separadamente. Cada administrador gera um convite `vendedor` para seu colaborador. Compartilhar o link privadamente. Validade de sete dias. Nova rotação invalida o link anterior.
+4. Criar apenas as duas identidades Auth convidadas. Autenticar cada uma em navegador separado e abrir seu link original na mesma sessão. Informar nome quando solicitado. Para conta preexistente ainda não verificada, usar o botão de reenvio da verificação se não houver mensagem. Abrir o e-mail, voltar ao convite e continuar o aceite. Conferir o login e as permissões sem usar ROOT.
+5. Reconciliar após cada par e no encerramento. Esperar 5 contas verificadas, 5 perfis ativos e 5 reservas HMAC v2 consistentes por UID e e-mail normalizado, 2 empresas, 2 administradores, 2 vendedores, 2 provisionamentos concluídos, 2 controles válidos, 2 convites aceitos e nenhum pendente. ROOT único, sem empresa. Conferir cobertura e ausência de lock administrativo. Não inferir o total atual de reservas pelo contador histórico de cobertura.
+6. Diante de identidade inesperada, divergência de tenant, reserva, cobertura ou lock administrativo, interromper imediatamente. Se aberto, fechar o cadastro e comprovar o fechamento. Preservar evidências sanitizadas. Retomar pendências apenas com a mesma identidade e chave ou convite válido após reconciliação. Não apagar, recriar, forçar verificação, liberar locks ou corrigir dados sem autorização própria.
+
+---
+
 ## Painel de Acompanhamento por Fase
 
 | Fase | Período Sugerido | Progresso | Status |
@@ -170,7 +229,7 @@ Podem ser adiados para antes do piloto/produção, se a homologação permanecer
 - Emuladores e Vercel Dev usaram somente loopback e `demo-nexus-e2e`; a cópia/harness removeu os temporários acessíveis. O diretório `tmp\Intel` permaneceu em cada sandbox novo por `EPERM`, sem forçar remoção. As portas de Emulator/Vercel ficaram livres. SHA-256 de `public/version.json`, `firebase.json`, `firestore-debug.log`, Rules, manifesto/lockfile, configuração Vite e documentos de instalação conferiu com a linha de base; nenhum segredo ou configuração Firebase real foi usado.
 - O `vercel.json` local habilita deploy Git somente para `main` (`*` desabilitado), portanto a branch `developer` não está habilitada para publicação nele. Escopos de variáveis, branch de homologação, domínios e proteção de acesso no painel Vercel não foram verificáveis localmente. Antes de homologação, configurar branch Preview e escopos separados; validar também o plano Vercel: Hobby é restrito a uso pessoal/não comercial segundo as diretrizes atuais, incompatível com um SaaS comercial.
 - Os cinco gates de homologação abaixo continuam sendo a lista canônica. A implementação local não cria projeto Firebase, não publica Rules, não configura segredos e não prova isolamento remoto; reconciliação de identidade, proteção contra abuso de cadastro e smoke de homologação permanecem pendentes conforme os gates existentes.
-- Inventário pós-execução: doze diretórios antigos com marcador de propriedade válido ainda contêm cópias/artefatos sintéticos: `C:\Users\Fernando\AppData\Local\Temp\nexus-crm-e2e-{74ba1G,AnVef3,G3Ahuo,G5yljS,HrB1r6,RP5Xyn,ubrRMI,wwsRUc,X08VJf,XmJiHN,XUfSUR,zwPIj8}`. Cinco diretórios sem marcador válido e vazios também permanecem: `{3fin7t,DbJxvT,erkecX,FcDLoJ,MEh70z}` no mesmo diretório Temp. Não removidos: embora vários marcadores provem a propriedade, a consulta de linha de comando de processos foi negada, a sessão de comando preexistente `64703` permanece sem saída e não se pode excluir que arquivos estejam abertos. Não foram alteradas permissões nem forçada exclusão; sem listeners nas portas usadas, esses nomes únicos não impedem novas execuções. A harness da execução atual tentou limpeza segura e deixou somente o diretório inacessível `tmp\Intel` (EPERM).
+- Inventário pós-execução: doze diretórios antigos com marcador de propriedade válido ainda contêm cópias/artefatos sintéticos: `%LOCALAPPDATA%\Temp\nexus-crm-e2e-{74ba1G,AnVef3,G3Ahuo,G5yljS,HrB1r6,RP5Xyn,ubrRMI,wwsRUc,X08VJf,XmJiHN,XUfSUR,zwPIj8}`. Cinco diretórios sem marcador válido e vazios também permanecem: `{3fin7t,DbJxvT,erkecX,FcDLoJ,MEh70z}` no mesmo diretório Temp. Não removidos: embora vários marcadores provem a propriedade, a consulta de linha de comando de processos foi negada, a sessão de comando preexistente `64703` permanece sem saída e não se pode excluir que arquivos estejam abertos. Não foram alteradas permissões nem forçada exclusão; sem listeners nas portas usadas, esses nomes únicos não impedem novas execuções. A harness da execução atual tentou limpeza segura e deixou somente o diretório inacessível `tmp\Intel` (EPERM).
 
 ### Registro da Etapa H.1 — guard local de destino e configuração Firebase CLI
 
@@ -225,3 +284,18 @@ Leituras remotas confirmaram a credencial exclusiva de homologação, controles 
 ### H.4.2 — bloqueio mantido após análise ProtoJSON (2026-12-13)
 
 A resposta Auth remota omite os objetos de mensagem `signIn.phoneNumber` e `signIn.anonymous`. O esquema oficial e ProtoJSON não equiparam mensagem ausente a `enabled=false`; Firebase Admin SDK 14.5.1 não oferece fonte pública independente para esses campos. Mantido fail-closed: nenhum código de produção foi alterado, nenhuma chave foi gerada e a rotação não ocorreu. Testes: unidade focada 19/19, integração bootstrap Emulator 1/1, ESLint direcionado aprovado; harness externa code 0. Evidências e referências em `docs/BOOTSTRAP_IDENTIDADE_HOMOLOG.md`.
+
+<a id="pendencias-pos-homologacao-administrativa"></a>
+
+## Pendências após a homologação administrativa — 17/12/2026
+
+O [registro do onboarding](docs/HOMOLOG_ONBOARDING.md#homologacao-administrativa-final) consolida as evidências aprovadas. O plano de 14/12 permanece como referência histórica. A homologação funcional e de segurança segue aberta.
+
+| Pendência | Critério para revalidar |
+| --- | --- |
+| Indicador **Equipe ativa** | O Dashboard exibe `totalUsuarios`. A consulta do service filtra por `empresaId`, usa o tamanho do resultado com mínimo de 1 e também retorna 1 em caso de erro. Alinhar o indicador aos membros ativos do tenant e validar inclusão de ADMIN e VENDEDOR ativos e exclusão de inativos, removidos e ROOT. |
+| Cópia e rotação de convites | Hoje os botões de copiar e rotacionar chamam o mesmo fluxo de rotação e geram novo link. Explicitar a invalidação antes da ação e validar cópia, falha de clipboard, uso do link vigente e rejeição do anterior após a rotação. |
+| UX da verificação de e-mail | Validar envio, reenvio, orientação para retornar ao fluxo e retomada do cadastro ou aceite após verificar o e-mail, sem perder sessão ou contexto. Registrar o resultado por fluxo. |
+| Divergência de domínio dos Previews | O link de convite usa a origem da página. Identificar a origem canônica e associar domínio, proteção de acesso, Firebase Auth e deployment (commit) de homologação. Revalidar convite, verificação e persistência na mesma origem, registrando o deployment de cada sessão. |
+
+A homologação ampla ainda depende de comprovação dos critérios de isolamento entre empresas, papéis, tarefas individuais, negativas de acesso e dos gates de exposição pública já descritos no roadmap. Os critérios de liberação comercial continuam em aberto.

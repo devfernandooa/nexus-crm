@@ -1,5 +1,7 @@
 # ROADMAP NEXUS CRM — ATUALIZADO
 
+A [situação atual da homologação](ROADMAP_EXECUCAO_SAAS.md#pendencias-pos-homologacao-administrativa) reúne as pendências após a aprovação administrativa. O [plano de 14/12 e das etapas I a M](ROADMAP_EXECUCAO_SAAS.md#homologacao-empresarial) permanece como referência histórica.
+
 ## 1. ROADMAP executável (P0 a P3)
 
 ### Tarefas P0 — Crítico (Segurança, isolamento multi-tenant e integridade de dados)

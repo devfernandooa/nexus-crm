@@ -66,3 +66,28 @@ reconciliação manual. O emissor comercial ainda não existe. A H.6.1.5.4.8 foi
 validada localmente com harness Auth+Firestore, credencial sintética, Rules
 Emulator, duas rodadas Playwright integrais e regressão integral, sempre sem
 credenciais reais. A publicação de homologação segue a H.6.1.5.4.9.
+
+<a id="homologacao-administrativa-final"></a>
+
+## Homologação administrativa — encerramento de 17/12/2026
+
+**Resultado administrativo aprovado.** Auditoria final com **14/14 verificações aprovadas**, conforme evidências registradas pelo responsável.
+
+| Evidência | Resultado |
+| --- | --- |
+| Firebase Auth | 5 contas habilitadas e com e-mail verificado |
+| Perfis | 5 ativos, incluindo 1 ROOT sem empresa |
+| Empresas | 2, cada uma com 1 ADMIN e 1 VENDEDOR |
+| Reservas de identidade | 5 reservas HMAC v2 válidas |
+| Provisionamentos | 2 concluídos |
+| Concessões de onboarding | 4 consumidas |
+| Convites | 2 aceitos e 0 pendentes |
+| Reconciliação administrativa | 0 locks ativos e 0 inconsistências administrativas |
+
+- **Referência local auditada** — `a526abab1024d854b4fd77e02456a86ca2ac4111`.
+- **Aceite em Preview** — o caso de aceite individual foi confirmado no Preview do commit `951a2f30`.
+- **Sessões** — persistência aprovada manualmente. O deployment de cada verificação de sessão segue sem confirmação individual.
+
+O aceite em Preview e a auditoria do commit local têm referências próprias. A aprovação cobre o estado administrativo observado no recorte de homologação. A homologação funcional e de segurança permanece aberta. Esta consolidação usa as evidências aprovadas, sem repetir os testes automatizados nem consultar ambientes remotos.
+
+As [pendências funcionais e de segurança](../ROADMAP_EXECUCAO_SAAS.md#pendencias-pos-homologacao-administrativa) registram a revalidação necessária.
