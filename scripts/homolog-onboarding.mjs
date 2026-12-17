@@ -14,10 +14,13 @@ import {
 import {
   IDENTITY_COVERAGE_COLLECTION,
   IDENTITY_COVERAGE_DOCUMENT,
+  IDENTITY_STATE,
+  assertIdentityCoverageInTransaction,
   deriveIdentityKey,
   identityEmailKeyReference,
   loadIdentityKeyConfig,
   normalizeIdentityEmail,
+  validateIdentityRecord,
 } from '../api/_identity.js';
 import { HOMOLOG_PROJECT_ID, validateAdminEnvironment } from './homolog-identity-bootstrap.mjs';
 
@@ -324,40 +327,144 @@ export async function revokeOnboarding({ auth, db, options, now = new Date(), wr
   return buildSafeReport({ projectId: options.projectId, mode: options.mode, operation: options.operation, status: result.status, uid: authUser.uid, purpose: result.record.purpose, grantStatus: result.record.status });
 }
 
-export async function reconcileOnboarding({ auth, db, options, keyConfig } = {}) {
-  const authUser = await auth.getUser(options.uid);
-  const email = normalizeIdentityEmail(authUser.email);
-  const [profileSnapshot, provisioningSnapshot, grantSnapshot, identitySnapshot, coverageSnapshot] = await Promise.all([
-    db.collection('usuarios').doc(authUser.uid).get(),
-    db.collection('provisionamentos').doc(authUser.uid).get(),
-    db.collection(ONBOARDING_COLLECTION).doc(authUser.uid).get(),
-    identityEmailKeyReference(db, email, keyConfig).get(),
-    db.collection(IDENTITY_COVERAGE_COLLECTION).doc(IDENTITY_COVERAGE_DOCUMENT).get(),
-  ]);
-  const issues = [];
-  if (authUser.disabled === true) issues.push('auth_disabled');
-  if (authUser.customClaims?.superAdmin === true) issues.push('root_identity');
-  if (profileSnapshot.exists) issues.push('profile_present');
-  if (provisioningSnapshot.exists) issues.push('provisioning_present');
-  if (identitySnapshot.exists) issues.push('reservation_present');
-  if (!coverageSnapshot.exists || coverageSnapshot.data()?.status !== 'complete') issues.push('coverage_incomplete');
-  let purpose;
-  let grantStatus;
-  if (grantSnapshot.exists) {
-    const grant = grantSnapshot.data() || {};
-    purpose = grant.purpose;
-    grantStatus = grant.status;
-    try {
-      assertOnboardingRecord(grant);
-      if (grant.hmacKeyVersion !== keyConfig.keyVersion || grant.identityKeyId !== deriveIdentityKey(email, keyConfig)) {
-        issues.push('grant_hmac_mismatch');
-      }
-    } catch { issues.push('grant_invalid'); }
-  } else {
-    issues.push('grant_absent');
+function storedTime(value) {
+  const date = value instanceof Date ? value : typeof value?.toDate === 'function' ? value.toDate() : null;
+  return date instanceof Date ? date.getTime() : NaN;
+}
+
+function hasSha256(value) {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
+}
+
+function reviewConsumedLinks({ grant, profile, provisioning, identity, company, invite, uid, email, issues }) {
+  const { empresaId, purpose } = grant;
+  if (!profile) issues.push('profile_missing');
+  else if (profile.uid !== uid || profile.empresaId !== empresaId || profile.emailNormalizado !== email ||
+      (purpose === ONBOARDING_PURPOSE.OWNER ? profile.role !== 'admin' : profile.conviteId !== grant.conviteId)) {
+    issues.push('profile_mismatch');
   }
-  const status = !grantSnapshot.exists ? 'blocked' : issues.length ? 'review_required' : 'consistent';
-  return buildSafeReport({ projectId: options.projectId, mode: options.mode, operation: options.operation, status, uid: authUser.uid, purpose, grantStatus, issues });
+  if (!identity) issues.push('reservation_missing');
+  else if (identity.state !== IDENTITY_STATE.AUTH || identity.empresaId !== empresaId ||
+      identity.emailNormalizado !== email || !validateIdentityRecord(identity, profile, uid).valid) {
+    issues.push('reservation_mismatch');
+  }
+  if (!company) issues.push('company_missing');
+
+  if (purpose === ONBOARDING_PURPOSE.OWNER) {
+    if (company && (company.ownerId !== uid || company.criadoPor !== uid)) issues.push('company_mismatch');
+    if (!provisioning) issues.push('provisioning_missing');
+    else if (provisioning.uid !== uid || provisioning.empresaId !== empresaId || provisioning.status !== 'concluido' ||
+        !hasSha256(provisioning.idempotencyKeyHash) || !hasSha256(provisioning.payloadHash) ||
+        !Number.isFinite(storedTime(provisioning.dataCriacao)) ||
+        !(storedTime(provisioning.concluidoEm) >= storedTime(provisioning.dataCriacao))) {
+      issues.push('provisioning_mismatch');
+    }
+    return;
+  }
+
+  if (provisioning) issues.push('provisioning_present');
+  if (!invite) issues.push('invite_missing');
+  else if (invite.status !== 'aceito' || invite.aceitoPorUid !== uid || invite.empresaId !== empresaId ||
+      String(invite.email || '').trim().toLowerCase() !== email || !Number.isFinite(storedTime(invite.aceitoEm))) {
+    issues.push('invite_mismatch');
+  }
+}
+
+async function reviewOnboardingGrant(tx, db, { uid, email, authUser, keyConfig, now, issues }) {
+  const read = (collection, id) => tx.get(db.collection(collection).doc(id));
+  const identityRef = identityEmailKeyReference(db, email, keyConfig);
+  const [profile, provisioning, identity, snapshot] = await Promise.all([
+    read('usuarios', uid), read('provisionamentos', uid), tx.get(identityRef), read(ONBOARDING_COLLECTION, uid),
+  ]);
+  try {
+    await assertIdentityCoverageInTransaction(tx, db, keyConfig);
+  } catch (error) {
+    if (error.code === 'coverage_unproven') issues.push('coverage_incomplete');
+    else if (['maintenance_lock_active', 'maintenance_lock_invalid'].includes(error.code)) issues.push(error.code);
+    else throw error;
+  }
+
+  const grant = snapshot.data();
+  try {
+    assertOnboardingRecord(grant);
+  } catch {
+    if (profile.exists) issues.push('profile_present');
+    if (provisioning.exists) issues.push('provisioning_present');
+    if (identity.exists) issues.push('reservation_present');
+    issues.push(snapshot.exists ? 'grant_invalid' : 'grant_absent');
+    return {};
+  }
+
+  const { purpose, status, empresaId, conviteId } = grant;
+  const { GRANTED, CONSUMED, REVOKED, EXPIRED } = ONBOARDING_STATUS;
+  const effectiveStatus = status === GRANTED && now.getTime() >= storedTime(grant.expiresAt) ? EXPIRED : status;
+  if (grant.uid !== uid) issues.push('grant_uid_mismatch');
+  if (grant.hmacKeyVersion !== keyConfig.keyVersion || grant.identityKeyId !== identityRef.id) issues.push('grant_hmac_mismatch');
+  if (issues.includes('grant_uid_mismatch') || issues.includes('grant_hmac_mismatch')) {
+    return { purpose, grantStatus: effectiveStatus };
+  }
+  if (now.getTime() < storedTime(grant.grantedAt) ||
+      (status === EXPIRED && now.getTime() < storedTime(grant.expiresAt)) ||
+      (status === REVOKED && now.getTime() < storedTime(grant.revokedAt)) ||
+      (status === CONSUMED && now.getTime() < storedTime(grant.consumedAt))) issues.push('grant_invalid_time');
+
+  if (status === CONSUMED) {
+    if (grant.source !== 'admin') issues.push('grant_invalid');
+    if (authUser.emailVerified !== true) issues.push('email_unverified');
+    const [company, invite] = await Promise.all([
+      read('empresas', empresaId),
+      purpose === ONBOARDING_PURPOSE.INVITE ? read('convites', conviteId) : null,
+    ]);
+    reviewConsumedLinks({ grant, uid, email, issues, company: company.data(), invite: invite?.data(),
+      profile: profile.data(), provisioning: provisioning.data(), identity: identity.data() });
+  } else {
+    if (profile.exists) issues.push('profile_present');
+    if (provisioning.exists) issues.push('provisioning_present');
+    if (identity.exists) issues.push('reservation_present');
+    if (effectiveStatus === GRANTED && issues.length === 0) {
+      try {
+        assertNewOnboardingGrant(grant, {
+          uid, grantId: grant.grantId, email, keyConfig, now, issuer: 'onboarding_admin',
+          isRoot: authUser.customClaims?.superAdmin === true, disabled: authUser.disabled,
+          hasProfile: profile.exists, hasProvisioning: provisioning.exists,
+          invitation: purpose === ONBOARDING_PURPOSE.INVITE ? { empresaId, conviteId } : undefined,
+        }, null);
+      } catch { issues.push('grant_invalid'); }
+      if (purpose === ONBOARDING_PURPOSE.INVITE && issues.length === 0) {
+        const [companySnapshot, inviteSnapshot, lockSnapshot] = await Promise.all([
+          read('empresas', empresaId), read('convites', conviteId), read('conviteLocks', inviteLockId(empresaId, email)),
+        ]);
+        try {
+          const invite = assertInviteEligible({ companySnapshot, inviteSnapshot, lockSnapshot, empresaId, conviteId, email, now });
+          if (storedTime(grant.expiresAt) > millis(invite.expiraEm)) issues.push('invite_mismatch');
+        } catch { issues.push('invite_mismatch'); }
+      }
+    }
+  }
+  return { purpose, grantStatus: effectiveStatus };
+}
+
+export async function reconcileOnboarding({ auth, db, options, keyConfig, now = new Date() } = {}) {
+  const { uid, projectId, mode, operation } = options;
+  const report = (status, issues, grant) => buildSafeReport({ projectId, mode, operation, uid: validId(uid) ? uid : undefined,
+    status, issues, ...grant });
+  if (!validId(uid)) return report('blocked', ['auth_uid_invalid']);
+  let authUser;
+  try { authUser = await auth.getUser(uid); } catch (error) {
+    if (error.code === 'auth/user-not-found') return report('blocked', ['auth_absent']);
+    throw error;
+  }
+  if (authUser?.uid !== uid) return report('blocked', ['auth_uid_mismatch']);
+  let email;
+  try { email = normalizeIdentityEmail(authUser.email); } catch { return report('blocked', ['auth_email_invalid']); }
+  const issues = [];
+  if (authUser.disabled !== false) issues.push('auth_disabled');
+  if (authUser.customClaims?.superAdmin === true) issues.push('root_identity');
+  const grant = await db.runTransaction((tx) => reviewOnboardingGrant(tx, db, {
+    uid, email, authUser, keyConfig, now, issues,
+  }), { readOnly: true });
+  const status = issues.includes('grant_absent') ? 'blocked' : issues.length ? 'review_required' : 'consistent';
+  return report(status, issues, grant);
 }
 
 export async function inspectOnboarding({ auth, db, options } = {}) {

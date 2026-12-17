@@ -21,7 +21,7 @@ const KEY_CONFIG = {
 };
 const NOW = new Date('2026-12-15T12:00:00.000Z');
 const UID = 'alice-homolog';
-const EMAIL = 'fernandooar+alfaadmin@gmail.com';
+const EMAIL = 'owner+alfa@example.test';
 
 class Snapshot {
   constructor(value) {
@@ -61,7 +61,7 @@ class FakeDb {
 
   read(collection, id) { return this.collections.get(collection)?.get(id); }
 
-  async runTransaction(callback) {
+  async runTransaction(callback, { readOnly = false } = {}) {
     const writes = [];
     const transaction = {
       get: async (ref) => new Snapshot(this.collections.get(ref.collection)?.get(ref.id)),
@@ -69,6 +69,7 @@ class FakeDb {
       update: (ref, value) => writes.push({ kind: 'update', ref, value }),
     };
     const result = await callback(transaction);
+    if (readOnly && writes.length) throw new Error('read-only transaction received writes');
     for (const write of writes) {
       const collection = this.collections.get(write.ref.collection) || new Map();
       this.collections.set(write.ref.collection, collection);
@@ -97,6 +98,9 @@ function authUser(overrides = {}) {
 function baseDb({ user = authUser(), invite = false, coverage = {} } = {}) {
   const db = new FakeDb();
   db.seed('identityEmailKeyCoverage', 'legacyProfiles', {
+    schemaVersion: 1, attestationVersion: 1, completedAt: NOW, inventoryDigest: 'a'.repeat(64),
+    runId: 'synthetic-coverage-0001', legacyProfileCount: 2, indexedLegacyProfileCount: 2,
+    collisionCount: 1, unresolvedCount: 0,
     status: 'complete', inventoryReconciled: true, writersBlocked: true,
     hmacKeyVersion: 2, maintenanceLock: null, ...coverage,
   });
@@ -116,6 +120,38 @@ function options(operation, extra = {}) {
     operation, mode: 'emulator', projectId: EMULATOR_PROJECT_ID, uid: UID,
     expiresAt: '2026-12-16T00:00:00.000Z', ...extra,
   };
+}
+
+function reconciliation({ invite = false, consumed = false, coverage, user = authUser({ emailVerified: true }) } = {}) {
+  const db = baseDb({ user, invite, coverage });
+  const grant = createOnboardingGrant({
+    uid: UID, email: EMAIL, keyConfig: KEY_CONFIG, grantedAt: NOW,
+    expiresAt: new Date('2026-12-16T00:00:00.000Z'), grantId: 'grant-reconcile-0001',
+    purpose: invite ? 'invite_only' : 'company_owner', empresaId: 'empresa-alfa', conviteId: 'convite-alfa',
+  });
+  const update = (collection, id, fields) => db.seed(collection, id, { ...db.read(collection, id), ...fields });
+  db.seed('identityOnboarding', UID, consumed ? { ...grant, status: 'consumed', empresaId: 'empresa-alfa', consumedAt: NOW } : grant);
+  if (consumed) {
+    db.seed('usuarios', UID, {
+      uid: UID, empresaId: 'empresa-alfa', email: EMAIL, emailNormalizado: EMAIL,
+      tipoIdentidade: 'auth', ativo: true, superAdmin: false, role: invite ? 'vendedor' : 'admin',
+      ...(invite ? { conviteId: 'convite-alfa' } : {}),
+    });
+    db.seed('identityEmailKeys', grant.identityKeyId, {
+      uid: UID, profileId: UID, empresaId: 'empresa-alfa', emailNormalizado: EMAIL, schemaVersion: 1, state: 'auth',
+    });
+    if (invite) update('convites', 'convite-alfa', { status: 'aceito', aceitoPorUid: UID, aceitoEm: NOW });
+    else {
+      db.seed('empresas', 'empresa-alfa', { ownerId: UID, criadoPor: UID });
+      db.seed('provisionamentos', UID, {
+        uid: UID, empresaId: 'empresa-alfa', status: 'concluido', idempotencyKeyHash: 'b'.repeat(64),
+        payloadHash: 'c'.repeat(64), dataCriacao: NOW, concluidoEm: NOW,
+      });
+    }
+  }
+  return { db, grant, update, run: (now = NOW) => reconcileOnboarding({
+    auth: { getUser: async () => user }, db, options: options('reconcile'), keyConfig: KEY_CONFIG, now,
+  }) };
 }
 
 describe('homolog-onboarding: controles e contrato administrativo', () => {
@@ -280,5 +316,119 @@ describe('homolog-onboarding: controles e contrato administrativo', () => {
   it('mantém relatórios administrativos minimizados', () => {
     const report = buildSafeReport({ projectId: HOMOLOG_PROJECT_ID, mode: 'homolog', operation: 'inspect', status: 'consistent', uid: UID, issues: ['x', 'x'] });
     expect(report).toEqual({ projectId: HOMOLOG_PROJECT_ID, mode: 'homolog', operation: 'inspect', status: 'consistent', uid: UID, issues: ['x'] });
+  });
+});
+
+describe('reconciliação por finalidade e estado', () => {
+  it.each([
+    [false, false, 'company_owner', 'granted'], [false, true, 'company_owner', 'consumed'],
+    [true, false, 'invite_only', 'granted'], [true, true, 'invite_only', 'consumed'],
+  ])('reconcilia invite=%s consumed=%s', async (invite, consumed, purpose, grantStatus) => {
+    const { db, grant, run } = reconciliation({ invite, consumed });
+    const result = await run();
+    expect(result).toMatchObject({ status: 'consistent', purpose, grantStatus, issues: [] });
+    expect(db.directWrites).toHaveLength(0);
+    expect(JSON.stringify(result)).not.toContain(grant.identityKeyId);
+    if (consumed) expect((await run(new Date('2026-12-20'))).status).toBe('consistent');
+  });
+
+  it.each([
+    ['usuarios', UID, 'profile_missing'], ['empresas', 'empresa-alfa', 'company_missing'],
+    ['provisionamentos', UID, 'provisioning_missing'], ['identityEmailKeys', null, 'reservation_missing'],
+  ])('exige o registro %s no consumo de proprietário', async (collection, id, issue) => {
+    const { db, grant, run } = reconciliation({ consumed: true });
+    db.collections.get(collection).delete(id ?? grant.identityKeyId);
+    expect(await run()).toMatchObject({ status: 'review_required', issues: expect.arrayContaining([issue]) });
+  });
+
+  it.each([
+    ['identityOnboarding', UID, { uid: 'outra-identidade' }, 'grant_uid_mismatch'],
+    ['identityOnboarding', UID, { identityKeyId: 'v2_' + 'd'.repeat(64) }, 'grant_hmac_mismatch'],
+    ['identityOnboarding', UID, { hmacKeyVersion: 1, identityKeyId: 'v1_' + 'd'.repeat(64) }, 'grant_hmac_mismatch'],
+    ['usuarios', UID, { role: 'leitor' }, 'profile_mismatch'],
+    ['empresas', 'empresa-alfa', { ownerId: 'outra-identidade' }, 'company_mismatch'],
+    ['identityEmailKeys', null, { empresaId: 'outro-tenant' }, 'reservation_mismatch'],
+    ['provisionamentos', UID, { status: 'pendente' }, 'provisioning_mismatch'],
+    ['provisionamentos', UID, { uid: 'outra-identidade' }, 'provisioning_mismatch'],
+    ['provisionamentos', UID, { empresaId: 'outro-tenant' }, 'provisioning_mismatch'],
+    ['provisionamentos', UID, { concluidoEm: new Date(0) }, 'provisioning_mismatch'],
+    ['provisionamentos', UID, { payloadHash: null }, 'provisioning_mismatch'],
+  ])('detecta divergência em %s (%j)', async (collection, id, fields, issue) => {
+    const { grant, run, update } = reconciliation({ consumed: true });
+    update(collection, id ?? grant.identityKeyId, fields);
+    expect(await run()).toMatchObject({ status: 'review_required', issues: expect.arrayContaining([issue]) });
+  });
+
+  it.each([
+    [false, { empresaId: 'outro-tenant' }], [false, { expiraEm: new Date('2026-12-15T13:00Z') }],
+    [true, { aceitoPorUid: 'outra-identidade' }], [true, { status: 'pendente' }],
+    [true, { email: 'outra-identidade@example.test' }], [true, { aceitoEm: null }],
+  ])('rejeita convite divergente (consumido=%s, %j)', async (consumed, fields) => {
+    const { run, update } = reconciliation({ invite: true, consumed });
+    update('convites', 'convite-alfa', fields);
+    expect(await run()).toMatchObject({ status: 'review_required', issues: ['invite_mismatch'] });
+  });
+
+  it('confere o convite do perfil e detecta ausência de aceite ou provisionamento indevido', async () => {
+    const { db, run, update } = reconciliation({ invite: true, consumed: true });
+    update('usuarios', UID, { conviteId: 'outro-convite' });
+    db.collections.get('convites').delete('convite-alfa');
+    db.seed('provisionamentos', UID, {});
+    expect(await run()).toMatchObject({ status: 'review_required', issues: ['profile_mismatch', 'provisioning_present', 'invite_missing'] });
+  });
+
+  it('mantém bloqueios por perfil, provisionamento e reserva pré-existentes', async () => {
+    const { db, grant, run } = reconciliation();
+    db.seed('usuarios', UID, {});
+    db.seed('provisionamentos', UID, {});
+    db.seed('identityEmailKeys', grant.identityKeyId, {});
+    expect(await run()).toMatchObject({ status: 'review_required', issues: ['profile_present', 'provisioning_present', 'reservation_present'] });
+  });
+
+  it('recusa cobertura não atestada e lock de manutenção, mesmo vencido', async () => {
+    const incomplete = reconciliation({ coverage: { unresolvedCount: 1 } });
+    expect(await incomplete.run()).toMatchObject({ status: 'review_required', issues: ['coverage_incomplete'] });
+    const locked = reconciliation({ coverage: { maintenanceLock: {
+      ownerId: 'operator', runId: '99999999-9999-4999-9999-999999999999', operation: 'seed',
+      lockedAt: new Date(0), leaseExpiresAt: new Date(1),
+    } } });
+    expect(await locked.run()).toMatchObject({ status: 'review_required', issues: ['maintenance_lock_active'] });
+  });
+
+  it.each([
+    [{ disabled: true }, false, 'auth_disabled'],
+    [{ customClaims: { superAdmin: true } }, false, 'root_identity'],
+    [{ emailVerified: false }, true, 'email_unverified'],
+    [{ uid: 'outra-identidade' }, false, 'auth_uid_mismatch'],
+  ])('rejeita Auth inelegível (%j)', async (overrides, consumed, issue) => {
+    const { run } = reconciliation({ consumed, user: authUser(overrides) });
+    const result = await run();
+    expect(result.status).not.toBe('consistent');
+    expect(result.issues).toContain(issue);
+  });
+
+  it('reporta revogada e expirada como terminais e não altera o registro', async () => {
+    const { run, update, db } = reconciliation({ invite: true });
+    const expiry = new Date('2026-12-16T00:00:00.000Z');
+    expect(await run(expiry)).toMatchObject({ status: 'consistent', grantStatus: 'expired', issues: [] });
+    expect(db.read('identityOnboarding', UID).status).toBe('granted');
+    update('identityOnboarding', UID, { status: 'expired' });
+    expect(await run()).toMatchObject({ status: 'review_required', issues: ['grant_invalid_time'] });
+    expect(await run(expiry)).toMatchObject({ status: 'consistent', grantStatus: 'expired', issues: [] });
+    update('identityOnboarding', UID, { status: 'revoked', revokedAt: NOW });
+    expect(await run(expiry)).toMatchObject({ status: 'consistent', grantStatus: 'revoked', issues: [] });
+    expect(db.directWrites).toHaveLength(0);
+  });
+
+  it('recusa finalidade ou estado inválido sem refletir valores do documento', async () => {
+    const { run, update } = reconciliation();
+    for (const fields of [{ purpose: 'valor-privado' }, { purpose: 'company_owner', status: 'valor-privado' }]) {
+      update('identityOnboarding', UID, fields);
+      const result = await run();
+      expect(result).toMatchObject({ status: 'review_required', issues: ['grant_invalid'] });
+      expect(result).not.toHaveProperty('purpose');
+      expect(result).not.toHaveProperty('grantStatus');
+      expect(JSON.stringify(result)).not.toContain('valor-privado');
+    }
   });
 });
