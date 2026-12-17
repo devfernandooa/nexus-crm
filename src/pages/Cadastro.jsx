@@ -5,13 +5,16 @@
  * @module pages/Cadastro
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
     criarContaComEmpresa,
     concluirProvisionamentoPublico,
     obterCadastroPendente,
     obterEsperaReenvioVerificacao,
+    obterEsperaVerificacaoRetomada,
+    solicitarVerificacaoRetomada,
+    atualizarVerificacaoRetomada,
     retomarCadastroEmpresarial,
     reenviarEmailVerificacao,
     retomarAceiteConvite,
@@ -72,6 +75,9 @@ export default function Cadastro() {
     const [empresaRetomada, setEmpresaRetomada] = useState(() => cadastroRetomadaInicial?.nomeEmpresa || '');
     const [segmentoRetomada, setSegmentoRetomada] = useState(() => cadastroRetomadaInicial?.segmento || 'Outros');
     const [erroRetomada, setErroRetomada] = useState('');
+    const [feedbackRetomada, setFeedbackRetomada] = useState(null);
+    const [, atualizarContagemRetomada] = useState(0);
+    const operacaoVerificacao = useRef(null);
     const [esperaReenvioMs, setEsperaReenvioMs] = useState(
         () => auth.currentUser?.uid ? obterEsperaReenvioVerificacao(auth.currentUser.uid) : 0
     );
@@ -84,6 +90,16 @@ export default function Cadastro() {
     // Uma conta recém-criada permanece na etapa de verificação, mesmo com a
     // sessão Auth restaurada. A retomada só assume o controle sem pendência.
     const fluxoRetomada = !tokenConviteUrl && Boolean(usuarioSessao?.uid) && !etapaVerificacao;
+    const emVerificacaoRetomada = fluxoRetomada && onboardingStatus === 'email_verification_required';
+    const esperaRetomada = emVerificacaoRetomada ? obterEsperaVerificacaoRetomada(usuarioSessao.uid) : 0;
+    const contandoEsperaRetomada = esperaRetomada > 0;
+    const feedbackAtual = feedbackRetomada?.usuario === usuarioSessao ? feedbackRetomada : null;
+
+    useEffect(() => {
+        if (!contandoEsperaRetomada) return undefined;
+        const timer = window.setInterval(() => atualizarContagemRetomada((valor) => valor + 1), 1000);
+        return () => window.clearInterval(timer);
+    }, [contandoEsperaRetomada]);
 
     useEffect(() => {
         if (!etapaVerificacao) return undefined;
@@ -181,6 +197,7 @@ export default function Cadastro() {
                 nomeEmpresa: empresaRetomada,
                 segmento: segmentoRetomada,
             });
+            if (auth.currentUser !== usuarioSessao) return;
             if (resultado.sucesso) {
                 refreshOnboardingStatus();
                 navigate('/app');
@@ -201,8 +218,43 @@ export default function Cadastro() {
         }
     }
 
+    async function handleVerificacaoRetomada(acao) {
+        const usuario = usuarioSessao;
+        if (!emVerificacaoRetomada || auth.currentUser !== usuario || onboardingLoading ||
+            operacaoVerificacao.current?.usuario === usuario) return;
+
+        const operacao = { usuario, acao };
+        operacaoVerificacao.current = operacao;
+        setFeedbackRetomada(operacao);
+        try {
+            const resultado = acao === 'enviar'
+                ? await solicitarVerificacaoRetomada(usuario)
+                : await atualizarVerificacaoRetomada(usuario);
+            if (auth.currentUser !== usuario || operacaoVerificacao.current !== operacao) return;
+
+            let mensagem;
+            if (!resultado.sucesso) {
+                mensagem = resultado.erro === 'aguarde_reenvio'
+                    ? 'Aguarde antes de solicitar outro e-mail.'
+                    : resultado.mensagem || 'Aguarde a solicitação em andamento.';
+            } else if (acao === 'confirmar') {
+                mensagem = resultado.emailVerificado
+                    ? 'E-mail confirmado. Validando o cadastro...'
+                    : 'O e-mail ainda não está confirmado. Abra o link recebido e tente novamente.';
+            } else {
+                mensagem = resultado.jaVerificado
+                    ? 'A confirmação foi detectada. Selecione “Já confirmei o e-mail” para continuar.'
+                    : 'Solicitação de verificação enviada. Confira sua caixa de entrada e a pasta de spam.';
+            }
+            setFeedbackRetomada({ usuario, mensagem, erro: !resultado.sucesso });
+            if ((acao === 'confirmar' && resultado.sucesso) || resultado.estado) refreshOnboardingStatus();
+        } finally {
+            if (operacaoVerificacao.current === operacao) operacaoVerificacao.current = null;
+        }
+    }
+
     function renderRetomada() {
-        if (authCarregando || onboardingLoading) {
+        if (authCarregando || (onboardingLoading && !emVerificacaoRetomada)) {
             return <p role="status" className="text-sm text-slate-600 dark:text-slate-300">Validando sua sessão e a elegibilidade do cadastro...</p>;
         }
         if (onboardingError) {
@@ -214,10 +266,17 @@ export default function Cadastro() {
             );
         }
         if (onboardingStatus === 'email_verification_required') {
+            const verificando = onboardingLoading || Boolean(feedbackAtual?.acao);
             return (
                 <div className="space-y-4 text-left">
-                    <p className="text-sm text-slate-600 dark:text-slate-300">Confirme o e-mail de <strong>{usuarioSessao.email}</strong> e atualize esta tela para continuar.</p>
-                    <button type="button" onClick={refreshOnboardingStatus} disabled={loading} className="min-h-[44px] w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-60">JÁ CONFIRMEI O E-MAIL</button>
+                    <p className="text-sm text-slate-600 dark:text-slate-300">Confirme o e-mail de <strong>{usuarioSessao.email}</strong> para continuar.</p>
+                    <button type="button" onClick={() => handleVerificacaoRetomada('enviar')} disabled={verificando || esperaRetomada > 0} className="min-h-[44px] w-full rounded-lg border border-emerald-600 px-4 py-2.5 text-sm font-semibold text-emerald-700 disabled:opacity-60 dark:text-emerald-400">
+                        {feedbackAtual?.acao === 'enviar' ? 'Enviando confirmação...' : esperaRetomada ? `Enviar novamente em ${Math.ceil(esperaRetomada / 1000)} s` : 'Enviar ou reenviar e-mail de confirmação'}
+                    </button>
+                    <button type="button" onClick={() => handleVerificacaoRetomada('confirmar')} disabled={verificando} className="min-h-[44px] w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-60">
+                        {feedbackAtual?.acao === 'confirmar' || onboardingLoading ? 'Verificando...' : 'JÁ CONFIRMEI O E-MAIL'}
+                    </button>
+                    {feedbackAtual?.mensagem && <p role={feedbackAtual.erro ? 'alert' : 'status'} className="text-sm text-slate-600 dark:text-slate-300">{feedbackAtual.mensagem}</p>}
                 </div>
             );
         }

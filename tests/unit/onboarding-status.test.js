@@ -86,6 +86,20 @@ describe('GET /api/onboarding-status', () => {
     expect(res.body).toEqual({ status: 'email_verification_required' });
   });
 
+  it.each([
+    [null, 'pending_authorization'],
+    [grant({ expiresAt: new Date('2026-01-02T00:00:00Z') }), 'blocked'],
+    [grant({ status: 'revoked', revokedAt: new Date('2026-01-02T00:00:00Z') }), 'blocked'],
+    [grant({ purpose: 'invite_only', empresaId: 'tenant', conviteId: 'invite' }), 'invite_required'],
+    [grant({ uid: 'uid-divergente' }), 'review_required'],
+    [grant({ identityKeyId: 'v2_' + '0'.repeat(64) }), 'review_required'],
+  ])('respeita a concessão de conta não verificada (%#)', async (onboarding, status) => {
+    mocks.user.emailVerified = false;
+    const { db } = dbWith({ onboarding }); mocks.db = db;
+    expect((await invoke()).body).toEqual({ status });
+    expect(db.writes).toBe(0);
+  });
+
   it('reconhece provisionamento consistente sem expor o tenant', async () => {
     const { db } = dbWith({
       profile: { uid: UID, empresaId: 'tenant-1', ativo: true },

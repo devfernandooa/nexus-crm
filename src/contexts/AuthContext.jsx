@@ -165,7 +165,7 @@ export function AuthProvider({ children }) {
     });
     consultarOnboardingStatus(user, { signal: controller.signal })
       .then((resultado) => {
-        if (!active || auth.currentUser?.uid && auth.currentUser.uid !== uid) return;
+        if (!active || auth.currentUser !== user) return;
         if (resultado.sucesso) {
           setOnboardingStatus(resultado.estado);
           setOnboardingError(false);
@@ -175,7 +175,7 @@ export function AuthProvider({ children }) {
         }
       })
       .catch((error) => {
-        if (!active || error?.name === 'AbortError') return;
+        if (!active || auth.currentUser !== user || error?.name === 'AbortError') return;
         setOnboardingStatus(null);
         setOnboardingError(true);
       })

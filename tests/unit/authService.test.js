@@ -26,13 +26,16 @@ vi.mock('firebase/auth', () => ({
 vi.mock('react-hot-toast', () => ({ default: { error: vi.fn(), success: vi.fn() } }));
 
 import {
+  atualizarVerificacaoRetomada,
   concluirProvisionamentoPublico,
   consultarOnboardingStatus,
   criarContaComEmpresa,
   obterCadastroPendente,
+  obterEsperaVerificacaoRetomada,
   reenviarEmailVerificacao,
   retomarCadastroEmpresarial,
   retomarAceiteConvite,
+  solicitarVerificacaoRetomada,
 } from '@/services/authService';
 
 const EMAIL = 'nova@example.com';
@@ -275,6 +278,7 @@ describe('authService cadastro público', () => {
 
   it('consulta a elegibilidade com cache no-store e renova o token após 401', async () => {
     const autenticado = criarUsuario({ uid: 'uid-status', emailVerified: true });
+    mocks.auth.currentUser = autenticado;
     autenticado.getIdToken
       .mockResolvedValueOnce('token-expirado')
       .mockResolvedValueOnce('token-renovado');
@@ -292,6 +296,7 @@ describe('authService cadastro público', () => {
 
   it('descarta resposta de elegibilidade quando a identidade muda durante a requisição', async () => {
     const autenticado = criarUsuario({ uid: 'uid-anterior', emailVerified: true });
+    mocks.auth.currentUser = autenticado;
     let resolver;
     globalThis.fetch.mockImplementation(() => new Promise((resolve) => { resolver = resolve; }));
     const consulta = consultarOnboardingStatus(autenticado);
@@ -327,6 +332,7 @@ describe('authService cadastro público', () => {
 
   it('reconcilia vínculo já concluído antes de reenviar e não faz novo POST', async () => {
     const autenticado = criarUsuario({ uid: 'uid-ja-provisionado', emailVerified: true });
+    mocks.auth.currentUser = autenticado;
     globalThis.fetch.mockResolvedValue({ status: 200, ok: true, json: async () => ({ status: 'already_provisioned' }) });
 
     const resultado = await retomarCadastroEmpresarial(autenticado, {
@@ -339,6 +345,7 @@ describe('authService cadastro público', () => {
 
   it('preserva payload e chave quando a resposta do provisionamento é perdida', async () => {
     const autenticado = criarUsuario({ uid: 'uid-retry-sem-storage', emailVerified: true });
+    mocks.auth.currentUser = autenticado;
     globalThis.fetch
       .mockResolvedValueOnce({ status: 200, ok: true, json: async () => ({ status: 'owner_ready' }) })
       .mockRejectedValueOnce(new Error('connection reset'))
@@ -362,6 +369,7 @@ describe('authService cadastro público', () => {
 
   it('não envia provisionamento enquanto a verificação de e-mail estiver pendente', async () => {
     const autenticado = criarUsuario({ uid: 'uid-email-pendente', emailVerified: false });
+    mocks.auth.currentUser = autenticado;
 
     const resultado = await retomarCadastroEmpresarial(autenticado, {
       nome: 'Pessoa', nomeEmpresa: 'Empresa', segmento: 'Outros',
@@ -370,5 +378,92 @@ describe('authService cadastro público', () => {
     expect(resultado).toMatchObject({ status: 403, erro: 'email_nao_verificado' });
     expect(globalThis.fetch).not.toHaveBeenCalled();
     expect(mocks.createUserWithEmailAndPassword).not.toHaveBeenCalled();
+  });
+});
+
+describe('verificação de e-mail na retomada autenticada', () => {
+  const escolherEstado = (status) => globalThis.fetch.mockResolvedValue({ status: 200, ok: true, json: async () => ({ status }) });
+  const aguardarEnvio = () => {
+    let concluir;
+    mocks.sendEmailVerification.mockImplementationOnce(() => new Promise((resolve) => { concluir = resolve; }));
+    return () => concluir();
+  };
+
+  beforeEach(({ task }) => {
+    user.uid = `verificacao-${task.id}`;
+    mocks.auth.currentUser = user;
+    escolherEstado('email_verification_required');
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  it('envia para conta existente sem rascunho e só reenvia após 60 segundos', async () => {
+    vi.useFakeTimers();
+    const agora = Date.now();
+    expect(obterCadastroPendente(user.uid)).toBe(null);
+    expect(await solicitarVerificacaoRetomada(user)).toMatchObject({ sucesso: true, enviado: true });
+    expect(mocks.sendEmailVerification).toHaveBeenCalledExactlyOnceWith(user);
+    expect(obterEsperaVerificacaoRetomada(user.uid)).toBe(60_000);
+    expect(obterCadastroPendente(user.uid)).toBe(null);
+    vi.setSystemTime(agora + 59_999);
+    expect(await solicitarVerificacaoRetomada(user)).toMatchObject({ sucesso: false, erro: 'aguarde_reenvio', esperaMs: 1 });
+    vi.setSystemTime(agora + 60_000);
+    expect(await solicitarVerificacaoRetomada(user)).toMatchObject({ sucesso: true, enviado: true });
+    expect(mocks.sendEmailVerification).toHaveBeenCalledTimes(2);
+    expect(mocks.createUserWithEmailAndPassword).not.toHaveBeenCalled();
+  });
+
+  it('bloqueia cliques simultâneos inclusive antes do retorno do Firebase', async () => {
+    const concluir = aguardarEnvio();
+    const primeiro = solicitarVerificacaoRetomada(user);
+    await expect(solicitarVerificacaoRetomada(user)).resolves.toMatchObject({ erro: 'envio_em_andamento' });
+    await vi.waitFor(() => expect(mocks.sendEmailVerification).toHaveBeenCalledTimes(1));
+    concluir();
+    await expect(primeiro).resolves.toMatchObject({ sucesso: true, enviado: true });
+  });
+
+  it.each(['auth/too-many-requests', 'auth/quota-exceeded'])('respeita o limite %s mesmo sem armazenamento', async (code) => {
+    window.localStorage.setItem = () => { throw new Error('storage indisponível'); };
+    mocks.sendEmailVerification.mockRejectedValueOnce(Object.assign(new Error('private detail'), { code }));
+    expect(await solicitarVerificacaoRetomada(user)).toMatchObject({ sucesso: false, erro: 'limite_verificacao' });
+    expect(await solicitarVerificacaoRetomada(user)).toMatchObject({ erro: 'aguarde_reenvio' });
+    expect(mocks.sendEmailVerification).toHaveBeenCalledTimes(1);
+  });
+
+  it('permite nova tentativa após erro de rede e sanitiza a mensagem', async () => {
+    mocks.sendEmailVerification.mockRejectedValueOnce(new Error('private detail'));
+    const falha = await solicitarVerificacaoRetomada(user);
+    expect(falha).toMatchObject({ erro: 'falha_envio_verificacao' });
+    expect(falha.mensagem).not.toContain('private detail');
+    expect(obterEsperaVerificacaoRetomada(user.uid)).toBe(0);
+    expect(await solicitarVerificacaoRetomada(user)).toMatchObject({ sucesso: true, enviado: true });
+  });
+
+  it.each(['blocked', 'pending_authorization', 'invite_required', 'already_provisioned', 'review_required'])('não envia quando o backend retorna %s', async (estado) => {
+    escolherEstado(estado);
+    expect(await solicitarVerificacaoRetomada(user)).toMatchObject({ sucesso: false, estado });
+    expect(mocks.sendEmailVerification).not.toHaveBeenCalled();
+  });
+
+  it('confirma somente pelo reload e renova o token quando o e-mail está verificado', async () => {
+    expect(await atualizarVerificacaoRetomada(user)).toEqual({ sucesso: true, emailVerificado: false });
+    expect(user.getIdToken).not.toHaveBeenCalled();
+    mocks.reload.mockImplementationOnce(async (account) => { account.emailVerified = true; });
+    expect(await atualizarVerificacaoRetomada(user)).toEqual({ sucesso: true, emailVerificado: true });
+    expect(user.getIdToken).toHaveBeenCalledExactlyOnceWith(true);
+    expect(mocks.sendEmailVerification).not.toHaveBeenCalled();
+    expect(mocks.createUserWithEmailAndPassword).not.toHaveBeenCalled();
+  });
+
+  it.each([null, 'outro-usuario', 'mesmo-uid'])('descarta a operação quando a sessão troca durante reload (%s)', async (novoUid) => {
+    const novaSessao = novoUid === null ? null : criarUsuario({ uid: novoUid === 'mesmo-uid' ? user.uid : novoUid });
+    mocks.reload.mockImplementation(async () => { mocks.auth.currentUser = novaSessao; });
+    expect(await solicitarVerificacaoRetomada(user)).toMatchObject({ erro: 'sessao_divergente' });
+    mocks.auth.currentUser = user;
+    user.emailVerified = true;
+    expect(await atualizarVerificacaoRetomada(user)).toMatchObject({ erro: 'sessao_divergente' });
+    expect(user.getIdToken).toHaveBeenCalledTimes(1);
+    expect(user.getIdToken).toHaveBeenCalledWith(false);
+    expect(mocks.sendEmailVerification).not.toHaveBeenCalled();
   });
 });

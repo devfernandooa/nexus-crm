@@ -41,6 +41,9 @@ const ONBOARDING_STATES = new Set([
   'review_required',
 ]);
 const retomadasEmMemoria = new Map();
+const verificacoesEmCurso = new Set();
+const reenviosRetomada = new Map();
+const CODIGOS_LIMITE_VERIFICACAO = new Set(['auth/too-many-requests', 'auth/quota-exceeded']);
 
 function chaveCadastroPendente(uid) {
   return `${CADASTRO_PENDENTE_PREFIXO}${encodeURIComponent(uid)}`;
@@ -153,9 +156,10 @@ export async function consultarOnboardingStatus(user, { signal } = {}) {
   if (!user?.uid || typeof user.getIdToken !== 'function') {
     return { sucesso: false, status: 401, erro: 'sessao_ausente', mensagem: 'Entre novamente para continuar.' };
   }
-  const uid = user.uid;
   const consultar = async (forcarRenovacao) => {
+    if (!sessaoAtual(user)) return null;
     const idToken = await user.getIdToken(forcarRenovacao);
+    if (!sessaoAtual(user)) return null;
     const resposta = await fetch('/api/onboarding-status', {
       method: 'GET',
       cache: 'no-store',
@@ -167,11 +171,9 @@ export async function consultarOnboardingStatus(user, { signal } = {}) {
   };
 
   try {
-    if (auth.currentUser?.uid && auth.currentUser.uid !== uid) {
-      return { sucesso: false, status: 401, erro: 'sessao_divergente', mensagem: 'A sessão mudou. Entre novamente.' };
-    }
     let resultado = await consultar(false);
-    if (resultado.resposta.status === 401) resultado = await consultar(true);
+    if (resultado?.resposta.status === 401) resultado = await consultar(true);
+    if (!resultado || !sessaoAtual(user)) return erroSessaoDivergente();
     if (!resultado.resposta.ok) {
       return {
         sucesso: false,
@@ -179,9 +181,6 @@ export async function consultarOnboardingStatus(user, { signal } = {}) {
         erro: resultado.dados?.error || 'elegibilidade_indisponivel',
         mensagem: 'Não foi possível validar o estado do cadastro agora.',
       };
-    }
-    if (auth.currentUser?.uid && auth.currentUser.uid !== uid) {
-      return { sucesso: false, status: 401, erro: 'sessao_divergente', mensagem: 'A sessão mudou. Entre novamente.' };
     }
     const estado = ONBOARDING_STATES.has(resultado.dados?.status)
       ? resultado.dados.status
@@ -193,21 +192,99 @@ export async function consultarOnboardingStatus(user, { signal } = {}) {
   }
 }
 
+function sessaoAtual(user) {
+  return Boolean(user?.uid) && auth.currentUser === user;
+}
+
+function erroSessaoDivergente() {
+  return { sucesso: false, status: 401, erro: 'sessao_divergente', mensagem: 'A sessão mudou. Entre novamente.' };
+}
+
+function chaveReenvioRetomada(uid) {
+  return `nexus:verificacao-retomada:v1:${encodeURIComponent(uid)}`;
+}
+
+export function obterEsperaVerificacaoRetomada(uid) {
+  if (!uid) return 0;
+  let ate = reenviosRetomada.get(uid) || 0;
+  try {
+    const salvo = Number(globalThis.window?.localStorage.getItem(chaveReenvioRetomada(uid)));
+    if (Number.isFinite(salvo)) ate = Math.max(ate, salvo);
+  } catch { /* O intervalo continua valendo nesta aba em memória. */ }
+  const esperaMs = Math.max(0, Math.min(INTERVALO_REENVIO_VERIFICACAO_MS, ate - Date.now()));
+  if (!esperaMs) reenviosRetomada.delete(uid);
+  return esperaMs;
+}
+
+function pausarVerificacaoRetomada(uid) {
+  const ate = Date.now() + INTERVALO_REENVIO_VERIFICACAO_MS;
+  reenviosRetomada.set(uid, ate);
+  try {
+    globalThis.window?.localStorage.setItem(chaveReenvioRetomada(uid), String(ate));
+  } catch { /* O intervalo continua valendo nesta aba em memória. */ }
+}
+
+/** Solicita o código OOB para a sessão elegível, independentemente de rascunho de cadastro. */
+export async function solicitarVerificacaoRetomada(user) {
+  if (!sessaoAtual(user)) return erroSessaoDivergente();
+  const { uid } = user;
+  if (verificacoesEmCurso.has(uid)) return { sucesso: false, erro: 'envio_em_andamento' };
+  const esperaMs = obterEsperaVerificacaoRetomada(uid);
+  if (esperaMs > 0) return { sucesso: false, erro: 'aguarde_reenvio', esperaMs };
+
+  verificacoesEmCurso.add(uid);
+  try {
+    const elegibilidade = await consultarOnboardingStatus(user);
+    if (!sessaoAtual(user)) return erroSessaoDivergente();
+    if (!elegibilidade.sucesso) return elegibilidade;
+    if (elegibilidade.estado !== 'email_verification_required') return erroEstadoOnboarding(elegibilidade.estado);
+    await reload(user);
+    if (!sessaoAtual(user)) return erroSessaoDivergente();
+    if (user.emailVerified === true) return { sucesso: true, jaVerificado: true };
+
+    await sendEmailVerification(user);
+    pausarVerificacaoRetomada(uid);
+    return sessaoAtual(user) ? { sucesso: true, enviado: true } : erroSessaoDivergente();
+  } catch (error) {
+    const limitado = CODIGOS_LIMITE_VERIFICACAO.has(error?.code);
+    if (limitado) pausarVerificacaoRetomada(uid);
+    if (!sessaoAtual(user)) return erroSessaoDivergente();
+    return limitado
+      ? { sucesso: false, erro: 'limite_verificacao', mensagem: 'O Firebase limitou as solicitações. Aguarde antes de tentar novamente.' }
+      : { sucesso: false, erro: 'falha_envio_verificacao', mensagem: 'Não foi possível enviar a confirmação. Verifique a conexão e tente novamente.' };
+  } finally {
+    verificacoesEmCurso.delete(uid);
+  }
+}
+
+/** Recarrega a identidade e renova o token antes de consultar o onboarding após a confirmação. */
+export async function atualizarVerificacaoRetomada(user) {
+  if (!sessaoAtual(user)) return erroSessaoDivergente();
+  try {
+    await reload(user);
+    if (!sessaoAtual(user)) return erroSessaoDivergente();
+    const emailVerificado = user.emailVerified === true;
+    if (emailVerificado) await user.getIdToken(true);
+    return sessaoAtual(user) ? { sucesso: true, emailVerificado } : erroSessaoDivergente();
+  } catch {
+    if (!sessaoAtual(user)) return erroSessaoDivergente();
+    return { sucesso: false, erro: 'falha_verificacao', mensagem: 'Não foi possível atualizar a confirmação. Tente novamente.' };
+  }
+}
+
 /**
  * Retoma o cadastro empresarial de uma identidade Auth existente.
  * Este caminho nunca chama createUserWithEmailAndPassword.
  */
 export async function retomarCadastroEmpresarial(user, dados = {}) {
-  if (!user?.uid) return { sucesso: false, status: 401, erro: 'sessao_ausente', mensagem: 'Entre novamente para continuar.' };
+  if (!sessaoAtual(user)) return erroSessaoDivergente();
   const uid = user.uid;
   const cadastro = obterRetomadaAutenticada(user, dados);
   if (!cadastro) return { sucesso: false, status: 400, erro: 'dados_invalidos', mensagem: 'Informe nome e empresa válidos.' };
 
   try {
     await reload(user);
-    if (auth.currentUser?.uid && auth.currentUser.uid !== uid) {
-      return { sucesso: false, status: 401, erro: 'sessao_divergente', mensagem: 'A sessão mudou. Entre novamente.' };
-    }
+    if (!sessaoAtual(user)) return erroSessaoDivergente();
     if (user.emailVerified !== true) {
       return { sucesso: false, status: 403, erro: 'email_nao_verificado', estado: 'email_verification_required', mensagem: 'Confirme o e-mail antes de concluir o cadastro.' };
     }
@@ -222,9 +299,7 @@ export async function retomarCadastroEmpresarial(user, dados = {}) {
     if (elegibilidade.estado !== 'owner_ready') return erroEstadoOnboarding(elegibilidade.estado);
 
     const idToken = await user.getIdToken(true);
-    if (auth.currentUser?.uid && auth.currentUser.uid !== uid) {
-      return { sucesso: false, status: 401, erro: 'sessao_divergente', mensagem: 'A sessão mudou. Entre novamente.' };
-    }
+    if (!sessaoAtual(user)) return erroSessaoDivergente();
     const resposta = await fetch('/api/provisionar-empresa', {
       method: 'POST',
       cache: 'no-store',
@@ -235,10 +310,8 @@ export async function retomarCadastroEmpresarial(user, dados = {}) {
       },
       body: JSON.stringify({ nome: cadastro.nome, nomeEmpresa: cadastro.nomeEmpresa, segmento: cadastro.segmento }),
     });
-    if (auth.currentUser?.uid && auth.currentUser.uid !== uid) {
-      return { sucesso: false, status: 401, erro: 'sessao_divergente', mensagem: 'A sessão mudou. Entre novamente.' };
-    }
     const dadosResposta = await resposta.json().catch(() => ({}));
+    if (!sessaoAtual(user)) return erroSessaoDivergente();
     const empresaId = typeof dadosResposta?.empresaId === 'string' ? dadosResposta.empresaId.trim() : '';
     const confirmado = dadosResposta?.sucesso === true && dadosResposta?.estado === 'concluido' && empresaId;
     const concluido = (resposta.status === 201 && confirmado && dadosResposta?.repetido === false) ||

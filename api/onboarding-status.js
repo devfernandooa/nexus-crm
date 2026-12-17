@@ -36,14 +36,13 @@ function statusForGrant(record, authUser, profile, provisioning, keyConfig) {
   }
   if (record.status === ONBOARDING_STATUS.CONSUMED) return { status: 'review_required' };
   if (record.purpose === ONBOARDING_PURPOSE.INVITE) return { status: 'invite_required' };
-  if (authUser.emailVerified !== true) return { status: 'email_verification_required' };
   try {
     consumeOnboardingGrant(record, {
       uid: authUser.uid,
       grantId: record.grantId,
       now: new Date(),
       email: authUser.email,
-      emailVerified: true,
+      emailVerified: authUser.emailVerified === true,
       keyConfig,
       isRoot: false,
       disabled: authUser.disabled === true,
@@ -53,6 +52,7 @@ function statusForGrant(record, authUser, profile, provisioning, keyConfig) {
     return { status: 'owner_ready' };
   } catch (error) {
     const code = stateError(error);
+    if (code === 'unverified_email') return { status: 'email_verification_required' };
     return { status: code === 'expired_grant' ? 'blocked' : 'review_required' };
   }
 }

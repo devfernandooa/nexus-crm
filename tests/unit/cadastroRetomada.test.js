@@ -22,6 +22,9 @@ vi.mock('@/hooks/useAuth', () => ({ useAuth: () => mocks.authState }));
 vi.mock('@/services/authService', () => ({
   obterCadastroPendente: vi.fn(() => mocks.cadastroPendente),
   obterEsperaReenvioVerificacao: vi.fn(() => 0),
+  obterEsperaVerificacaoRetomada: vi.fn(() => 0),
+  solicitarVerificacaoRetomada: vi.fn(),
+  atualizarVerificacaoRetomada: vi.fn(),
   criarContaComEmpresa: vi.fn(),
   concluirProvisionamentoPublico: vi.fn(),
   reenviarEmailVerificacao: vi.fn(),
@@ -78,6 +81,21 @@ describe('Cadastro: retomada autenticada', () => {
     const html = renderToStaticMarkup(React.createElement(Cadastro));
     expect(html).toContain('deve entrar por um convite empresarial');
     expect(html).not.toContain('CONCLUIR CADASTRO');
+  });
+
+  it('oferece envio e confirmação à conta administrativa ainda não verificada', () => {
+    mocks.authState.user.emailVerified = false;
+    mocks.authState.onboardingStatus = 'email_verification_required';
+    const html = renderToStaticMarkup(React.createElement(Cadastro));
+    expect(html).toContain('Enviar ou reenviar e-mail de confirmação');
+    expect(html).toContain('JÁ CONFIRMEI O E-MAIL');
+    expect(html).not.toMatch(/CRIAR CONTA|CONCLUIR CADASTRO|Confirmar Senha/u);
+  });
+
+  it.each(['blocked', 'pending_authorization', 'already_provisioned', 'invite_required'])('omite as ações de verificação na retomada com estado %s', (estado) => {
+    mocks.authState.onboardingStatus = estado;
+    const html = renderToStaticMarkup(React.createElement(Cadastro));
+    expect(html).not.toMatch(/Enviar ou reenviar|JÁ CONFIRMEI|CONCLUIR CADASTRO|CRIAR CONTA/u);
   });
 
   it('não renderiza nem submete inscrição pública durante restauração Auth', () => {
